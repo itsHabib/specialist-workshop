@@ -131,17 +131,18 @@ python -m workshop.edge_export --cascade path/to/cascade.json --target py --out 
 - **`.h` (C99 header):** Zero-malloc static inline implementation compiling cleanly under `-std=c99 -O2 -Wall -Wextra -Werror`.
 - **`.py` (Python stdlib):** Zero third-party dependencies (`math`, `json`) matching the Python cascade decision and `extract_patch_descriptors` output.
 
-### 4. Companion agent skills
+### 4. Companion agent skills & host adoption guide
 
-Two portable skills under `skills/` capture the counterfactual instrumentation and cascade evaluation workflow:
+See **[Agent Adoption Guide](docs/AGENT-ADOPTION.md)** for a step-by-step recipe coding agents can follow to apply counterfactual backfill, state-collision checks, guard sandwiches, and 3-tier cascades to any existing planner or solver. Three portable skills under `skills/` capture the workflow:
 
+- `skills/first-slice/SKILL.md` — backward-from-vision 3-layer depth planning and multi-pass `Builder -> Finisher -> Blind Breaker` execution.
 - `skills/counterfactual-data-engine/SKILL.md` — instrument planners or decision hosts to log leak-free counterfactual candidate sets, repair pairs, and disjoint `group_id` splits.
 - `skills/invariant-cascade-bakeoff/SKILL.md` — separate deterministic admissibility masks from learned ranking and compare lookup tables, trees, and cascades on end-to-end replay.
 
 Install them into your agent skills directory via `skill-sync` or copy them directly:
 
 ```sh
-cp -R skills/counterfactual-data-engine skills/invariant-cascade-bakeoff ~/.claude/skills/
+cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff ~/.claude/skills/
 ```
 
 ## Development and scope

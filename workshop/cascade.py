@@ -721,6 +721,29 @@ class ThreeTierCascade:
         self.tier2 = tier2 if tier2 is not None else Tier2TeacherOracle()
         self.metadata = dict(metadata or {})
 
+    def preflight_audit(
+        self,
+        records: list[dict[str, Any]],
+        *,
+        config: dict[str, Any] | None = None,
+        bare_pipeline: bool = False,
+        bare_program: bool = False,
+        predictions: list[dict[str, Any]] | None = None,
+        raise_on_refusal: bool = True,
+    ) -> dict[str, Any]:
+        """Run CascadePreflightAuditor against records and this cascade's ConstraintGuard."""
+        from workshop.preflight import CascadePreflightAuditor
+
+        auditor = CascadePreflightAuditor()
+        return auditor.audit(
+            records,
+            config=config,
+            guard=self.guard,
+            bare_pipeline=(bare_pipeline or bare_program),
+            predictions=predictions,
+            raise_on_refusal=raise_on_refusal,
+        )
+
     def decide(
         self,
         state: dict[str, Any],

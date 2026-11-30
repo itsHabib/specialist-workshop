@@ -14,6 +14,8 @@ Most narrow engineering decisions do not need a slow, unguarded frontier LLM in 
 
 | Benchmark | Baseline vs. Specialist / Cascade | What it demonstrates |
 | --- | --- | --- |
+| **5-stage distributed SQL pipeline synthesis (Out-of-Sample LOFO)** (`workshop/program_composer.py`, `examples/multi-stage-query-pipeline.json`) | Unseen-Family LOFO stage accuracy **`86.8%`** -> Chronological + `T0.5` Twin Memory **`93.8%`** (**`+6.9%`** lift); held-out LOFO chain hits **`94.8%`** strategy / **`98.4%`** resource equivalence, **`0.0%`** guarded chain drop (vs **`+5.7%`** drop without Upstream-Confidence Guard), **`9`** auto-rescued violations, **`85.0%`** Top-2 tie recall, and **`0`** DAG violations. | Separating raw-graph clustering, DAG precedence, `T0.5` causal twin memory, residual quota sizing (`>= 0.6`), and `Top2BatchVerifier` beats naive unguarded cascades on held-out LOFO replay. |
+| **Anti-stubborn-agent Step-0 preflight gate** (`workshop/preflight.py`) | Mechanically refuses **9** training/eval failure modes (`INVERTED_CASCADE_ORDER` through Trap D `BARE_PIPELINE_SNAPSHOT_LEAKAGE`, plus `EMPTY_RECORDS`) before any model fits; includes `auto_remediate_records` (`--write-sanitized`) and `CommitteeDisagreementGate`. | Blocks candidate-blind features, over-zealous guards (`> 2%` pre/post/combined false veto), unpooled correlated jobs, tiny-dev margin overfitting, information-ceiling text escalations, and snapshot leakage up front. |
 | **2D PCB trace routing & counterfactual repair** (`examples/pcb-clearance-routing.package.json`) | Behavioral cloning stalled at **`75% -> 75%`** across 3 retries (`6` violations unmasked); counterfactual verifier-reward + diagnostic repair hit **`75% -> 100%`** with **`0` violations**. | Standard cloning repeats its first error; conditioning on `(failed_action, violation_code) -> repair` unlocks bounded retries. |
 | **Self-shrinking 3-tier cascade** (`workshop/cascade.py`, `24` held-out board families) | Round `0 -> 3` auto-distillation shrank Tier-2 Teacher calls **`100% -> 4.2% -> 0.0%`** at **`100%` verified accuracy**, compiling to **`42 KB` bit-exact `.mjs` / `.h` / `.py`**. | Calibrated margin abstention + nightly distillation compiles away expensive teacher calls over time. |
 | **Validator-guided retry economics** ([docs/RETRY-EXPERIMENT.md](docs/RETRY-EXPERIMENT.md)) | `GPT-5.6 Luna` matched `GPT-6 Astra` at **`12/12`** after one validator-guided repair at **`38.5×` lower API cost** (`$0.00358` vs `$0.13805`, `1.75s` vs `2.15s`). | A smaller model paired with deterministic validator errors beats one-shot frontier calls on cost and latency. |
@@ -40,11 +42,18 @@ python3 -m venv .venv
 
 ---
 
-## Architecture: Constraint-guarded cascades, spatial patches & edge export
+## Architecture: Preflight gates, 5-stage program synthesis, cascades & edge export
+
+### 0. Step-0 Anti-Stubborn-Agent Gate & Committee Abstainer (`workshop/preflight.py`)
+
+Run `python -m workshop.preflight records.jsonl --bare-pipeline` before training or reporting metrics (or pass `--write-sanitized clean.jsonl` to auto-pool correlated jobs, collapse equivalences, and demote `> 2%` rules):
+
+- **9 mechanical refusals + `EMPTY_RECORDS` (`CascadePreflightAuditor`):** Blocks `INVERTED_CASCADE_ORDER`, `CANDIDATE_BLIND_FEATURES` (inline candidate dicts, `> 5%` blind tolerance, partial/identical spatial patches), `OVER_ZEALOUS_GUARD_FALSE_VETO` (`> 2%` pre/post/combined veto), `CORRELATED_SUB_UNIT_SPLITTING`, `UNCOLLAPSED_EQUIVALENCE_CLASSES` (1-line fix via `collapse_equivalent_candidates`), `TINY_DEV_MARGIN_OVERFITTING`, `INFORMATION_CEILING_ESCALATION`, `CANDIDATE_SOURCE_LEAKAGE`, and Trap D `BARE_PIPELINE_SNAPSHOT_LEAKAGE` (fail-closed provenance + `>= 80%` Jaccard boundary canary).
+- **`CommitteeDisagreementGate`:** Replaces fragile grid-searched float thresholds on small dev sets with parameter-free multi-view agreement.
 
 ### 1. The Guard Sandwich & 3-tier abstention cascade (`workshop/cascade.py`)
 
-- **Pre-scoring admissibility mask & post-verifier (`ConstraintGuard`):** `DeclarativeRule` filters out inadmissible actions *before* any model scores candidates (abstaining safely with `abstain_no_legal_action` if zero options remain) and verifies outputs deterministically afterward.
+- **Pre-scoring admissibility mask & post-verifier (`ConstraintGuard`):** `DeclarativeRule` filters out inadmissible actions *before* any model scores candidates (abstaining safely with `abstain_no_legal_action` if zero candidates remain) and verifies outputs deterministically afterward.
 - **Counterfactual GRPO/RWR & diagnostic repair (`workshop/counterfactual.py`, `workshop/verifier_train.py`):** Evaluates every guard-admissible candidate per state, computes group-relative advantages $A(s, a) = (R(s, a) - \mu_G) / (\sigma_G + \varepsilon)$, trains a `PolicyHead` with advantage weights $\exp(\beta A)$, and trains a conditioned `RepairHead` on `(state, failed_action, violation_code) -> repaired_action`.
 - **Self-shrinking Round `0->3` distillation (`ThreeTierCascade`):**
   1. **Tier 0 (`< 0.1 ms`, `$0`):** Lookup table + Gini decision tree (`Tier0LookupTree`) answers when support and top-2 score margin clear calibrated thresholds; otherwise **abstains**.
@@ -72,6 +81,12 @@ python -m workshop.edge_export --cascade path/to/cascade.json --target py --out 
 - **`.h` (C99 header):** Zero-malloc `static inline` implementation compiling cleanly under `clang -std=c99 -O2 -Wall -Wextra -Werror`.
 - **`.py` (Python stdlib):** Uses only `math` and `json` with `100%` decision parity.
 
+### 4. 5-Stage Bare-Pipeline Composer, `T0.5` Twin Memory & Residual Sizing
+
+- **5-stage causal pipeline (`workshop/program_composer.py`):** `SubgoalGrouper` -> `PrimarySkeletonSelector` -> `PrecedenceDAGGuard` -> `ScopedStrategyCascade` (`T0` uncontended `HASH_LOCAL` lock + `Upstream-Confidence Guard`) -> `ResidualDeltaRanker` -> `Top2BatchVerifier` (auto-rescuing contention/SLA violations with `RepairPair` logging and emitting 1-click `Top2OperatorCard`s on `< 0.25` margin ties). Try `python -m workshop.program_composer --demo`.
+- **`T0.5` `TwinRevisionMemory` (`workshop/twin_memory.py`):** Enforces strict causal `captured_at < query_ts` and scale-normalized descriptor lookup over prior family revisions and cross-family nearest twins, paired with out-of-sample **Unseen-Family LOFO** vs **Chronological Stream + `T0.5`** reporting and `2,000`-resample family bootstrap CIs.
+- **`ResidualDeltaRanker` (`workshop/residual_ranker.py`):** Filters transient jitter spikes (`< 0.6`) via `effective_structural_floor`, predicts relative quota/concurrency adjustments (`KEEP_DEFAULT`, `STEP_DOWN_CONCURRENCY`, `EXPAND_MEMORY_QUOTA`), and grades SLA + allocation-band (`[0.55, 1.35]`) equivalence via `score_resource_equivalence`.
+
 ---
 
 ## For coding agents: Applying this to an existing host system
@@ -83,7 +98,7 @@ cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-casc
 ```
 
 - **[`first-slice`](skills/first-slice/SKILL.md):** Backward-from-vision 3-layer depth planning and multi-pass `Systems Builder -> Craft Finisher -> Blind Breaker` execution.
-- **[`counterfactual-data-engine`](skills/counterfactual-data-engine/SKILL.md):** Reconstruct leak-free counterfactual candidate sets (including offline replay over final-only snapshots), repair pairs, state-collision aliasing reports, and disjoint `group_id` splits.
+- **[`counterfactual-data-engine`](skills/counterfactual-data-engine/SKILL.md):** Reconstruct leak-free counterfactual candidate sets (including offline replay over final-only snapshots), repair pairs, state-aliasing reports, and disjoint `group_id` splits.
 - **[`invariant-cascade-bakeoff`](skills/invariant-cascade-bakeoff/SKILL.md):** Enforce pre/post deterministic guards and benchmark incumbents, lookup tables, `< 0.1 ms` trees, and cascades on end-to-end replay.
 
 ---

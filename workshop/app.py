@@ -9,17 +9,20 @@ import sys
 import threading
 import time
 
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import Body, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from typing import Any
 
 from workshop.domain import Example, Skill, digest, input_key
 from workshop import store
 
 operation_lock = threading.Lock()
 data_lock = threading.Lock()
+cascade_lock = threading.Lock()
+cascade_cache: dict[str, Any] = {}
 children = set()
 
 
@@ -501,6 +504,358 @@ def analytics_infer(request: AnalyticsRequest):
         if child:
             children.discard(child)
         operation_lock.release()
+
+
+class CascadeSimulateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: dict[str, Any]
+    patch: list[list[float]] | None = None
+    recompute_patch_descriptors: bool = False
+    candidates: list[str] | None = None
+    tier0_min_margin: float = Field(default=0.25, ge=0.0, le=1.0)
+    tier1_min_confidence: float = Field(default=0.60, ge=0.0, le=1.0)
+    guard_enabled: bool = True
+
+
+class CascadeBenchmarkRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    seed: int = Field(default=29, ge=0, le=10000)
+
+
+class CascadeExportRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    target: str = Field(default="js", pattern="^(js|c|py)$")
+    include_patch_extractor: bool = True
+
+
+def _build_pcb_cascade(seed: int = 29):
+    from workshop.cascade import ThreeTierCascade, Tier0LookupTree, Tier1LocalSpecialist, Tier2TeacherOracle
+    from workshop.pcb_routing import (
+        PCB_ACTIONS,
+        build_pcb_constraint_guard,
+        evaluate_pcb_action,
+        generate_pcb_splits,
+    )
+
+    splits = generate_pcb_splits(seed=seed)
+    guard = build_pcb_constraint_guard()
+    batches = [
+        splits["train"][0:10],
+        splits["train"][10:26],
+        splits["train"][26:43],
+        splits["train"][43:60],
+    ]
+    cascade = ThreeTierCascade(
+        labels=list(PCB_ACTIONS),
+        guard=guard,
+        tier0=Tier0LookupTree(
+            features={},
+            labels=list(PCB_ACTIONS),
+            min_support=4,
+            min_bucket_support=2,
+            min_margin=0.25,
+            max_entropy=0.50,
+        ),
+        tier1=Tier1LocalSpecialist(min_confidence=0.60),
+        tier2=Tier2TeacherOracle(outcome_fn=evaluate_pcb_action),
+        metadata={"domain": "pcb-clearance-routing", "seed": seed},
+    )
+    distill_report = cascade.run_distillation_rounds(batches, splits["final"], seed=seed)
+    return cascade, distill_report
+
+
+def _select_cascade_presets(pkg: dict[str, Any], cascade) -> list[dict[str, Any]]:
+    from workshop.pcb_routing import PCB_ACTIONS
+
+    pool: list[tuple[str, dict[str, Any]]] = []
+    for split_name in ("final", "development", "train"):
+        for row in pkg.get(split_name, []):
+            pool.append((split_name, row))
+
+    selected: list[dict[str, Any]] = []
+    seen_ids: set[str] = set()
+    preferred_ids = (
+        "pcb-final-002",
+        "pcb-development-000",
+        "pcb-development-011",
+        "pcb-development-013",
+        "pcb-final-017",
+        "pcb-final-000",
+        "pcb-final-001",
+    )
+
+    def _add_row(split_name: str, row: dict[str, Any]) -> None:
+        if row["id"] in seen_ids:
+            return
+        seen_ids.add(row["id"])
+        inp = row["input"]
+        st = inp["state"]
+        cands = list(inp.get("candidates") or PCB_ACTIONS)
+        probe = cascade.decide(st, cands)
+        expected = row.get("expected", {}).get("action")
+        selected.append({
+            "id": row["id"],
+            "family": row["family"],
+            "split": split_name,
+            "label": f"{row['id']} · {st.get('signal_class', 'signal')} → {probe['tier_used']} ({expected})",
+            "expected_action": expected,
+            "default_tier": probe["tier_used"],
+            "state": st,
+            "patch": inp["patch"],
+            "candidates": cands,
+        })
+
+    by_id = {row["id"]: (split_name, row) for split_name, row in pool}
+    for pid in preferred_ids:
+        if pid in by_id:
+            _add_row(*by_id[pid])
+
+    # Ensure every PCB action has at least one preset if present
+    covered_actions = {p["expected_action"] for p in selected}
+    for action in PCB_ACTIONS:
+        if action in covered_actions:
+            continue
+        for split_name, row in pool:
+            if row.get("expected", {}).get("action") == action:
+                _add_row(split_name, row)
+                covered_actions.add(action)
+                break
+
+    for split_name, row in pool:
+        if len(selected) >= 12:
+            break
+        _add_row(split_name, row)
+
+    return selected
+
+
+def _get_pcb_workbench() -> dict[str, Any]:
+    with cascade_lock:
+        if "workbench" in cascade_cache:
+            return cascade_cache["workbench"]
+        from workshop.pcb_routing import build_pcb_package
+        from workshop.verifier_train import benchmark_pcb_counterfactual_vs_naive
+
+        pkg_path = store.ROOT / "examples" / "pcb-clearance-routing.package.json"
+        if pkg_path.is_file():
+            pkg = store.read_json(pkg_path)
+        else:
+            pkg = build_pcb_package(seed=29).model_dump()
+
+        cascade, distill_report = _build_pcb_cascade(seed=29)
+        bench_report = benchmark_pcb_counterfactual_vs_naive(seed=29)
+        presets = _select_cascade_presets(pkg, cascade)
+        workbench = {
+            "package": pkg,
+            "cascade": cascade,
+            "distillation": distill_report,
+            "benchmark": bench_report,
+            "presets": presets,
+        }
+        cascade_cache["workbench"] = workbench
+        return workbench
+
+
+@app.get("/api/cascade/presets")
+def cascade_presets():
+    from workshop.pcb_routing import PCB_ACTIONS, build_pcb_rules
+
+    wb = _get_pcb_workbench()
+    pkg = wb["package"]
+    return {
+        "package_id": pkg["id"],
+        "package_name": pkg["name"],
+        "actions": list(PCB_ACTIONS),
+        "rules": [r.to_dict() for r in build_pcb_rules()],
+        "default_settings": {
+            "tier0_min_margin": 0.25,
+            "tier1_min_confidence": 0.60,
+            "guard_enabled": True,
+        },
+        "presets": wb["presets"],
+    }
+
+
+@app.post("/api/cascade/simulate")
+def cascade_simulate(request: CascadeSimulateRequest):
+    from workshop.cascade import (
+        ConstraintGuard,
+        ThreeTierCascade,
+        Tier0LookupTree,
+        Tier1LocalSpecialist,
+        Tier2TeacherOracle,
+    )
+    from workshop.multimodal import extract_patch_descriptors, validate_patch
+    from workshop.pcb_routing import PCB_ACTIONS, build_pcb_constraint_guard, evaluate_pcb_action
+
+    wb = _get_pcb_workbench()
+    base_cascade = wb["cascade"]
+    candidates = list(request.candidates) if request.candidates is not None else list(PCB_ACTIONS)
+    if not candidates:
+        raise HTTPException(422, "candidates must be non-empty")
+
+    sim_state = dict(request.state)
+    if request.patch is not None:
+        try:
+            validated_patch = validate_patch(request.patch)
+            if request.recompute_patch_descriptors or "corridor_north" not in sim_state:
+                sim_state.update(extract_patch_descriptors(validated_patch))
+        except ValueError as exc:
+            raise HTTPException(422, str(exc))
+
+    base_t0 = base_cascade.tier0
+    tier0 = Tier0LookupTree(
+        features=base_t0.features,
+        labels=base_t0.labels,
+        tree=base_t0.tree,
+        buckets=base_t0.buckets,
+        seen_categories=base_t0.seen_categories,
+        quant_steps=base_t0.quant_steps,
+        min_support=base_t0.min_support,
+        min_bucket_support=base_t0.min_bucket_support,
+        min_bucket_purity=base_t0.min_bucket_purity,
+        min_margin=request.tier0_min_margin,
+        max_entropy=base_t0.max_entropy,
+        max_depth=base_t0.max_depth,
+        min_leaf=base_t0.min_leaf,
+    )
+    tier1 = Tier1LocalSpecialist(
+        specialist=base_cascade.tier1.specialist,
+        min_confidence=request.tier1_min_confidence,
+    )
+    real_guard = build_pcb_constraint_guard()
+    active_guard = real_guard if request.guard_enabled else ConstraintGuard(rules=[], post_verifier=None)
+    sim_cascade = ThreeTierCascade(
+        labels=list(PCB_ACTIONS),
+        guard=active_guard,
+        tier0=tier0,
+        tier1=tier1,
+        tier2=Tier2TeacherOracle(outcome_fn=evaluate_pcb_action),
+    )
+
+    try:
+        res = sim_cascade.decide(sim_state, candidates)
+        real_mask = real_guard.admissibility_mask(sim_state, candidates)
+        legal_pool = real_mask["legal"] if request.guard_enabled else list(candidates)
+
+        t0_probe = tier0.predict(sim_state, legal_pool) if legal_pool else {"abstained": True, "reason": "no_legal_actions", "probs": {}}
+        spec = tier1.specialist
+
+        if res["tier_used"] == "guard":
+            candidate_probs = {a: 0.0 for a in candidates}
+        elif res["tier_used"] == "tier0":
+            t0_probs = t0_probe.get("probs", {})
+            candidate_probs = {a: round(float(t0_probs.get(a, 0.0)), 6) for a in candidates}
+        elif spec is not None and legal_pool:
+            if res["repaired"] and res["diagnostics"].get("failed_action"):
+                failed_act = res["diagnostics"]["failed_action"]
+                viol_code = res["diagnostics"].get("violation_code") or "ERR_VERIFIER"
+                rem = [a for a in legal_pool if a != failed_act]
+                rep_res = spec.repair_predict(sim_state, failed_act, viol_code, rem)
+                raw_probs = rep_res.get("probs", {})
+            else:
+                raw_probs = spec.predict_proba(sim_state, legal_pool)
+            candidate_probs = {a: round(float(raw_probs.get(a, 0.0)), 6) for a in candidates}
+        else:
+            candidate_probs = {a: 0.0 for a in candidates}
+
+        if res["action"] == "abstain_no_legal_action":
+            post_ver = {
+                "passed": True,
+                "code": None,
+                "message": "Safe abstention: zero guard-admissible actions exist.",
+                "repair_hint": None,
+            }
+            guard_verified = True
+        else:
+            post_ver = real_guard.verify(sim_state, res["action"])
+            guard_verified = bool(res["guard_verified"]) if request.guard_enabled else bool(post_ver["passed"])
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(422, f"Invalid board state for simulation: {exc}")
+
+    return {
+        "action": res["action"],
+        "tier_used": res["tier_used"],
+        "masked_actions": res["masked_actions"],
+        "legal_actions": legal_pool,
+        "would_mask_actions": real_mask["masked"],
+        "triggered_rules": real_mask["triggered_rules"] if request.guard_enabled else [],
+        "would_trigger_rules": real_mask["triggered_rules"],
+        "repaired": res["repaired"],
+        "attempt_count": res["attempt_count"],
+        "guard_enabled": request.guard_enabled,
+        "guard_verified": guard_verified,
+        "post_verifier": post_ver,
+        "confidence": round(float(res["confidence"]), 6),
+        "margin": round(float(res["margin"]), 6),
+        "latency_ms": round(float(res["latency_ms"]), 4),
+        "candidate_probabilities": candidate_probs,
+        "diagnostics": {
+            **res["diagnostics"],
+            "tier0_probe": {
+                "abstained": t0_probe.get("abstained"),
+                "reason": t0_probe.get("reason"),
+                "source": t0_probe.get("source"),
+                "support": t0_probe.get("support"),
+                "confidence": round(float(t0_probe.get("confidence", 0.0)), 6),
+                "margin": round(float(t0_probe.get("margin", 0.0)), 6),
+            },
+            "tier0_min_margin": request.tier0_min_margin,
+            "tier1_min_confidence": request.tier1_min_confidence,
+        },
+    }
+
+
+@app.post("/api/cascade/benchmark")
+def cascade_benchmark(request: CascadeBenchmarkRequest = Body(default_factory=CascadeBenchmarkRequest)):
+    if request.seed == 29:
+        wb = _get_pcb_workbench()
+        bench = wb["benchmark"]
+        distill = wb["distillation"]
+    else:
+        from workshop.verifier_train import benchmark_pcb_counterfactual_vs_naive
+
+        _, distill = _build_pcb_cascade(seed=request.seed)
+        bench = benchmark_pcb_counterfactual_vs_naive(seed=request.seed)
+
+    return {
+        "seed": request.seed,
+        "benchmark": bench,
+        "distillation": distill,
+        "rounds": distill["rounds"],
+    }
+
+
+@app.post("/api/cascade/export")
+def cascade_export(request: CascadeExportRequest = Body(default_factory=CascadeExportRequest)):
+    from workshop.edge_export import MAX_EDGE_BYTES, compile_cascade
+
+    wb = _get_pcb_workbench()
+    code = compile_cascade(
+        wb["cascade"],
+        target=request.target,
+        include_patch_extractor=request.include_patch_extractor,
+    )
+    filenames = {
+        "js": "pcb_cascade_edge.mjs",
+        "c": "pcb_cascade_edge.h",
+        "py": "pcb_cascade_edge.py",
+    }
+    byte_len = len(code.encode("utf-8"))
+    return {
+        "target": request.target,
+        "filename": filenames[request.target],
+        "bytes": byte_len,
+        "max_bytes": MAX_EDGE_BYTES,
+        "within_budget": byte_len < MAX_EDGE_BYTES,
+        "include_patch_extractor": request.include_patch_extractor,
+        "code": code,
+    }
+
+
+@app.get("/cascade")
+def cascade_page():
+    return FileResponse(store.ROOT / "static" / "cascade.html")
 
 
 @app.get("/analytics")

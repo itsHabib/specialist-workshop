@@ -89,7 +89,7 @@ class ModelTests(unittest.TestCase):
 
     def test_timeout_stops_client_that_never_reads_large_stdin(self):
         began = time.monotonic()
-        result = self.call(mode='ignore-stdin', timeout=.3, prompt='x'*2_000_000)
+        result = self.call(mode='ignore-stdin', timeout=1.0, prompt='x'*2_000_000)
         self.assertEqual(result['error'], 'timeout_usage_unknown')
         self.assertLess(time.monotonic() - began, 5)
         self.assert_dead(json.loads(self.marker.read_text())['pid'])

@@ -98,6 +98,52 @@ Retries received schema/context validation errors, never the expected answer. Th
 
 These are early experiments, and the trained adapters still need work before practical deployment. The reports retain the original scores and failures so you can see what changed and choose where to take the next experiment.
 
+## Constraint-guarded 3-tier cascades & edge compilation
+
+Open **http://127.0.0.1:8787/cascade** for the local Cascade & Edge Workbench, or run the modules directly without model downloads.
+
+### 1. Constraint-guarded 3-tier cascades & counterfactual repair
+
+`workshop/cascade.py`, `workshop/counterfactual.py`, `workshop/verifier_train.py`, and `examples/pcb-clearance-routing.package.json` pair deterministic constraint checks with verifier-trained specialists:
+
+- **Pre-scoring admissibility mask & post-verifier (`ConstraintGuard`):** `DeclarativeRule` filters out illegal actions *before* any model scores candidates (abstaining safely with `abstain_no_legal_action` when zero actions remain), and verifies the chosen output afterward.
+- **Counterfactual GRPO/RWR & diagnostic repair (`CounterfactualDatasetBuilder`, `VerifierRewardTrainer`):** Evaluates every guard-admissible candidate per board, computes group-relative advantages $A(s, a) = (R(s, a) - \mu_G) / (\sigma_G + \varepsilon)$, trains a `PolicyHead` with advantage weights $\exp(\beta A)$, and trains a conditioned `RepairHead` on `(state, failed_action, violation_code) -> repaired_action` so bounded retries recover instead of repeating the same mistake.
+- **Self-shrinking Round `0->3` distillation (`ThreeTierCascade.run_distillation_rounds`):** Routes high-support, high-margin decisions to Tier 0 (`Tier0LookupTree`), ambiguous or repairable cases to Tier 1 (`Tier1LocalSpecialist`), and remaining uncertain cases to Tier 2 (`Tier2TeacherOracle`), folding verified oracle trajectories back into Tier 0 and Tier 1 each round to shrink Tier-2 calls with `0` guard violations.
+
+### 2. Multimodal `(Numbers + 2D Patch)` walk-forward splits
+
+`workshop/multimodal.py` adds deterministic spatial feature fusion and leak-free temporal splitting:
+
+- **`PatchDescriptorExtractor` & `MultimodalFeatureFuser`:** Validates `16x16` or `32x32` numeric patches and extracts 18 spatial descriptors (quadrant means, N/S/E/W/center corridor densities, gradients, center of mass, peak coordinates, plus optional `4x4` average pooling) into a flat state vector.
+- **`GroupWalkForwardSplit`:** Enforces chronological `cutoff_ts` ordering, horizon purging (`horizon_end_ts`), configurable `embargo`, and strict `group_id` isolation so no board family or trajectory spans train and evaluation splits.
+
+### 3. Zero-server `< 50 KB` edge compiler
+
+Compile any serialized `ThreeTierCascade` into a standalone, zero-dependency artifact under `50 KB` with bit-exact parity across runtimes:
+
+```sh
+python -m workshop.edge_export --cascade path/to/cascade.json --target js --out router.mjs --include-patch-extractor
+python -m workshop.edge_export --cascade path/to/cascade.json --target c  --out router.h   --include-patch-extractor
+python -m workshop.edge_export --cascade path/to/cascade.json --target py --out router.py  --include-patch-extractor
+```
+
+- **`.mjs` (ES module):** Runs directly in browser tabs, Cloudflare Workers, and `Bytecade` games with zero external imports.
+- **`.h` (C99 header):** Zero-malloc static inline implementation compiling cleanly under `-std=c99 -O2 -Wall -Wextra -Werror`.
+- **`.py` (Python stdlib):** Zero third-party dependencies (`math`, `json`) matching the Python cascade decision and `extract_patch_descriptors` output.
+
+### 4. Companion agent skills
+
+Two portable skills under `skills/` capture the counterfactual instrumentation and cascade evaluation workflow:
+
+- `skills/counterfactual-data-engine/SKILL.md` — instrument planners or decision hosts to log leak-free counterfactual candidate sets, repair pairs, and disjoint `group_id` splits.
+- `skills/invariant-cascade-bakeoff/SKILL.md` — separate deterministic admissibility masks from learned ranking and compare lookup tables, trees, and cascades on end-to-end replay.
+
+Install them into your agent skills directory via `skill-sync` or copy them directly:
+
+```sh
+cp -R skills/counterfactual-data-engine skills/invariant-cascade-bakeoff ~/.claude/skills/
+```
+
 ## Development and scope
 
 ```sh
@@ -106,9 +152,10 @@ node --check static/app.js
 node --check static/packages.js
 node --check static/practice.js
 node --check static/analytics.js
+node --check static/cascade.js
 ```
 
-This is a single-user localhost application. Keep `.state/`, credentials, model weights, and your imported data out of Git. Run one app worker. Hosted access, arbitrary uploaded tools, automatic promotion, and RL training are outside the current scope.
+This is a single-user localhost application. Keep `.state/`, credentials, model weights, and your imported data out of Git. Run one app worker. Hosted access, arbitrary uploaded tools, and automatic promotion are outside the current scope; QLoRA text runs use supervised fine-tuning while `/cascade` implements counterfactual GRPO/RWR and `< 50 KB` edge compilation for structured and 2D patch decisions.
 
 [Design](docs/DESIGN.md) · [Publication notes](docs/PUBLICATION.md) · [MIT license](LICENSE)
 

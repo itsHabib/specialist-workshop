@@ -1,6 +1,6 @@
-# Agent Adoption Guide: Applying Specialist Workshop 3.0 to Any Host System
+# Agent Adoption Guide: Applying Specialist Workshop 4.0 to Any Host System
 
-This guide shows a coding agent how to apply **Specialist Workshop 3.0** (`workshop/preflight.py`, `workshop/program_composer.py`, `workshop/twin_memory.py`, `workshop/residual_ranker.py`, `workshop/cascade.py`, `workshop/counterfactual.py`, `workshop/verifier_train.py`, `workshop/multimodal.py`, `workshop/edge_export.py`, and `skills/`) to an existing deterministic planner, solver, or decision host.
+This guide shows a coding agent how to apply **Specialist Workshop 4.0** (`workshop/preflight.py`, `workshop/conformal.py`, `workshop/listwise_gbdt.py`, `workshop/set_cover_search.py`, `workshop/off_policy.py`, `workshop/slice_finder.py`, `workshop/program_composer.py`, `workshop/twin_memory.py`, `workshop/residual_ranker.py`, `workshop/cascade.py`, `workshop/counterfactual.py`, `workshop/verifier_train.py`, `workshop/multimodal.py`, `workshop/edge_export.py`, and `skills/`) to an existing deterministic planner, solver, or decision host.
 
 ---
 
@@ -24,7 +24,7 @@ cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-casc
 Before training *anything* or claiming any benchmark score, run `CascadePreflightAuditor` (`workshop/preflight.py`) against your dataset and cascade config. In bare-pipeline evaluation mode, always pass `--bare-pipeline` (or `--bare-program`), and use `--write-sanitized <out.jsonl>` (`auto_remediate_records`) to automatically pool multi-row `job_id` records, collapse equivalent candidates, and demote `> 2%` false-veto rules:
 
 ```sh
-python -m workshop.preflight records.jsonl --bare-pipeline
+python -m workshop.preflight records.jsonl --bare-pipeline --report-slices
 python -m workshop.preflight dirty_records.jsonl --bare-pipeline --write-sanitized clean_records.jsonl
 ```
 
@@ -46,8 +46,10 @@ If historical archives only store finished human outputs rather than live decisi
 3. Wherever `incumbent_choice != human_choice`, run your deterministic verifier / simulator on **both** choices to distinguish **objective rescues** (`incumbent` failed verification while `human_choice` passed) from **valid style ties** (both passed cleanly).
 4. Also log any pre-commit choices rejected or unticked in UI preview so survivorship bias never hides obvious planner misses.
 
-### Step 2 — Run a State-Aliasing Check Before Adding Model Capacity
-Before training larger models, group held-out records whose normalized `state_features` vectors are nearly identical yet systematically diverge in verified outcomes. High-entropy aliasing clusters indicate **missing deterministic features in `state_features`** (or spatial structure lost by scalar averages, solvable by fusing a candidate-projected `16x16` / `32x32` spatial patch via `workshop/multimodal.py`).
+### Step 2 — Mine Failure & State-Aliasing Slices (`workshop/slice_finder.py`)
+Before adding model capacity, run `ResidualFailureSliceMiner` (`python -m workshop.preflight records.jsonl --report-slices --predictions preds.jsonl`) to surface human-readable conjunction rules (`predicate`, `support`, `groups_affected >= 2`, `slice_error_rate`, `lift_vs_overall`, `aliasing_warning`):
+- **`aliasing_warning == True` (`extract_missing_feature`):** Identical or near-identical `state_features` vectors systematically diverge in verified outcomes (or fuse a candidate-projected `16x16` / `32x32` spatial patch via `workshop/multimodal.py`).
+- **`calibrate_conformal_multi_choice`:** Multiple verified choices tie cleanly inside the slice; route to `GroupSplitConformalSet` (`operator_card`) and train with `MultiValidListwiseBoostedRanker(zero_tie_penalty=True)`.
 
 ### Step 3 — Wrap Decisions in the Guard Sandwich (`ConstraintGuard`)
 Never rely on model weights to enforce hard domain invariants:
@@ -74,3 +76,9 @@ When composing multi-stage execution pipelines end-to-end (`workshop/program_com
 3. **Information Ceiling Law:** Never escalate to a text LLM on saturated scalar summaries without at least one strictly richer signal (`has_deterministic_verifier`, `has_per_candidate_spatial_patch`, or `has_top2_human_assist`).
 4. **Transient Jitter Filtering (`>= 0.6`) & Allocation-Band Equivalence (`[0.55, 1.35]`):** `ResidualDeltaRanker` filters transient telemetry jitter spikes (`< 0.6` normalized units) via `effective_structural_floor` before computing `threads_to_floor_ratio`, predicts relative delta classes (`KEEP_DEFAULT`, `STEP_DOWN_CONCURRENCY`, `EXPAND_MEMORY_QUOTA`), and pairs with `score_resource_equivalence` (enforcing `0.55 <= pred_threads / shipped_threads <= 1.35`).
 5. **Dual Chain & Node-Equivalence Grading (`ProgramEditScorer`):** Compare `oracle_upstream` against `free_running` (with `Upstream-Confidence Guard`) and `naive_unprotected_t0`, grading on `node_fingerprint` equivalence, `must_precede_violations == 0`, `verifier_pass_rate == 1.0`, `Top-2` assist clicks, and `auto_rescued_violations`.
+
+### Step 7 — Workshop 4.0: Conformal Sets, 2-Margin GBDT, Cohesive Search & Off-Policy DR
+1. **Cluster-weighted split conformal sets (`GroupSplitConformalSet` in `workshop/conformal.py`):** When calibrating abstention across $N_{\text{eff}} \approx 30$ correlated groups of unequal size, weight each group equally ($w_{g,i} = \frac{1}{G \cdot n_g}$, $\tau = \frac{(G+1)(1-\alpha)}{G}$). `predict_set` emits singleton `auto_apply`, size `2–3` `operator_card`, or empty `ood_abstain` sets with guaranteed $P(y^* \in C(x)) \ge 1 - \alpha$ on unseen groups.
+2. **Tie-aware 2-margin listwise GBDT (`MultiValidListwiseBoostedRanker` in `workshop/listwise_gbdt.py`):** Train multi-output Newton CART trees under a 2-margin Plackett-Luce objective (`chosen_clean > unchosen_verified_clean >> verified_illegal`, with `0` penalty across `objective_tie_actions` when `zero_tie_penalty=True`). Export directly to `< 50 KB` `.json`, `.py`, `.mjs`, and C99 `.h` via `compile_gbdt_edge` / `verify_gbdt_edge_parity` (or inside `ThreeTierCascade` via `python -m workshop.edge_export`).
+3. **Cohesive set-cover & copy-on-write beam search (`workshop/set_cover_search.py`):** Use `CohesiveSetCoverPlanner` to cover atomic workload elements without splitting connected dependency components across configs, and `CopyOnWriteBeamSearch` (`CoWExecutionState.checkpoint() / fork()`) to run Lagrangian budget-constrained multi-step search with `0` prefix recomputations.
+4. **Doubly-Robust shadow/suggest debiasing (`DoublyRobustCascadeEvaluator` in `workshop/off_policy.py`):** Pair a `10%` randomized `no_suggestion_control` arm with logged propensities to measure UI status-quo anchoring (`measure_anchoring_bias`) and report group-cross-fitted Doubly-Robust (`dr_estimate`), `SNIPS`, and clipped `IPS` lift with `group_id` cluster-bootstrap 95% CIs.

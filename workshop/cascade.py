@@ -620,7 +620,14 @@ class Tier1LocalSpecialist:
     @classmethod
     def from_dict(cls, payload: dict[str, Any]) -> "Tier1LocalSpecialist":
         spec_payload = payload.get("specialist")
-        spec = VerifierSpecialist.from_dict(spec_payload) if spec_payload is not None else None
+        if spec_payload is None:
+            spec: Any = None
+        elif isinstance(spec_payload, dict) and spec_payload.get("model_family") == "listwise_gbdt":
+            from workshop.listwise_gbdt import MultiValidListwiseBoostedRanker
+
+            spec = MultiValidListwiseBoostedRanker.from_dict(spec_payload)
+        else:
+            spec = VerifierSpecialist.from_dict(spec_payload)
         return cls(specialist=spec, min_confidence=payload.get("min_confidence", 0.55))
 
 

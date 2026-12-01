@@ -13,8 +13,17 @@ import sys
 import tempfile
 from typing import Any
 
-from workshop.cascade import ThreeTierCascade
+from workshop.cascade import (
+    ConstraintGuard,
+    ThreeTierCascade,
+    Tier0LookupTree,
+    Tier1LocalSpecialist,
+    Tier2TeacherOracle,
+    _canonical_digest,
+)
+from workshop.listwise_gbdt import MultiValidListwiseBoostedRanker
 from workshop.multimodal import PATCH_DESCRIPTOR_NAMES
+from workshop.verifier_train import VerifierSpecialist
 
 
 MAX_EDGE_BYTES = 50_000
@@ -40,6 +49,93 @@ def _fmt_float(val: float) -> str:
     if "." not in s and "e" not in s and "E" not in s:
         s += ".0"
     return s
+
+
+def _is_listwise_gbdt(spec: Any) -> bool:
+    return isinstance(spec, MultiValidListwiseBoostedRanker) or (
+        getattr(spec, "MODEL_FAMILY", None) == MultiValidListwiseBoostedRanker.MODEL_FAMILY
+    )
+
+
+def specialist_from_dict(payload: dict[str, Any] | None) -> Any:
+    """Deserialize either a VerifierSpecialist or MultiValidListwiseBoostedRanker."""
+    if payload is None:
+        return None
+    if payload.get("model_family") == MultiValidListwiseBoostedRanker.MODEL_FAMILY:
+        return MultiValidListwiseBoostedRanker.from_dict(payload)
+    return VerifierSpecialist.from_dict(payload)
+
+
+def cascade_from_dict(
+    payload: dict[str, Any],
+    *,
+    post_verifier: Any = None,
+    oracle_fn: Any = None,
+) -> ThreeTierCascade:
+    """Deserialize ThreeTierCascade supporting both VerifierSpecialist and listwise_gbdt Tier 1."""
+    if payload.get("format") != ThreeTierCascade.FORMAT:
+        raise ValueError(f"unsupported cascade format: {payload.get('format')!r}")
+    body = {k: v for k, v in payload.items() if k != "sha256"}
+    if payload.get("sha256") != _canonical_digest(body):
+        raise ValueError("cascade SHA-256 digest mismatch")
+    t1_payload = payload["tier1"]
+    spec = specialist_from_dict(t1_payload.get("specialist"))
+    tier1 = Tier1LocalSpecialist(
+        specialist=spec,
+        min_confidence=t1_payload.get("min_confidence", 0.55),
+    )
+    return ThreeTierCascade(
+        labels=list(payload["labels"]),
+        guard=ConstraintGuard.from_dict(payload["guard"], post_verifier=post_verifier),
+        tier0=Tier0LookupTree.from_dict(payload["tier0"]),
+        tier1=tier1,
+        tier2=Tier2TeacherOracle(outcome_fn=oracle_fn),
+        metadata=dict(payload.get("metadata", {})),
+    )
+
+
+def _merge_guard_schema(
+    guard: ConstraintGuard | None,
+    numeric_specs: list[dict[str, Any]],
+    categorical_specs: list[dict[str, Any]],
+) -> None:
+    if guard is None:
+        return
+    known_num = {s["name"] for s in numeric_specs}
+    known_cat = {s["name"]: s for s in categorical_specs}
+    for rule in list(guard.rules) + list(guard.post_invariants):
+        for clause in list(rule.all_of) + list(rule.any_of):
+            fname = clause["field"]
+            val = clause["value"]
+            if fname in known_num or fname in known_cat:
+                if fname in known_cat:
+                    vals = val if clause["op"] == "in" else [val]
+                    for v in vals:
+                        if isinstance(v, str) and v not in known_cat[fname]["categories"]:
+                            known_cat[fname]["categories"].append(v)
+                continue
+            if isinstance(val, bool):
+                numeric_specs.append({"name": fname, "mean": 0.0, "std": 1.0, "is_bool": True})
+                known_num.add(fname)
+            elif isinstance(val, (int, float)):
+                numeric_specs.append({"name": fname, "mean": 0.0, "std": 1.0, "is_bool": False})
+                known_num.add(fname)
+            elif isinstance(val, str):
+                entry = {"name": fname, "categories": [val]}
+                categorical_specs.append(entry)
+                known_cat[fname] = entry
+            elif isinstance(val, (list, tuple, set)):
+                vals_list = list(val)
+                if vals_list and all(isinstance(v, bool) for v in vals_list):
+                    numeric_specs.append({"name": fname, "mean": 0.0, "std": 1.0, "is_bool": True})
+                    known_num.add(fname)
+                elif vals_list and all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in vals_list):
+                    numeric_specs.append({"name": fname, "mean": 0.0, "std": 1.0, "is_bool": False})
+                    known_num.add(fname)
+                elif all(isinstance(v, str) for v in vals_list):
+                    entry = {"name": fname, "categories": sorted(set(vals_list))}
+                    categorical_specs.append(entry)
+                    known_cat[fname] = entry
 
 
 def _collect_schema(cascade: ThreeTierCascade) -> dict[str, Any]:
@@ -69,7 +165,6 @@ def _collect_schema(cascade: ThreeTierCascade) -> dict[str, Any]:
                     "categories": list(t0.seen_categories.get(name, [])),
                 })
 
-    # Ensure every feature referenced in rules or Tier 0 is present in the schema
     known_num = {s["name"] for s in numeric_specs}
     known_cat = {s["name"]: s for s in categorical_specs}
 
@@ -83,31 +178,7 @@ def _collect_schema(cascade: ThreeTierCascade) -> dict[str, Any]:
             categorical_specs.append(entry)
             known_cat[name] = entry
 
-    for rule in list(cascade.guard.rules) + list(cascade.guard.post_invariants):
-        for clause in list(rule.all_of) + list(rule.any_of):
-            fname = clause["field"]
-            val = clause["value"]
-            if fname in known_num or fname in known_cat:
-                if fname in known_cat:
-                    vals = val if clause["op"] == "in" else [val]
-                    for v in vals:
-                        if isinstance(v, str) and v not in known_cat[fname]["categories"]:
-                            known_cat[fname]["categories"].append(v)
-                continue
-            if isinstance(val, bool):
-                numeric_specs.append({"name": fname, "mean": 0.0, "std": 1.0, "is_bool": True})
-                known_num.add(fname)
-            elif isinstance(val, (int, float)):
-                numeric_specs.append({"name": fname, "mean": 0.0, "std": 1.0, "is_bool": False})
-                known_num.add(fname)
-            elif isinstance(val, str):
-                entry = {"name": fname, "categories": [val]}
-                categorical_specs.append(entry)
-                known_cat[fname] = entry
-            elif isinstance(val, (list, tuple, set)) and all(isinstance(v, str) for v in val):
-                entry = {"name": fname, "categories": sorted(set(val))}
-                categorical_specs.append(entry)
-                known_cat[fname] = entry
+    _merge_guard_schema(cascade.guard, numeric_specs, categorical_specs)
 
     return {
         "labels": labels,
@@ -115,6 +186,291 @@ def _collect_schema(cascade: ThreeTierCascade) -> dict[str, Any]:
         "numeric_specs": numeric_specs,
         "categorical_specs": categorical_specs,
     }
+
+
+def _collect_gbdt_schema(
+    ranker: MultiValidListwiseBoostedRanker,
+    guard: ConstraintGuard | None = None,
+) -> dict[str, Any]:
+    """Extract schema from a MultiValidListwiseBoostedRanker and optional ConstraintGuard."""
+    labels = list(ranker.labels)
+    label_to_idx = {lbl: i for i, lbl in enumerate(labels)}
+    numeric_specs = [dict(s) for s in ranker.encoder.numeric_specs]
+    categorical_specs = [
+        {"name": s["name"], "categories": list(s["categories"])}
+        for s in ranker.encoder.categorical_specs
+    ]
+    _merge_guard_schema(guard, numeric_specs, categorical_specs)
+    return {
+        "labels": labels,
+        "label_to_idx": label_to_idx,
+        "numeric_specs": numeric_specs,
+        "categorical_specs": categorical_specs,
+    }
+
+
+def _flatten_gbdt_trees(
+    ranker: MultiValidListwiseBoostedRanker,
+    schema: dict[str, Any],
+) -> dict[str, Any]:
+    """Flatten GBDT trees into compact index tables for JS, Python, and zero-malloc C99."""
+    num_specs = schema["numeric_specs"]
+    cat_specs = schema["categorical_specs"]
+    all_feats = [s["name"] for s in num_specs] + [s["name"] for s in cat_specs]
+    feat_to_idx = {fname: i for i, fname in enumerate(all_feats)}
+    num_is_bool = {s["name"]: bool(s.get("is_bool", False)) for s in num_specs}
+
+    nodes: list[dict[str, Any]] = []
+    leaves: list[list[float]] = []
+    tree_roots: list[int] = []
+
+    def visit(node: dict[str, Any]) -> int:
+        if "values" in node:
+            leaf_idx = len(leaves)
+            leaves.append([float(v) for v in node["values"]])
+            node_idx = len(nodes)
+            nodes.append({
+                "feat_idx": -1,
+                "feat_name": "",
+                "is_cat": 0,
+                "is_bool": 0,
+                "thr": 0.0,
+                "cat_str": "",
+                "left": -1,
+                "right": -1,
+                "leaf": leaf_idx,
+            })
+            return node_idx
+        left_idx = visit(node["left"])
+        right_idx = visit(node["right"])
+        fname = str(node["feature"])
+        f_idx = feat_to_idx[fname]
+        is_cat = 1 if node["op"] == "==" else 0
+        is_bool = 1 if (not is_cat and num_is_bool.get(fname, False)) else 0
+        thr = 0.0 if is_cat else float(node["value"])
+        cat_str = str(node["value"]) if is_cat else ""
+        node_idx = len(nodes)
+        nodes.append({
+            "feat_idx": f_idx,
+            "feat_name": fname,
+            "is_cat": is_cat,
+            "is_bool": is_bool,
+            "thr": thr,
+            "cat_str": cat_str,
+            "left": left_idx,
+            "right": right_idx,
+            "leaf": -1,
+        })
+        return node_idx
+
+    for tree in ranker.trees:
+        tree_roots.append(visit(tree))
+
+    return {
+        "all_feats": all_feats,
+        "num_feats": [s["name"] for s in num_specs],
+        "cat_feats": [s["name"] for s in cat_specs],
+        "num_is_bool": num_is_bool,
+        "base_scores": [float(v) for v in ranker.base_scores],
+        "nodes": nodes,
+        "leaves": leaves,
+        "tree_roots": tree_roots,
+    }
+
+
+def _emit_js_gbdt_block(
+    ranker: MultiValidListwiseBoostedRanker,
+    schema: dict[str, Any],
+    *,
+    prefix: str = "T1_GBDT_",
+    fn_name: str = "gbdtLogits",
+) -> list[str]:
+    flat = _flatten_gbdt_trees(ranker, schema)
+    js_nodes = ",".join(
+        f"[{n['feat_idx']},{n['is_cat']},{n['is_bool']},"
+        f"{json.dumps(n['cat_str']) if n['is_cat'] else _fmt_float(n['thr'])},"
+        f"{n['left']},{n['right']},{n['leaf']}]"
+        for n in flat["nodes"]
+    )
+    js_base = ",".join(_fmt_float(v) for v in flat["base_scores"])
+    js_leaves = ",".join("[" + ",".join(_fmt_float(v) for v in row) + "]" for row in flat["leaves"])
+    return [
+        f"\nconst {prefix}FEATS = {json.dumps(flat['all_feats'], separators=(',', ':'))};",
+        f"const {prefix}BASE = [{js_base}];",
+        f"const {prefix}ROOTS = {json.dumps(flat['tree_roots'], separators=(',', ':'))};",
+        f"const {prefix}NODES = [{js_nodes}];",
+        f"const {prefix}LEAVES = [{js_leaves}];",
+        f"""
+function {fn_name}(state) {{
+  const logits = {prefix}BASE.slice();
+  for (const root of {prefix}ROOTS) {{
+    let cur = root;
+    while ({prefix}NODES[cur][6] < 0) {{
+      const nd = {prefix}NODES[cur];
+      const fname = {prefix}FEATS[nd[0]];
+      let goLeft = false;
+      if (nd[1] === 1) {{
+        goLeft = (state[fname] === nd[3]);
+      }} else {{
+        const v = nd[2] === 1 ? (state[fname] ? 1.0 : 0.0) : Number(state[fname] ?? 0.0);
+        goLeft = (v <= nd[3]);
+      }}
+      cur = goLeft ? nd[4] : nd[5];
+    }}
+    const leafVals = {prefix}LEAVES[{prefix}NODES[cur][6]];
+    for (let c = 0; c < logits.length; c++) logits[c] += leafVals[c];
+  }}
+  return logits;
+}}""",
+    ]
+
+
+def _emit_py_gbdt_block(
+    ranker: MultiValidListwiseBoostedRanker,
+    schema: dict[str, Any],
+    *,
+    prefix: str = "T1_GBDT_",
+    fn_name: str = "_gbdt_logits",
+) -> list[str]:
+    flat = _flatten_gbdt_trees(ranker, schema)
+    py_nodes = ", ".join(
+        f"({n['feat_idx']}, {n['is_cat']}, {n['is_bool']}, "
+        f"{repr(n['cat_str']) if n['is_cat'] else _fmt_float(n['thr'])}, "
+        f"{n['left']}, {n['right']}, {n['leaf']})"
+        for n in flat["nodes"]
+    )
+    py_base = ", ".join(_fmt_float(v) for v in flat["base_scores"])
+    py_leaves = ", ".join("(" + ", ".join(_fmt_float(v) for v in row) + ",)" for row in flat["leaves"])
+    if len(flat["base_scores"]) == 1:
+        py_base += ","
+    if len(flat["nodes"]) == 1:
+        py_nodes += ","
+    if len(flat["leaves"]) == 1:
+        py_leaves += ","
+    return [
+        f"{prefix}FEATS = {repr(tuple(flat['all_feats']))}",
+        f"{prefix}BASE = ({py_base})",
+        f"{prefix}ROOTS = {repr(tuple(flat['tree_roots']))}",
+        f"{prefix}NODES = ({py_nodes})",
+        f"{prefix}LEAVES = ({py_leaves})",
+        f"""
+def {fn_name}(state):
+    logits = list({prefix}BASE)
+    for root in {prefix}ROOTS:
+        cur = root
+        while {prefix}NODES[cur][6] < 0:
+            nd = {prefix}NODES[cur]
+            fname = {prefix}FEATS[nd[0]]
+            if nd[1] == 1:
+                go_left = (state.get(fname) == nd[3])
+            else:
+                v = (1.0 if state.get(fname) else 0.0) if nd[2] == 1 else float(state.get(fname, 0.0))
+                go_left = (v <= nd[3])
+            cur = nd[4] if go_left else nd[5]
+        leaf_vals = {prefix}LEAVES[{prefix}NODES[cur][6]]
+        for c in range(len(logits)):
+            logits[c] += leaf_vals[c]
+    return logits
+""",
+    ]
+
+
+def _emit_c_gbdt_block(
+    ranker: MultiValidListwiseBoostedRanker,
+    schema: dict[str, Any],
+    *,
+    prefix: str = "T1_GBDT_",
+    fn_name: str = "workshop_gbdt_logits",
+) -> list[str]:
+    flat = _flatten_gbdt_trees(ranker, schema)
+    n_actions = len(schema["labels"])
+    all_feats = flat["all_feats"]
+    num_set = set(flat["num_feats"])
+    cat_set = set(flat["cat_feats"])
+    num_is_bool = flat["num_is_bool"]
+    nodes = flat["nodes"]
+    leaves = flat["leaves"]
+    roots = flat["tree_roots"]
+
+    lines: list[str] = [
+        f"static const double {prefix}BASE[{n_actions}] = {{{','.join(_fmt_float(v) for v in flat['base_scores'])}}};",
+        "static inline double workshop_gbdt_num_val(const WorkshopState *state, int f) {",
+    ]
+    num_cases = [
+        (i, fn) for i, fn in enumerate(all_feats) if fn in num_set
+    ]
+    if not num_cases:
+        lines.append("    (void)state; (void)f; return 0.0;")
+    else:
+        lines.append("    switch (f) {")
+        for i, fn in num_cases:
+            cf = _c_ident(fn)
+            if num_is_bool.get(fn, False):
+                lines.append(f"        case {i}: return (state->{cf} != 0.0) ? 1.0 : 0.0;")
+            else:
+                lines.append(f"        case {i}: return state->{cf};")
+        lines.append("        default: return 0.0;")
+        lines.append("    }")
+    lines.append("}")
+
+    lines.append("static inline const char *workshop_gbdt_cat_val(const WorkshopState *state, int f) {")
+    cat_cases = [
+        (i, fn) for i, fn in enumerate(all_feats) if fn in cat_set
+    ]
+    if not cat_cases:
+        lines.append("    (void)state; (void)f; return NULL;")
+    else:
+        lines.append("    switch (f) {")
+        for i, fn in cat_cases:
+            lines.append(f"        case {i}: return state->{_c_ident(fn)};")
+        lines.append("        default: return NULL;")
+        lines.append("    }")
+    lines.append("}")
+
+    if not roots or not nodes or not leaves:
+        lines.extend([
+            f"static inline void {fn_name}(const WorkshopState *state, double out_logits[{n_actions}]) {{",
+            "    (void)state;",
+            f"    for (int c = 0; c < {n_actions}; c++) out_logits[c] = {prefix}BASE[c];",
+            "}",
+        ])
+        return lines
+
+    lines.extend([
+        f"#define {prefix}NUM_TREES {len(roots)}",
+        f"static const int {prefix}ROOTS[{len(roots)}] = {{{','.join(str(r) for r in roots)}}};",
+        f"static const int {prefix}N_FEAT[{len(nodes)}] = {{{','.join(str(n['feat_idx']) for n in nodes)}}};",
+        f"static const int {prefix}N_CAT[{len(nodes)}] = {{{','.join(str(n['is_cat']) for n in nodes)}}};",
+        f"static const double {prefix}N_THR[{len(nodes)}] = {{{','.join(_fmt_float(n['thr']) for n in nodes)}}};",
+        f"static const char * const {prefix}N_CSTR[{len(nodes)}] = {{{','.join(_c_str(n['cat_str']) for n in nodes)}}};",
+        f"static const int {prefix}N_LEFT[{len(nodes)}] = {{{','.join(str(n['left']) for n in nodes)}}};",
+        f"static const int {prefix}N_RIGHT[{len(nodes)}] = {{{','.join(str(n['right']) for n in nodes)}}};",
+        f"static const int {prefix}N_LEAF[{len(nodes)}] = {{{','.join(str(n['leaf']) for n in nodes)}}};",
+        f"static const double {prefix}LEAVES[{len(leaves)}][{n_actions}] = {{",
+    ])
+    for row in leaves:
+        lines.append(f"    {{{','.join(_fmt_float(v) for v in row)}}},")
+    lines.append("};")
+    lines.append(f"""static inline void {fn_name}(const WorkshopState *state, double out_logits[{n_actions}]) {{
+    for (int c = 0; c < {n_actions}; c++) out_logits[c] = {prefix}BASE[c];
+    for (int t = 0; t < {prefix}NUM_TREES; t++) {{
+        int cur = {prefix}ROOTS[t];
+        while ({prefix}N_LEAF[cur] < 0) {{
+            int f = {prefix}N_FEAT[cur];
+            int go_left = 0;
+            if ({prefix}N_CAT[cur]) {{
+                const char *sv = workshop_gbdt_cat_val(state, f);
+                go_left = (sv != NULL && strcmp(sv, {prefix}N_CSTR[cur]) == 0);
+            }} else {{
+                go_left = (workshop_gbdt_num_val(state, f) <= {prefix}N_THR[cur]);
+            }}
+            cur = go_left ? {prefix}N_LEFT[cur] : {prefix}N_RIGHT[cur];
+        }}
+        int lf = {prefix}N_LEAF[cur];
+        for (int c = 0; c < {n_actions}; c++) out_logits[c] += {prefix}LEAVES[lf][c];
+    }}
+}}""")
+    return lines
 
 
 def _parse_bucket_entries(cascade: ThreeTierCascade, schema: dict[str, Any]) -> list[dict[str, Any]]:
@@ -302,7 +658,7 @@ function evalCounts(countsArr, legal, reqSupport) {
   for (const a of legal) support += countsArr[idxMap.get(a)] || 0;
   if (support === 0) return { abstained: true, action: null, confidence: 0, margin: 0 };
   const probs = legal.map(a => (countsArr[idxMap.get(a)] || 0) / support);
-  const order = legal.map((a, i) => ({ a, p: probs[i], i })).sort((x, y) => (y.p - x.p) || (x.i - y.i));
+  const order = legal.map((a, i) => ({ a, p: probs[i], ai: idxMap.get(a) ?? 999 })).sort((x, y) => (y.p - x.p) || (x.ai - y.ai));
   const p1 = order[0].p;
   const p2 = order.length > 1 ? order[1].p : 0;
   const margin = Math.max(0, p1 - p2);
@@ -331,8 +687,38 @@ function tier0Predict(state, legal) {
   return evalCounts(tier0TreeCounts(state), legal, TIER0_CFG.min_support);
 }""")
 
-    # Tier 1 PolicyHead
-    if spec is not None:
+    # Tier 1 PolicyHead or Listwise GBDT
+    if spec is not None and _is_listwise_gbdt(spec):
+        lines.extend(_emit_js_gbdt_block(spec, schema, prefix="T1_GBDT_", fn_name="gbdtTier1Logits"))
+        lines.append("""
+function tier1Predict(state, legal) {
+  const logits = gbdtTier1Logits(state);
+  const allowed = new Set(legal);
+  let maxL = -Infinity;
+  for (let i = 0; i < ACTIONS.length; i++) {
+    if (allowed.has(ACTIONS[i]) && logits[i] > maxL) maxL = logits[i];
+  }
+  const exps = new Array(ACTIONS.length).fill(0);
+  let sumExp = 0;
+  for (let i = 0; i < ACTIONS.length; i++) {
+    if (allowed.has(ACTIONS[i])) {
+      const e = Math.exp(logits[i] - maxL);
+      exps[i] = e;
+      sumExp += e;
+    }
+  }
+  const order = legal.map((a) => {
+    const ai = ACTIONS.indexOf(a);
+    return { a, p: sumExp > 0 ? exps[ai] / sumExp : 0, ai: ai >= 0 ? ai : 999 };
+  }).sort((u, v) => (v.p - u.p) || (u.ai - v.ai));
+  const p1 = order[0].p;
+  const p2 = order.length > 1 ? order[1].p : 0;
+  if (p1 < TIER1_MIN_CONFIDENCE || !checkPostInvariants(state, order[0].a)) {
+    return { abstained: true, action: null, confidence: p1, margin: Math.max(0, p1 - p2) };
+  }
+  return { abstained: false, action: order[0].a, confidence: p1, margin: Math.max(0, p1 - p2) };
+}""")
+    elif spec is not None:
         lines.append(f"\nconst T1_NUM_SPECS = {json.dumps(spec.encoder.numeric_specs)};")
         lines.append(f"const T1_CAT_SPECS = {json.dumps(spec.encoder.categorical_specs)};")
         lines.append(f"const T1_POLICY = {json.dumps(spec.policy_head.to_dict())};")
@@ -394,10 +780,10 @@ function tier1Predict(state, legal) {
       sumExp += e;
     }
   }
-  const order = legal.map((a, idx) => {
+  const order = legal.map((a) => {
     const ai = ACTIONS.indexOf(a);
-    return { a, p: sumExp > 0 ? exps[ai] / sumExp : 0, idx };
-  }).sort((u, v) => (v.p - u.p) || (u.idx - v.idx));
+    return { a, p: sumExp > 0 ? exps[ai] / sumExp : 0, ai: ai >= 0 ? ai : 999 };
+  }).sort((u, v) => (v.p - u.p) || (u.ai - v.ai));
   const p1 = order[0].p;
   const p2 = order.length > 1 ? order[1].p : 0;
   if (p1 < TIER1_MIN_CONFIDENCE || !checkPostInvariants(state, order[0].a)) {
@@ -630,7 +1016,7 @@ def _eval_counts(counts_arr, legal, req_support):
     if support == 0:
         return {"abstained": True, "action": None, "confidence": 0.0, "margin": 0.0}
     probs = {a: counts_arr[_ACTION_IDX[a]] / support for a in legal}
-    ranked = sorted(legal, key=lambda a: (-probs[a], legal.index(a)))
+    ranked = sorted(legal, key=lambda a: (-probs[a], _ACTION_IDX.get(a, 999)))
     p1 = probs[ranked[0]]
     p2 = probs[ranked[1]] if len(ranked) > 1 else 0.0
     margin = max(0.0, p1 - p2)
@@ -654,7 +1040,24 @@ def _tier0_predict(state, legal):
     return _eval_counts(_tier0_tree_counts(state), legal, TIER0_MIN_SUPPORT)
 """)
 
-    if spec is not None:
+    if spec is not None and _is_listwise_gbdt(spec):
+        lines.extend(_emit_py_gbdt_block(spec, schema, prefix="T1_GBDT_", fn_name="_gbdt_tier1_logits"))
+        lines.append("""
+def _tier1_predict(state, legal):
+    logits = _gbdt_tier1_logits(state)
+    allowed = set(legal)
+    max_l = max(logits[_ACTION_IDX[a]] for a in legal)
+    exps = [math.exp(logits[i] - max_l) if ACTIONS[i] in allowed else 0.0 for i in range(len(ACTIONS))]
+    sum_exp = sum(exps)
+    probs = {a: (exps[_ACTION_IDX[a]] / sum_exp if sum_exp > 0.0 else 0.0) for a in legal}
+    ranked = sorted(legal, key=lambda a: (-probs[a], _ACTION_IDX.get(a, 999)))
+    p1 = probs[ranked[0]]
+    p2 = probs[ranked[1]] if len(ranked) > 1 else 0.0
+    if p1 < TIER1_MIN_CONFIDENCE or not _check_post_invariants(state, ranked[0]):
+        return {"abstained": True, "action": None, "confidence": p1, "margin": max(0.0, p1 - p2)}
+    return {"abstained": False, "action": ranked[0], "confidence": p1, "margin": max(0.0, p1 - p2)}
+""")
+    elif spec is not None:
         lines.append(f"T1_NUM_SPECS = {repr(spec.encoder.numeric_specs)}")
         lines.append(f"T1_CAT_SPECS = {repr(spec.encoder.categorical_specs)}")
         lines.append(f"T1_POLICY = {repr(spec.policy_head.to_dict())}")
@@ -685,7 +1088,7 @@ def _tier1_predict(state, legal):
     exps = [math.exp(logits[i] - max_l) if ACTIONS[i] in allowed else 0.0 for i in range(len(ACTIONS))]
     sum_exp = sum(exps)
     probs = {a: (exps[_ACTION_IDX[a]] / sum_exp if sum_exp > 0.0 else 0.0) for a in legal}
-    ranked = sorted(legal, key=lambda a: (-probs[a], legal.index(a)))
+    ranked = sorted(legal, key=lambda a: (-probs[a], _ACTION_IDX.get(a, 999)))
     p1 = probs[ranked[0]]
     p2 = probs[ranked[1]] if len(ranked) > 1 else 0.0
     if p1 < TIER1_MIN_CONFIDENCE or not _check_post_invariants(state, ranked[0]):
@@ -858,6 +1261,8 @@ def compile_c(cascade: ThreeTierCascade, *, include_patch_extractor: bool = Fals
     if include_patch_extractor:
         lines.append("    double patch[32][32];")
         lines.append("    int patch_size;")
+    if not num_specs and not cat_specs and not include_patch_extractor:
+        lines.append("    int _unused;")
     lines.extend([
         "} WorkshopState;",
         "",
@@ -966,6 +1371,10 @@ def compile_c(cascade: ThreeTierCascade, *, include_patch_extractor: bool = Fals
         lines.append("    (void)state;")
     else:
         for fname, allowed in sorted(seen_cats.items()):
+            if not allowed:
+                lines.append("    (void)state;")
+                lines.append("    return 0;")
+                break
             cfield = _c_ident(fname)
             checks = " || ".join(f"(state->{cfield} != NULL && strcmp(state->{cfield}, {_c_str(v)}) == 0)" for v in allowed)
             lines.append(f"    if (!({checks})) return 0;")
@@ -1080,8 +1489,52 @@ def compile_c(cascade: ThreeTierCascade, *, include_patch_extractor: bool = Fals
 }
 """)
 
-    # Tier 1 PolicyHead in C99
-    if spec is not None:
+    # Tier 1 PolicyHead or Listwise GBDT in C99
+    if spec is not None and _is_listwise_gbdt(spec):
+        lines.extend(_emit_c_gbdt_block(spec, schema, prefix="T1_GBDT_", fn_name="workshop_gbdt_tier1_logits"))
+        lines.append("""static inline int workshop_tier1_predict(
+    const WorkshopState *state,
+    const int legal_mask[WORKSHOP_NUM_ACTIONS],
+    int *out_idx,
+    double *out_conf,
+    double *out_margin
+) {
+    double logits[WORKSHOP_NUM_ACTIONS];
+    workshop_gbdt_tier1_logits(state, logits);
+    double max_l = -1e300;
+    for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {
+        if (legal_mask[i] && logits[i] > max_l) max_l = logits[i];
+    }
+    double exps[WORKSHOP_NUM_ACTIONS];
+    double sum_exp = 0.0;
+    for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {
+        if (legal_mask[i]) {
+            exps[i] = exp(logits[i] - max_l);
+            sum_exp += exps[i];
+        } else {
+            exps[i] = 0.0;
+        }
+    }
+    int best_idx = -1;
+    double p1 = -1.0, p2 = 0.0;
+    for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {
+        if (!legal_mask[i]) continue;
+        double p = sum_exp > 0.0 ? (exps[i] / sum_exp) : 0.0;
+        if (p > p1) { p2 = p1; p1 = p; best_idx = i; }
+        else if (p > p2) { p2 = p; }
+    }
+    if (p2 < 0.0) p2 = 0.0;
+    double margin = p1 - p2;
+    if (margin < 0.0) margin = 0.0;
+    *out_idx = best_idx;
+    *out_conf = p1;
+    *out_margin = margin;
+    if (p1 < WORKSHOP_TIER1_MIN_CONFIDENCE || !workshop_check_post_invariants(state, best_idx)) {
+        return 0;
+    }
+    return 1;
+}""")
+    elif spec is not None:
         head = spec.policy_head
         d_in = head.input_dim
         lines.append(f"#define WORKSHOP_T1_DIM {d_in}")
@@ -1301,6 +1754,7 @@ def verify_edge_parity(
             "action": res["action"] if res["tier_used"] != "tier2" else None,
             "tier_used": res["tier_used"],
             "masked_actions": res["masked_actions"],
+            "confidence": float(res["confidence"]) if res["tier_used"] != "tier2" else 0.0,
         })
 
     with tempfile.TemporaryDirectory(prefix="edge-parity-") as tmp:
@@ -1325,7 +1779,7 @@ def verify_edge_parity(
             "out = []\n"
             "for st in states:\n"
             "    d = cascade_edge.decide(st)\n"
-            "    out.append({'action': d['action'], 'tier_used': d['tier_used'], 'masked_actions': d['masked_actions']})\n"
+            "    out.append({'action': d['action'], 'tier_used': d['tier_used'], 'masked_actions': d['masked_actions'], 'confidence': float(d['confidence'])})\n"
             "print(json.dumps(out))\n",
             encoding="utf-8",
         )
@@ -1345,7 +1799,7 @@ def verify_edge_parity(
             "const states = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));\n"
             "const out = states.map(st => {\n"
             "  const d = decide(st);\n"
-            "  return { action: d.action, tier_used: d.tier_used, masked_actions: d.masked_actions };\n"
+            "  return { action: d.action, tier_used: d.tier_used, masked_actions: d.masked_actions, confidence: Number(d.confidence) };\n"
             "});\n"
             "process.stdout.write(JSON.stringify(out));\n",
             encoding="utf-8",
@@ -1383,7 +1837,7 @@ def verify_edge_parity(
                 c_lines.append(f"        st.{cf} = {_c_str(val)};")
             c_lines.extend([
                 "        WorkshopDecision d = workshop_decide(&st);",
-                "        printf(\"%s|%s|\", d.tier_used, d.action ? d.action : \"NULL\");",
+                "        printf(\"%s|%s|%.17g|\", d.tier_used, d.action ? d.action : \"NULL\", d.confidence);",
                 "        int first = 1;",
                 "        for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {",
                 "            if (!d.legal_mask[i]) {",
@@ -1407,10 +1861,11 @@ def verify_edge_parity(
         c_proc = subprocess.run([str(c_bin)], capture_output=True, text=True, check=True)
         compiled_c_out = []
         for line in c_proc.stdout.strip().splitlines():
-            tier_u, act_s, masked_s = line.split("|", 2)
+            tier_u, act_s, conf_s, masked_s = line.split("|", 3)
             compiled_c_out.append({
                 "tier_used": tier_u,
                 "action": None if act_s == "NULL" else act_s,
+                "confidence": float(conf_s),
                 "masked_actions": masked_s.split(",") if masked_s else [],
             })
 
@@ -1419,7 +1874,12 @@ def verify_edge_parity(
 
     for idx, base in enumerate(py_baseline):
         for target_name, row in (("py", compiled_py_out[idx]), ("js", compiled_js_out[idx]), ("c", compiled_c_out[idx])):
-            if row != base:
+            if (
+                row["action"] != base["action"]
+                or row["tier_used"] != base["tier_used"]
+                or row["masked_actions"] != base["masked_actions"]
+                or abs(float(row["confidence"]) - float(base["confidence"])) > 1e-9
+            ):
                 raise AssertionError(
                     f"edge parity mismatch at state {idx} for target={target_name}: expected {base}, got {row}"
                 )
@@ -1434,6 +1894,599 @@ def verify_edge_parity(
     }
 
 
+def _compile_gbdt_json(
+    ranker: MultiValidListwiseBoostedRanker,
+    guard: ConstraintGuard | None = None,
+) -> str:
+    payload: dict[str, Any] = {
+        "format": "specialist-workshop/gbdt-edge-v1",
+        "ranker": ranker.to_dict(),
+    }
+    if guard is not None:
+        payload["guard"] = guard.to_dict()
+    return json.dumps(payload, separators=(",", ":"), allow_nan=False)
+
+
+def _compile_gbdt_js(
+    ranker: MultiValidListwiseBoostedRanker,
+    guard: ConstraintGuard | None = None,
+) -> str:
+    schema = _collect_gbdt_schema(ranker, guard)
+    labels = schema["labels"]
+    lines: list[str] = [
+        "// Generated by workshop.edge_export — standalone listwise GBDT ES module",
+        f"export const ACTIONS = {json.dumps(labels, separators=(',', ':'))};",
+    ]
+    lines.append("\nexport function admissibilityMask(state, candidates = ACTIONS) {")
+    lines.append("  const forbidden = new Set();")
+    lines.append("  const triggered = [];")
+    if guard is not None:
+        for rule in guard.rules:
+            expr = _js_rule_expr(rule)
+            forbids = json.dumps(rule.forbid_actions, separators=(",", ":"))
+            lines.append(f"  if ({expr}) {{ triggered.push({json.dumps(rule.name)}); for (const a of {forbids}) forbidden.add(a); }}")
+    lines.append("  const legal = [], masked = [];")
+    lines.append("  for (const a of candidates) { if (forbidden.has(a)) masked.push(a); else legal.push(a); }")
+    lines.append("  return { legal, masked, triggered_rules: triggered, abstain: legal.length === 0 };")
+    lines.append("}")
+    lines.append("\nexport function maskLegalActions(state, candidates = ACTIONS) {")
+    lines.append("  return admissibilityMask(state, candidates).legal;")
+    lines.append("}")
+    lines.extend(_emit_js_gbdt_block(ranker, schema, prefix="GBDT_", fn_name="gbdtLogits"))
+    lines.append("""
+export function predict(state, legalActions = null) {
+  const rawLogits = gbdtLogits(state);
+  const logits = {};
+  for (let i = 0; i < ACTIONS.length; i++) logits[ACTIONS[i]] = rawLogits[i];
+  const pool = legalActions === null ? ACTIONS.slice() : legalActions.slice();
+  if (pool.length === 0) {
+    const zProbs = {};
+    for (const a of ACTIONS) zProbs[a] = 0.0;
+    return { action: null, confidence: 0.0, margin: 0.0, probs: zProbs, logits };
+  }
+  const allowed = new Set(pool);
+  let maxL = -Infinity;
+  for (let i = 0; i < ACTIONS.length; i++) {
+    if (allowed.has(ACTIONS[i]) && rawLogits[i] > maxL) maxL = rawLogits[i];
+  }
+  const exps = new Array(ACTIONS.length).fill(0.0);
+  let sumExp = 0.0;
+  for (let i = 0; i < ACTIONS.length; i++) {
+    if (allowed.has(ACTIONS[i])) {
+      const e = Math.exp(rawLogits[i] - maxL);
+      exps[i] = e;
+      sumExp += e;
+    }
+  }
+  const probs = {};
+  for (let i = 0; i < ACTIONS.length; i++) {
+    probs[ACTIONS[i]] = (allowed.has(ACTIONS[i]) && sumExp > 0.0) ? (exps[i] / sumExp) : 0.0;
+  }
+  const order = pool.map((a, idx) => ({ a, p: probs[a] || 0.0, ai: ACTIONS.indexOf(a), idx }))
+    .sort((u, v) => (v.p - u.p) || ((u.ai >= 0 ? u.ai : 999) - (v.ai >= 0 ? v.ai : 999)));
+  const p1 = order[0].p;
+  const p2 = order.length > 1 ? order[1].p : 0.0;
+  return { action: order[0].a, confidence: p1, margin: Math.max(0.0, p1 - p2), probs, logits };
+}
+
+export function decide(state, candidates = ACTIONS) {
+  const mask = admissibilityMask(state, candidates);
+  if (mask.legal.length === 0) {
+    const zProbs = {};
+    for (const a of ACTIONS) zProbs[a] = 0.0;
+    return {
+      action: "abstain_no_legal_action",
+      legal_actions: [],
+      masked_actions: mask.masked,
+      guard_verified: true,
+      confidence: 1.0,
+      margin: 1.0,
+      probs: zProbs,
+    };
+  }
+  const pred = predict(state, mask.legal);
+  return {
+    action: pred.action,
+    legal_actions: mask.legal,
+    masked_actions: mask.masked,
+    guard_verified: true,
+    confidence: pred.confidence,
+    margin: pred.margin,
+    probs: pred.probs,
+  };
+}
+""")
+    return "\n".join(lines)
+
+
+def _compile_gbdt_py(
+    ranker: MultiValidListwiseBoostedRanker,
+    guard: ConstraintGuard | None = None,
+) -> str:
+    schema = _collect_gbdt_schema(ranker, guard)
+    labels = schema["labels"]
+    lines: list[str] = [
+        '"""Generated by workshop.edge_export — standalone pure-stdlib listwise GBDT router."""',
+        "import math",
+        "",
+        f"ACTIONS = {repr(tuple(labels))}",
+        "_ACTION_IDX = {a: i for i, a in enumerate(ACTIONS)}",
+        "",
+        "def admissibility_mask(state, candidates=None):",
+        "    pool = list(ACTIONS) if candidates is None else list(candidates)",
+        "    forbidden = set()",
+        "    triggered = []",
+    ]
+    if guard is not None:
+        for rule in guard.rules:
+            expr = _py_rule_expr(rule)
+            lines.append(f"    if {expr}:")
+            lines.append(f"        triggered.append({repr(rule.name)})")
+            lines.append(f"        forbidden.update({repr(tuple(rule.forbid_actions))})")
+    lines.extend([
+        "    legal = [a for a in pool if a not in forbidden]",
+        "    masked = [a for a in pool if a in forbidden]",
+        "    return {'legal': legal, 'masked': masked, 'triggered_rules': triggered, 'abstain': len(legal) == 0}",
+        "",
+        "def mask_legal_actions(state, candidates=None):",
+        "    return admissibility_mask(state, candidates)['legal']",
+        "",
+    ])
+    lines.extend(_emit_py_gbdt_block(ranker, schema, prefix="GBDT_", fn_name="_gbdt_logits"))
+    lines.append("""
+def predict(state, legal_actions=None):
+    raw_logits = _gbdt_logits(state)
+    logits = {ACTIONS[i]: float(raw_logits[i]) for i in range(len(ACTIONS))}
+    pool = list(ACTIONS) if legal_actions is None else list(legal_actions)
+    if not pool:
+        return {
+            "action": None,
+            "confidence": 0.0,
+            "margin": 0.0,
+            "probs": {a: 0.0 for a in ACTIONS},
+            "logits": logits,
+        }
+    allowed = set(pool)
+    active = [a for a in ACTIONS if a in allowed]
+    if not active:
+        probs = {a: 0.0 for a in ACTIONS}
+    else:
+        max_l = max(logits[a] for a in active)
+        exps = {a: (math.exp(logits[a] - max_l) if a in allowed else 0.0) for a in ACTIONS}
+        total = sum(exps.values())
+        probs = {a: (exps[a] / total if total > 0.0 else 0.0) for a in ACTIONS}
+    ranked = sorted(pool, key=lambda a: (-probs.get(a, 0.0), _ACTION_IDX.get(a, 999)))
+    p1 = float(probs.get(ranked[0], 0.0))
+    p2 = float(probs.get(ranked[1], 0.0)) if len(ranked) > 1 else 0.0
+    return {
+        "action": ranked[0],
+        "confidence": p1,
+        "margin": max(0.0, p1 - p2),
+        "probs": probs,
+        "logits": logits,
+    }
+
+def decide(state, candidates=None):
+    mask = admissibility_mask(state, candidates)
+    legal = mask["legal"]
+    masked = mask["masked"]
+    if not legal:
+        return {
+            "action": "abstain_no_legal_action",
+            "legal_actions": [],
+            "masked_actions": masked,
+            "guard_verified": True,
+            "confidence": 1.0,
+            "margin": 1.0,
+            "probs": {a: 0.0 for a in ACTIONS},
+        }
+    pred = predict(state, legal)
+    return {
+        "action": pred["action"],
+        "legal_actions": legal,
+        "masked_actions": masked,
+        "guard_verified": True,
+        "confidence": pred["confidence"],
+        "margin": pred["margin"],
+        "probs": pred["probs"],
+    }
+""")
+    return "\n".join(lines)
+
+
+def _compile_gbdt_c(
+    ranker: MultiValidListwiseBoostedRanker,
+    guard: ConstraintGuard | None = None,
+) -> str:
+    schema = _collect_gbdt_schema(ranker, guard)
+    labels = schema["labels"]
+    label_to_idx = schema["label_to_idx"]
+    num_specs = schema["numeric_specs"]
+    cat_specs = schema["categorical_specs"]
+    cat_fields = {s["name"] for s in cat_specs}
+    n_actions = len(labels)
+
+    lines: list[str] = [
+        "/* Generated by workshop.edge_export — standalone zero-malloc C99 listwise GBDT header */",
+        "#ifndef WORKSHOP_GBDT_EDGE_H",
+        "#define WORKSHOP_GBDT_EDGE_H",
+        "",
+        "#include <math.h>",
+        "#include <stddef.h>",
+        "#include <string.h>",
+        "",
+        f"#define WORKSHOP_NUM_ACTIONS {n_actions}",
+        f"static const char * const WORKSHOP_ACTIONS[{n_actions}] = {{",
+        "    " + ", ".join(_c_str(lbl) for lbl in labels),
+        "};",
+        "",
+        "typedef struct {",
+    ]
+    for s in num_specs:
+        lines.append(f"    double {_c_ident(s['name'])};")
+    for s in cat_specs:
+        lines.append(f"    const char *{_c_ident(s['name'])};")
+    if not num_specs and not cat_specs:
+        lines.append("    int _unused;")
+    lines.extend([
+        "} WorkshopState;",
+        "",
+        "typedef struct {",
+        "    int action_index;",
+        "    const char *action;",
+        f"    int legal_mask[{n_actions}];",
+        "    int legal_count;",
+        "    int guard_verified;",
+        "    double confidence;",
+        "    double margin;",
+        f"    double probs[{n_actions}];",
+        f"    double logits[{n_actions}];",
+        "} WorkshopGbdtDecision;",
+        "",
+        f"static inline int workshop_mask_actions(const WorkshopState *state, int out_legal[{n_actions}]) {{",
+        f"    for (int i = 0; i < {n_actions}; i++) out_legal[i] = 1;",
+    ])
+    if guard is None or not guard.rules:
+        lines.append("    (void)state;")
+    else:
+        for rule in guard.rules:
+            expr = _c_rule_expr(rule, cat_fields)
+            forbid_assigns = " ".join(
+                f"out_legal[{label_to_idx[a]}] = 0;"
+                for a in rule.forbid_actions if a in label_to_idx
+            )
+            lines.append(f"    if ({expr}) {{ {forbid_assigns} }}")
+    lines.extend([
+        "    int count = 0;",
+        f"    for (int i = 0; i < {n_actions}; i++) if (out_legal[i]) count++;",
+        "    return count;",
+        "}",
+        "",
+    ])
+    lines.extend(_emit_c_gbdt_block(ranker, schema, prefix="GBDT_", fn_name="workshop_gbdt_logits"))
+    lines.append("""
+static inline WorkshopGbdtDecision workshop_decide(const WorkshopState *state) {
+    WorkshopGbdtDecision dec;
+    dec.action_index = -1;
+    dec.action = NULL;
+    dec.legal_count = workshop_mask_actions(state, dec.legal_mask);
+    dec.guard_verified = 1;
+    dec.confidence = 0.0;
+    dec.margin = 0.0;
+    workshop_gbdt_logits(state, dec.logits);
+    if (dec.legal_count == 0) {
+        dec.action = "abstain_no_legal_action";
+        dec.confidence = 1.0;
+        dec.margin = 1.0;
+        for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) dec.probs[i] = 0.0;
+        return dec;
+    }
+    double max_l = -1e300;
+    for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {
+        if (dec.legal_mask[i] && dec.logits[i] > max_l) max_l = dec.logits[i];
+    }
+    double exps[WORKSHOP_NUM_ACTIONS];
+    double sum_exp = 0.0;
+    for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {
+        if (dec.legal_mask[i]) {
+            exps[i] = exp(dec.logits[i] - max_l);
+            sum_exp += exps[i];
+        } else {
+            exps[i] = 0.0;
+        }
+    }
+    int best_idx = -1;
+    double p1 = -1.0, p2 = 0.0;
+    for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {
+        if (!dec.legal_mask[i]) {
+            dec.probs[i] = 0.0;
+            continue;
+        }
+        double p = sum_exp > 0.0 ? (exps[i] / sum_exp) : 0.0;
+        dec.probs[i] = p;
+        if (p > p1) { p2 = p1; p1 = p; best_idx = i; }
+        else if (p > p2) { p2 = p; }
+    }
+    if (p2 < 0.0) p2 = 0.0;
+    double margin = p1 - p2;
+    if (margin < 0.0) margin = 0.0;
+    dec.action_index = best_idx;
+    dec.action = best_idx >= 0 ? WORKSHOP_ACTIONS[best_idx] : NULL;
+    dec.confidence = p1;
+    dec.margin = margin;
+    return dec;
+}
+
+#endif /* WORKSHOP_GBDT_EDGE_H */
+""")
+    return "\n".join(lines)
+
+
+def compile_gbdt_edge(
+    ranker: MultiValidListwiseBoostedRanker,
+    *,
+    target: str,
+    guard: ConstraintGuard | None = None,
+) -> str:
+    """Compile a MultiValidListwiseBoostedRanker to standalone 'json', 'py', 'js'/'mjs', or 'c'/'h'."""
+    t = target.lower()
+    if t == "json":
+        return _compile_gbdt_json(ranker, guard)
+    if t in ("js", "mjs"):
+        return _compile_gbdt_js(ranker, guard)
+    if t == "py":
+        return _compile_gbdt_py(ranker, guard)
+    if t in ("c", "h"):
+        return _compile_gbdt_c(ranker, guard)
+    raise ValueError(f"unsupported GBDT edge target: {target!r} (expected 'json', 'py', 'js'/'mjs', or 'c'/'h')")
+
+
+def verify_gbdt_edge_parity(
+    ranker: MultiValidListwiseBoostedRanker,
+    states: list[dict[str, Any]],
+    *,
+    guard: ConstraintGuard | None = None,
+    max_bytes: int = MAX_EDGE_BYTES,
+    prob_tol: float = 1e-9,
+) -> dict[str, Any]:
+    """Compile GBDT ranker to JSON, Py, JS, and C99, assert <50KB, and verify 100% parity."""
+    if not states:
+        raise ValueError("states must be non-empty")
+
+    schema = _collect_gbdt_schema(ranker, guard)
+    labels = schema["labels"]
+
+    json_src = compile_gbdt_edge(ranker, target="json", guard=guard)
+    py_src = compile_gbdt_edge(ranker, target="py", guard=guard)
+    js_src = compile_gbdt_edge(ranker, target="js", guard=guard)
+    c_src = compile_gbdt_edge(ranker, target="c", guard=guard)
+
+    json_bytes = len(json_src.encode("utf-8"))
+    py_bytes = len(py_src.encode("utf-8"))
+    js_bytes = len(js_src.encode("utf-8"))
+    c_bytes = len(c_src.encode("utf-8"))
+
+    for lbl, sz in (("json", json_bytes), ("py", py_bytes), ("js", js_bytes), ("c", c_bytes)):
+        if sz >= max_bytes:
+            raise AssertionError(f"compiled GBDT {lbl} artifact size {sz} >= {max_bytes} bytes")
+
+    node_bin = shutil.which("node")
+    clang_bin = shutil.which("xcrun") or shutil.which("clang")
+    if node_bin is None:
+        raise RuntimeError("node executable not found for GBDT JS parity verification")
+    if clang_bin is None:
+        raise RuntimeError("clang executable not found for GBDT C99 parity verification")
+
+    # Baseline in-memory Python
+    py_baseline: list[dict[str, Any]] = []
+    for st in states:
+        if guard is not None:
+            mask = guard.admissibility_mask(st, labels)
+            legal = mask["legal"]
+            masked = mask["masked"]
+        else:
+            legal = list(labels)
+            masked = []
+        if not legal:
+            py_baseline.append({
+                "action": "abstain_no_legal_action",
+                "masked_actions": masked,
+                "confidence": 1.0,
+                "margin": 1.0,
+                "probs": {a: 0.0 for a in labels},
+            })
+        else:
+            pred = ranker.predict(st, legal)
+            py_baseline.append({
+                "action": pred["action"],
+                "masked_actions": masked,
+                "confidence": float(pred["confidence"]),
+                "margin": float(pred["margin"]),
+                "probs": {a: float(pred["probs"][a]) for a in labels},
+            })
+
+    # Verify JSON reload parity
+    json_payload = json.loads(json_src)
+    reloaded = MultiValidListwiseBoostedRanker.from_dict(json_payload["ranker"])
+    reloaded_guard = ConstraintGuard.from_dict(json_payload["guard"]) if json_payload.get("guard") else None
+    json_out: list[dict[str, Any]] = []
+    for st in states:
+        if reloaded_guard is not None:
+            m = reloaded_guard.admissibility_mask(st, list(reloaded.labels))
+            leg, msk = m["legal"], m["masked"]
+        else:
+            leg, msk = list(reloaded.labels), []
+        if not leg:
+            json_out.append({
+                "action": "abstain_no_legal_action",
+                "masked_actions": msk,
+                "confidence": 1.0,
+                "margin": 1.0,
+                "probs": {a: 0.0 for a in labels},
+            })
+        else:
+            pr = reloaded.predict(st, leg)
+            json_out.append({
+                "action": pr["action"],
+                "masked_actions": msk,
+                "confidence": float(pr["confidence"]),
+                "margin": float(pr["margin"]),
+                "probs": {a: float(pr["probs"][a]) for a in labels},
+            })
+
+    with tempfile.TemporaryDirectory(prefix="gbdt-edge-parity-") as tmp:
+        tmp_dir = Path(tmp)
+        py_path = tmp_dir / "gbdt_edge.py"
+        js_path = tmp_dir / "gbdt_edge.mjs"
+        c_hdr_path = tmp_dir / "gbdt_edge.h"
+        states_path = tmp_dir / "states.json"
+
+        py_path.write_text(py_src, encoding="utf-8")
+        js_path.write_text(js_src, encoding="utf-8")
+        c_hdr_path.write_text(c_src, encoding="utf-8")
+        states_path.write_text(json.dumps(states), encoding="utf-8")
+
+        # 1. Execute compiled Python module
+        py_runner = tmp_dir / "run_py.py"
+        py_runner.write_text(
+            "import json, sys\n"
+            f"sys.path.insert(0, {repr(str(tmp_dir))})\n"
+            "import gbdt_edge\n"
+            "states = json.loads(open(sys.argv[1]).read())\n"
+            "out = [gbdt_edge.decide(st) for st in states]\n"
+            "print(json.dumps(out))\n",
+            encoding="utf-8",
+        )
+        py_proc = subprocess.run(
+            [sys.executable, str(py_runner), str(states_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        compiled_py_out = json.loads(py_proc.stdout)
+
+        # 2. Execute compiled ES module in Node.js
+        js_runner = tmp_dir / "run_js.mjs"
+        js_runner.write_text(
+            "import fs from 'node:fs';\n"
+            "import { decide } from './gbdt_edge.mjs';\n"
+            "const states = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));\n"
+            "const out = states.map(st => decide(st));\n"
+            "process.stdout.write(JSON.stringify(out));\n",
+            encoding="utf-8",
+        )
+        js_proc = subprocess.run(
+            [node_bin, str(js_runner), str(states_path)],
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        compiled_js_out = json.loads(js_proc.stdout)
+
+        # 3. Compile & execute C99 binary with -std=c99 -O2 -Wall -Wextra -Werror
+        c_driver = tmp_dir / "run_c.c"
+        c_bin = tmp_dir / "run_c"
+        num_specs = schema["numeric_specs"]
+        cat_specs = schema["categorical_specs"]
+
+        c_lines = [
+            "#include <stdio.h>",
+            '#include "gbdt_edge.h"',
+            "int main(void) {",
+            "    WorkshopState st;",
+        ]
+        for st in states:
+            c_lines.append("    {")
+            for s in num_specs:
+                cf = _c_ident(s["name"])
+                raw = st.get(s["name"], 0.0)
+                val = (1.0 if raw else 0.0) if s["is_bool"] else float(raw)
+                c_lines.append(f"        st.{cf} = {_fmt_float(val)};")
+            for s in cat_specs:
+                cf = _c_ident(s["name"])
+                val = str(st.get(s["name"], ""))
+                c_lines.append(f"        st.{cf} = {_c_str(val)};")
+            c_lines.extend([
+                "        WorkshopGbdtDecision d = workshop_decide(&st);",
+                '        printf("%s|%.17g|%.17g|", d.action ? d.action : "NULL", d.confidence, d.margin);',
+                "        int first = 1;",
+                "        for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {",
+                "            if (!d.legal_mask[i]) {",
+                '                if (!first) printf(",");',
+                '                printf("%s", WORKSHOP_ACTIONS[i]);',
+                "                first = 0;",
+                "            }",
+                "        }",
+                '        printf("|");',
+                "        for (int i = 0; i < WORKSHOP_NUM_ACTIONS; i++) {",
+                '            if (i > 0) printf(",");',
+                '            printf("%.17g", d.probs[i]);',
+                "        }",
+                '        printf("\\n");',
+                "    }",
+            ])
+        c_lines.extend(["    return 0;", "}"])
+        c_driver.write_text("\n".join(c_lines), encoding="utf-8")
+
+        compile_cmd = (
+            ["xcrun", "clang", "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", str(c_driver), "-lm", "-o", str(c_bin)]
+            if Path(clang_bin).name == "xcrun"
+            else [clang_bin, "-std=c99", "-O2", "-Wall", "-Wextra", "-Werror", str(c_driver), "-lm", "-o", str(c_bin)]
+        )
+        subprocess.run(compile_cmd, capture_output=True, text=True, check=True)
+        c_proc = subprocess.run([str(c_bin)], capture_output=True, text=True, check=True)
+        compiled_c_out: list[dict[str, Any]] = []
+        for line in c_proc.stdout.strip().splitlines():
+            act_s, conf_s, marg_s, masked_s, probs_s = line.split("|", 4)
+            prob_vals = [float(x) for x in probs_s.split(",")]
+            compiled_c_out.append({
+                "action": None if act_s == "NULL" else act_s,
+                "confidence": float(conf_s),
+                "margin": float(marg_s),
+                "masked_actions": masked_s.split(",") if masked_s else [],
+                "probs": {labels[i]: prob_vals[i] for i in range(len(labels))},
+            })
+
+    max_prob_diff = 0.0
+    for idx, base in enumerate(py_baseline):
+        for target_name, row in (
+            ("json", json_out[idx]),
+            ("py", compiled_py_out[idx]),
+            ("js", compiled_js_out[idx]),
+            ("c", compiled_c_out[idx]),
+        ):
+            if row["action"] != base["action"] or row["masked_actions"] != base["masked_actions"]:
+                raise AssertionError(
+                    f"GBDT edge parity mismatch at state {idx} target={target_name}: "
+                    f"expected action={base['action']} masked={base['masked_actions']}, "
+                    f"got action={row['action']} masked={row['masked_actions']}"
+                )
+            for lbl in labels:
+                diff = abs(float(row["probs"][lbl]) - float(base["probs"][lbl]))
+                if diff > max_prob_diff:
+                    max_prob_diff = diff
+                if diff > prob_tol:
+                    raise AssertionError(
+                        f"GBDT prob parity mismatch at state {idx} target={target_name} label={lbl}: "
+                        f"diff={diff} > {prob_tol}"
+                    )
+            if abs(float(row["confidence"]) - float(base["confidence"])) > prob_tol:
+                raise AssertionError(f"GBDT confidence mismatch at state {idx} target={target_name}")
+            if abs(float(row["margin"]) - float(base["margin"])) > prob_tol:
+                raise AssertionError(f"GBDT margin mismatch at state {idx} target={target_name}")
+
+    return {
+        "states_tested": len(states),
+        "json_bytes": json_bytes,
+        "py_bytes": py_bytes,
+        "js_bytes": js_bytes,
+        "c_bytes": c_bytes,
+        "max_bytes_limit": max_bytes,
+        "max_prob_diff": max_prob_diff,
+        "parity_ok": True,
+    }
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Compile a serialized ThreeTierCascade to JS, C99, or Python.")
     parser.add_argument("--cascade", required=True, help="Path to serialized ThreeTierCascade JSON file.")
@@ -1444,7 +2497,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     payload = json.loads(Path(args.cascade).read_text(encoding="utf-8"))
-    cascade = ThreeTierCascade.from_dict(payload)
+    cascade = cascade_from_dict(payload)
     compiled = compile_cascade(
         cascade,
         target=args.target,

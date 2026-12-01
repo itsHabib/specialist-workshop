@@ -12,7 +12,7 @@ Build reliable hybrid systems where **deterministic code owns hard correctness**
 Before training or benchmarking *any* policy, run the executable preflight auditor:
 
 ```sh
-python -m workshop.preflight <records.jsonl> --bare-pipeline
+python -m workshop.preflight <records.jsonl> --bare-pipeline --report-slices
 ```
 
 Refuse to proceed if any of the following fail:
@@ -48,5 +48,6 @@ If Tier 1 or Tier 2 ties Tier 3 on end-to-end outcomes, **recommend shipping the
 Improving an upstream classifier's isolated label accuracy often changes *which* edge cases arrive at downstream handlers—and can silently *lower* end-to-end completion:
 
 - **Out-of-sample end-to-end replay is mandatory:** Always compare `oracle_upstream` vs `free_running` (with `Upstream-Confidence Guard`) on held-out LOFO trajectories (`must_precede_violations`, `verifier_pass_rate`, `estimated_operator_clicks`, `node_fingerprint` equivalence), never in-sample training folds or single-step label agreement alone.
-- **Disagreement audit:** When comparing against an existing expert or heuristic on historical logs, inspect both win count and **outcome-weighted impact** across *all* eligible disagreements (and check sensitivity to dropping the top 1–2 outlier cases).
-- **Offline Teacher -> Online Student Flywheel:** Keep slow, high-compute search or frontier agents **out of the tight inner loop**. Run them offline on stalled held-out failures to discover admissible solutions, verify those solutions end-to-end, and fold them back into training data for Tier 1 & Tier 2.
+- **Disagreement & status-quo anchoring audit (`workshop/off_policy.py`):** When evaluating shadow/suggest rollouts where operators keep pre-filled defaults `80%+` of the time, withhold suggestions on a `10%` `no_suggestion_control` arm and score policies with `DoublyRobustCascadeEvaluator` (`DR`, `SNIPS`, clipped `IPS`, `measure_anchoring_bias`, and `group_id` cluster-bootstrap CIs).
+- **Group-weighted conformal sets & cohesive multi-step search (`workshop/conformal.py`, `workshop/set_cover_search.py`):** Replace ad-hoc float thresholds on correlated groups ($N_{\text{eff}} \approx 30$) with `GroupSplitConformalSet` (`auto_apply` singleton vs `operator_card` size `2–3` vs `ood_abstain`), use `CohesiveSetCoverPlanner` to preserve connected dependency components during cold-start grouping, and run `CopyOnWriteBeamSearch` (`checkpoint() / fork()`) for Lagrangian budget-constrained multi-step chains.
+- **Offline Teacher -> Online Student Flywheel (`workshop/listwise_gbdt.py`, `workshop/edge_export.py`):** Keep slow, high-compute search or frontier agents **out of the tight inner loop**. Train a tie-aware 2-margin `MultiValidListwiseBoostedRanker` (`zero_tie_penalty=True`) on verified outcomes and compile the cascade to `< 50 KB` zero-dependency `.mjs`, C99 `.h`, or stdlib `.py`.

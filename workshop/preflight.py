@@ -13,6 +13,7 @@ import sys
 from typing import Any, Callable, Sequence
 
 from workshop.cascade import ConstraintGuard, DeclarativeRule
+from workshop.slice_finder import FailureSlice, ResidualFailureSliceMiner, format_table
 
 
 @dataclass
@@ -1308,6 +1309,26 @@ class CascadePreflightAuditor:
             "violations": [v.to_dict() for v in violations],
         }
 
+    def mine_failure_slices(
+        self,
+        records: list[dict[str, Any]],
+        *,
+        predictions: Sequence[Any] | dict[Any, Any] | None = None,
+        top_k: int = 5,
+        min_support: int = 5,
+        min_groups_affected: int = 2,
+        min_error_lift: float = 1.25,
+        max_depth: int = 3,
+    ) -> list[FailureSlice]:
+        """Delegate residual failure & ambiguity slice discovery to ResidualFailureSliceMiner."""
+        miner = ResidualFailureSliceMiner(
+            max_depth=max_depth,
+            min_support=min_support,
+            min_groups_affected=min_groups_affected,
+            min_error_lift=min_error_lift,
+        )
+        return miner.mine(records, predictions=predictions, top_k=top_k)
+
 
 def _average_dict_fields(dicts: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """Pool numeric/boolean fields by averaging across rows; keep first non-numeric value."""
@@ -1538,13 +1559,37 @@ def _run_self_test() -> int:
     return 0
 
 
+def _load_predictions(path: Path) -> list[Any] | dict[Any, Any]:
+    raw_text = path.read_text(encoding="utf-8").strip()
+    if not raw_text:
+        return []
+    if path.suffix.lower() == ".jsonl":
+        return [json.loads(line) for line in raw_text.splitlines() if line.strip()]
+    payload = json.loads(raw_text)
+    if isinstance(payload, (list, dict)):
+        if isinstance(payload, dict) and isinstance(payload.get("predictions"), list):
+            return payload["predictions"]
+        return payload
+    raise ValueError(f"unsupported predictions JSON layout in {path}")
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Run CascadePreflightAuditor on candidate dataset.")
     parser.add_argument("records_path", nargs="?", help="Path to .jsonl or .json records file")
-    parser.add_argument("--config", dest="config_path", help="Optional JSON config path")
+    parser.add_argument("--config", dest="config_path", help="JSON config path")
     parser.add_argument("--bare-pipeline", action="store_true", help="Enable bare-pipeline leakage checks")
     parser.add_argument("--bare-program", action="store_true", help="Alias for --bare-pipeline")
     parser.add_argument("--write-sanitized", dest="sanitized_path", help="Auto-remediate and write sanitized records")
+    parser.add_argument(
+        "--report-slices",
+        action="store_true",
+        help="Print top residual failure and ambiguity slices after preflight passes",
+    )
+    parser.add_argument(
+        "--predictions",
+        dest="predictions_path",
+        help="Predictions JSON/JSONL path used when --report-slices is enabled",
+    )
     parser.add_argument("--self-test", action="store_true", help="Run built-in preflight self-test")
     args = parser.parse_args(argv)
 
@@ -1556,6 +1601,10 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     records = _load_records(Path(args.records_path))
     config = json.loads(Path(args.config_path).read_text(encoding="utf-8")) if args.config_path else {}
+    predictions = _load_predictions(Path(args.predictions_path)) if args.predictions_path else None
+    pre_remediation_records = (
+        copy.deepcopy(records) if (args.sanitized_path and args.report_slices) else None
+    )
 
     auditor = CascadePreflightAuditor()
     active_guard = auditor._resolve_guard(None, config)
@@ -1597,6 +1646,18 @@ def main(argv: Sequence[str] | None = None) -> int:
     print(f"  jobs                           : {summary['jobs']}")
     print(f"  per_candidate_varying_features : {summary['per_candidate_varying_features']}")
     print(f"  max_guard_false_veto_rate      : {summary['max_guard_false_veto_rate']:.4f}")
+    if args.report_slices:
+        slice_records = records
+        if (
+            pre_remediation_records is not None
+            and isinstance(predictions, list)
+            and len(predictions) == len(pre_remediation_records)
+            and len(records) != len(pre_remediation_records)
+        ):
+            slice_records = pre_remediation_records
+        slices = auditor.mine_failure_slices(slice_records, predictions=predictions, top_k=5)
+        print("RESIDUAL FAILURE & AMBIGUITY SLICES")
+        print(format_table(slices))
     return 0
 
 

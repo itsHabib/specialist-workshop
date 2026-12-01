@@ -12,7 +12,7 @@ Turn a multi-step solver, planner, or decision host into a clean training-data g
 Before training any ranker or reporting metrics, validate the dataset with `CascadePreflightAuditor`:
 
 ```sh
-python -m workshop.preflight <records.jsonl> --bare-pipeline
+python -m workshop.preflight <records.jsonl> --bare-pipeline --report-slices
 ```
 
 The preflight gate enforces four dataset laws up front:
@@ -51,6 +51,7 @@ Before training or reporting any metric, enforce four automated checks on the da
 
 ## 4. Matching supervision to the logged signal
 
-- **Pairwise / listwise value ranking:** Train fast tabular rankers or trees on `(state_features, candidate_features) -> expected_downstream_cost` over admissible candidates (filtering transient jitter spikes `< 0.6` in resource sizing).
-- **Outcome-weighted / group-relative updates:** For structured sequence generators, sample $G$ candidate completions per state, score all $G$ with the deterministic verifier + simulator, zero out inadmissible completions, and reinforce candidates that beat their state's group mean.
-- **Multi-turn repair conditioning:** Train explicitly on `(state, attempt_1, verifier_diff) -> attempt_2` so bounded retries genuinely improve completion rather than repeating the first error.
+- **2-margin multi-valid listwise GBDT (`workshop/listwise_gbdt.py`):** When multiple candidates pass deterministic verification (`objective_tie_actions`), train `MultiValidListwiseBoostedRanker(zero_tie_penalty=True)` (`chosen_clean > unchosen_verified_clean >> verified_illegal` with `0` penalty among verified ties) and export directly to `< 50 KB` `.mjs` / C99 `.h` / `.py`.
+- **Automated residual slice & aliasing mining (`workshop/slice_finder.py`):** Run `ResidualFailureSliceMiner` (`--report-slices`) over errors and high-entropy states to distinguish missing state invariants (`aliasing_warning == True`) from multi-valid ties (`GroupSplitConformalSet` calibration) and under-sampled regions.
+- **Propensity & unanchored control logging (`workshop/off_policy.py`):** Log action propensities `logged_propensity` alongside a randomized `10%` `no_suggestion_control` arm so `DoublyRobustCascadeEvaluator` can debias status-quo UI anchoring.
+- **Outcome-weighted / group-relative updates & repair conditioning:** Sample $G$ candidate completions per state, score all $G$ with the deterministic verifier, reinforce candidates that beat their group mean, and train explicitly on `(state, attempt_1, verifier_diff) -> attempt_2` (`RepairPair`).

@@ -29,9 +29,18 @@ from workshop.verifier_train import VerifierSpecialist
 MAX_EDGE_BYTES = 50_000
 
 
+_C99_KEYWORDS = frozenset({
+    "auto", "break", "case", "char", "const", "continue", "default", "do",
+    "double", "else", "enum", "extern", "float", "for", "goto", "if", "inline",
+    "int", "long", "register", "restrict", "return", "short", "signed", "sizeof",
+    "static", "struct", "switch", "typedef", "union", "unsigned", "void",
+    "volatile", "while", "_Bool", "_Complex", "_Imaginary",
+})
+
+
 def _c_ident(name: str) -> str:
     cleaned = re.sub(r"[^a-zA-Z0-9_]", "_", name)
-    if not cleaned or cleaned[0].isdigit():
+    if not cleaned or cleaned[0].isdigit() or cleaned in _C99_KEYWORDS:
         cleaned = f"f_{cleaned}"
     return cleaned
 

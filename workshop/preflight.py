@@ -13,6 +13,7 @@ import sys
 from typing import Any, Callable, Sequence
 
 from workshop.cascade import ConstraintGuard, DeclarativeRule
+from workshop.scoped_objective import audit_objective_scope_leakage
 from workshop.slice_finder import FailureSlice, ResidualFailureSliceMiner, format_table
 
 
@@ -1248,6 +1249,30 @@ class CascadePreflightAuditor:
                 )
             )
 
+    def _check_unscoped_stage_objective(
+        self,
+        records: list[dict[str, Any]],
+        config: dict[str, Any],
+        violations: list[PreflightViolation],
+    ) -> None:
+        current_stage = config.get("current_stage") or config.get("stage_name")
+        audit_res = audit_objective_scope_leakage(records, current_stage=current_stage)
+        if not audit_res["passed"]:
+            violations.append(
+                PreflightViolation(
+                    code="UNSCOPED_STAGE_OBJECTIVE",
+                    summary=(
+                        f"Detected {audit_res['leaked_node_count']} out-of-stage objective node(s) "
+                        f"across {len(audit_res['offending_records'])} record(s)."
+                    ),
+                    culprit={
+                        "leaked_node_count": audit_res["leaked_node_count"],
+                        "offending_records": audit_res["offending_records"][:10],
+                    },
+                    remediation=audit_res["remediation"],
+                )
+            )
+
     def audit(
         self,
         records: list[dict[str, Any]],
@@ -1294,6 +1319,7 @@ class CascadePreflightAuditor:
         self._check_information_ceiling_escalation(cfg, violations)
         self._check_candidate_source_leakage(records, cfg, is_bare, violations)
         self._check_bare_pipeline_snapshot_leakage(records, cfg, is_bare, violations)
+        self._check_unscoped_stage_objective(records, cfg, violations)
 
         if violations and raise_on_refusal:
             raise PreflightRefusalError(violations)

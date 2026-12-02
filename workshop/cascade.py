@@ -31,7 +31,7 @@ def _eval_clause(state: dict[str, Any], clause: dict[str, Any]) -> bool:
     field_name = clause["field"]
     op = clause["op"]
     target = clause["value"]
-    if field_name not in state:
+    if field_name not in state or state[field_name] is None:
         return False
     val = state[field_name]
     if op == "<=":

@@ -1,0 +1,340 @@
+"""Execution fidelity classifier, vacuous-pass auditor, and coupled-parameter repair validator."""
+
+from __future__ import annotations
+
+from collections import defaultdict
+import inspect
+import math
+from typing import Any, Callable, Sequence
+
+
+def audit_vacuous_pass(
+    verification_result: dict[str, Any],
+    *,
+    min_effect_coverage: float = 1e-6,
+) -> dict[str, Any]:
+    """Catch verification passes that achieved zero real state change or emitted zero operations."""
+    out = dict(verification_result)
+    passed = bool(out.get("passed", False))
+    if not passed:
+        out.setdefault("vacuous_pass", False)
+        return out
+
+    reasons: list[str] = []
+    effect_cov = out.get("effect_coverage")
+    if effect_cov is not None:
+        cov_val = float(effect_cov)
+        if not math.isfinite(cov_val) or cov_val == 0.0 or cov_val < float(min_effect_coverage):
+            reasons.append(f"effect_coverage={cov_val} < {min_effect_coverage}")
+
+    nodes_total = out.get("target_nodes_total")
+    nodes_affected = out.get("target_nodes_affected")
+    if nodes_total is not None and int(nodes_total) > 0:
+        if nodes_affected is not None and int(nodes_affected) <= 0:
+            reasons.append(f"target_nodes_affected={int(nodes_affected)} for target_nodes_total={int(nodes_total)}")
+
+    ops_emitted = out.get("operations_emitted")
+    if ops_emitted is not None and int(ops_emitted) <= 0:
+        reasons.append(f"operations_emitted={int(ops_emitted)}")
+
+    if reasons:
+        out["passed"] = False
+        out["code"] = "VACUOUS_PASS_ZERO_EFFECT"
+        out["vacuous_pass"] = True
+        out["vacuous_reasons"] = reasons
+        return out
+
+    out["vacuous_pass"] = False
+    return out
+
+
+class ExecutionFidelityClassifier:
+    """Separates host adapter / vacuous verifier defects from real model ranking misses."""
+
+    def __init__(self, *, min_effect_coverage: float = 1e-6) -> None:
+        self.min_effect_coverage = float(min_effect_coverage)
+
+    @staticmethod
+    def _extract_verification(episode: dict[str, Any]) -> dict[str, Any]:
+        raw = episode.get("verification_result")
+        if isinstance(raw, dict):
+            return dict(raw)
+        ver: dict[str, Any] = {}
+        for key in (
+            "passed",
+            "target_nodes_total",
+            "target_nodes_affected",
+            "operations_emitted",
+            "effect_coverage",
+            "code",
+        ):
+            if key in episode:
+                ver[key] = episode[key]
+        if "passed" not in ver:
+            if "verification_passed" in episode:
+                ver["passed"] = bool(episode["verification_passed"])
+            elif (
+                episode.get("planned_choice") is not None
+                and episode.get("verified_target_choice") is not None
+            ):
+                ver["passed"] = str(episode["planned_choice"]) == str(episode["verified_target_choice"])
+            else:
+                ver["passed"] = True
+        return ver
+
+    def classify_episode(self, episode: dict[str, Any]) -> dict[str, Any]:
+        stage = str(episode.get("stage") or episode.get("stage_name") or "stage")
+        case_id = episode.get("case_id")
+        group_id = episode.get("group_id") or episode.get("family_id") or episode.get("group")
+
+        # 1. Upstream already satisfied
+        rem_work = episode.get("pre_stage_remaining_work")
+        if episode.get("target_satisfied_upstream") is True or (
+            rem_work is not None and float(rem_work) <= 0.0
+        ):
+            return {
+                "case_id": case_id,
+                "group_id": group_id,
+                "stage": stage,
+                "category": "UPSTREAM_ALREADY_SATISFIED",
+                "train_eligible": False,
+                "label_excluded": True,
+                "defect_signature": None,
+                "reason": "upstream stage left zero remaining work",
+            }
+
+        # 2. Host apply defect
+        planned = episode.get("planned_choice")
+        applied = episode.get("applied_choice")
+        host_err = episode.get("host_apply_error")
+        truncated = episode.get("adapter_truncated") is True
+        intentional_repair = episode.get("intentional_repair") is True
+        choice_mismatch = (
+            planned is not None
+            and applied is not None
+            and str(applied) != str(planned)
+            and not intentional_repair
+        )
+
+        if host_err or truncated or choice_mismatch:
+            if host_err:
+                if isinstance(host_err, dict):
+                    err_tag = str(host_err.get("code") or host_err.get("message") or "HOST_APPLY_ERROR")
+                else:
+                    err_tag = str(host_err)
+                sig = f"{stage}:{err_tag}"
+                reason = f"host apply error: {err_tag}"
+            elif truncated:
+                sig = f"{stage}:ADAPTER_TRUNCATED"
+                reason = "host adapter truncated planned operation"
+            else:
+                sig = f"{stage}:APPLY_MISMATCH:{planned}->{applied}"
+                reason = f"host applied {applied!r} instead of planned {planned!r}"
+            return {
+                "case_id": case_id,
+                "group_id": group_id,
+                "stage": stage,
+                "category": "HOST_APPLY_DEFECT",
+                "train_eligible": False,
+                "label_excluded": True,
+                "defect_signature": sig,
+                "reason": reason,
+            }
+
+        # 3. Vacuous verifier defect
+        raw_ver = self._extract_verification(episode)
+        audited_ver = audit_vacuous_pass(raw_ver, min_effect_coverage=self.min_effect_coverage)
+        if audited_ver.get("vacuous_pass") is True:
+            return {
+                "case_id": case_id,
+                "group_id": group_id,
+                "stage": stage,
+                "category": "VACUOUS_VERIFIER_DEFECT",
+                "train_eligible": False,
+                "label_excluded": True,
+                "defect_signature": None,
+                "code": audited_ver.get("code"),
+                "reason": "; ".join(audited_ver.get("vacuous_reasons", [])) or "vacuous zero-effect pass",
+            }
+
+        # 4. Model ranking miss vs 5. Clean verified match
+        verified_target = episode.get("verified_target_choice")
+        ver_passed = bool(audited_ver.get("passed", True))
+        alt_succeeded = bool(episode.get("alternative_succeeded", True))
+
+        is_mismatch = (
+            planned is not None
+            and verified_target is not None
+            and str(planned) != str(verified_target)
+        )
+        is_failed_with_alt = (not ver_passed) and alt_succeeded
+
+        if is_mismatch or is_failed_with_alt:
+            return {
+                "case_id": case_id,
+                "group_id": group_id,
+                "stage": stage,
+                "category": "MODEL_RANKING_MISS",
+                "train_eligible": True,
+                "label_excluded": False,
+                "defect_signature": None,
+                "reason": (
+                    f"planned {planned!r} != verified_target {verified_target!r}"
+                    if is_mismatch
+                    else "planned choice failed verification while an alternative succeeded"
+                ),
+            }
+
+        if not ver_passed:
+            return {
+                "case_id": case_id,
+                "group_id": group_id,
+                "stage": stage,
+                "category": "UNRESOLVED_VERIFICATION_FAILURE",
+                "train_eligible": False,
+                "label_excluded": True,
+                "defect_signature": None,
+                "reason": "verification failed and no alternative succeeded",
+            }
+
+        return {
+            "case_id": case_id,
+            "group_id": group_id,
+            "stage": stage,
+            "category": "CLEAN_VERIFIED_MATCH",
+            "train_eligible": True,
+            "label_excluded": False,
+            "defect_signature": None,
+            "reason": "faithfully applied, non-vacuous, and verified",
+        }
+
+    def classify_batch(self, episodes: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+        return [self.classify_episode(ep) for ep in episodes]
+
+    @staticmethod
+    def summarize_defect_burndown(
+        classified_rows: Sequence[dict[str, Any]],
+        *,
+        max_sample_case_ids: int = 5,
+    ) -> list[dict[str, Any]]:
+        """Group HOST_APPLY_DEFECT rows by defect_signature and rank by frequency and group impact."""
+        buckets: dict[str, dict[str, Any]] = defaultdict(
+            lambda: {"count": 0, "groups": set(), "sample_case_ids": []}
+        )
+
+        for row in classified_rows:
+            if row.get("category") != "HOST_APPLY_DEFECT":
+                continue
+            sig = row.get("defect_signature")
+            if not sig:
+                continue
+            entry = buckets[str(sig)]
+            entry["count"] += 1
+            gid = row.get("group_id") or row.get("family_id") or row.get("group")
+            if gid is not None and str(gid).strip():
+                entry["groups"].add(str(gid))
+            cid = row.get("case_id")
+            if cid is not None:
+                cid_s = str(cid)
+                if cid_s not in entry["sample_case_ids"] and len(entry["sample_case_ids"]) < max_sample_case_ids:
+                    entry["sample_case_ids"].append(cid_s)
+
+        ranked = [
+            {
+                "defect_signature": sig,
+                "count": data["count"],
+                "groups_affected": len(data["groups"]),
+                "sample_case_ids": data["sample_case_ids"],
+            }
+            for sig, data in buckets.items()
+        ]
+        ranked.sort(key=lambda item: (-item["count"], -item["groups_affected"], item["defect_signature"]))
+        return ranked
+
+
+class CoupledRepairValidator:
+    """Rejects repair retries that mutate a primary parameter while leaving coupled dependents stale."""
+
+    def __init__(
+        self,
+        couplings: dict[str, Sequence[str]],
+        custom_validators: dict[tuple[str, str], Callable[..., bool]] | None = None,
+    ) -> None:
+        self.couplings: dict[str, list[str]] = {
+            str(k): [str(d) for d in deps] for k, deps in couplings.items()
+        }
+        self.custom_validators: dict[tuple[str, str], Callable[..., bool]] = dict(custom_validators or {})
+
+    def _call_custom_validator(
+        self,
+        validator: Callable[..., bool],
+        attempt_1: dict[str, Any],
+        attempt_2: dict[str, Any],
+    ) -> bool:
+        try:
+            sig = inspect.signature(validator)
+            positional = [
+                p
+                for p in sig.parameters.values()
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+            ]
+            if len(positional) >= 2:
+                return bool(validator(attempt_1, attempt_2))
+        except (TypeError, ValueError):
+            pass
+        return bool(validator(attempt_2))
+
+    def validate(
+        self,
+        attempt_1: dict[str, Any],
+        attempt_2: dict[str, Any],
+        *,
+        recomputed_fields: set[str] | Sequence[str] | None = None,
+    ) -> dict[str, Any]:
+        recomputed = {str(f) for f in recomputed_fields} if recomputed_fields is not None else set()
+        violated: list[dict[str, Any]] = []
+
+        for primary, dependents in self.couplings.items():
+            if attempt_1.get(primary) == attempt_2.get(primary):
+                continue
+
+            stale_deps: list[str] = []
+            for dep in dependents:
+                if dep not in attempt_2 or (
+                    attempt_2.get(dep) is None and dep in attempt_1 and attempt_1.get(dep) is not None
+                ):
+                    stale_deps.append(dep)
+                    continue
+                if attempt_2.get(dep) != attempt_1.get(dep):
+                    continue
+                if dep in recomputed:
+                    continue
+                custom_fn = self.custom_validators.get((primary, dep))
+                if custom_fn is not None and self._call_custom_validator(custom_fn, attempt_1, attempt_2):
+                    continue
+                stale_deps.append(dep)
+
+            if stale_deps:
+                violated.append(
+                    {
+                        "primary_changed": primary,
+                        "stale_dependents": stale_deps,
+                    }
+                )
+
+        if violated:
+            return {
+                "valid": False,
+                "code": "STALE_COUPLED_PARAMETER",
+                "primary_changed": violated[0]["primary_changed"],
+                "stale_dependents": violated[0]["stale_dependents"],
+                "couplings_violated": violated,
+            }
+
+        return {
+            "valid": True,
+            "code": None,
+            "primary_changed": None,
+            "stale_dependents": [],
+            "couplings_violated": [],
+        }

@@ -31,7 +31,7 @@ class Frontier:
                    "--setting-sources", "", "--disable-slash-commands", "--max-budget-usd", "0.50",
                    "--system-prompt", messages[0]["content"]]
         start = time.perf_counter()
-        # Temporary cwd excludes portfolio instructions from the model context.
+        # Temporary cwd excludes workspace instructions from the model context.
         with tempfile.TemporaryDirectory() as tmp:
             process = subprocess.run(command, input=messages[1]["content"], text=True, capture_output=True,
                                      cwd=tmp, timeout=180)

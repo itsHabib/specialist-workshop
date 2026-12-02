@@ -1,0 +1,913 @@
+{
+  "format": "specialist-workshop/hist-gbdt-golden-v1",
+  "sha256_group_folds": [
+    {
+      "group_id": "cluster-alpha",
+      "salt": "workshop-v5",
+      "n_folds": 5,
+      "expected_u64_hex": "0x98589e6fec08b95f",
+      "expected_fold": 3
+    },
+    {
+      "group_id": "cluster-beta",
+      "salt": "workshop-v5",
+      "n_folds": 5,
+      "expected_u64_hex": "0x700d9e4e7354c9fc",
+      "expected_fold": 3
+    },
+    {
+      "group_id": "0",
+      "salt": "workshop-v5",
+      "n_folds": 5,
+      "expected_u64_hex": "0x221be9b6f25178aa",
+      "expected_fold": 4
+    },
+    {
+      "group_id": 0,
+      "salt": "workshop-v5",
+      "n_folds": 5,
+      "expected_u64_hex": "0x221be9b6f25178aa",
+      "expected_fold": 4
+    },
+    {
+      "group_id": 42,
+      "salt": "workshop-v5",
+      "n_folds": 5,
+      "expected_u64_hex": "0x2c25af925c09687f",
+      "expected_fold": 4
+    },
+    {
+      "group_id": "tenant-a/shard-09",
+      "salt": "workshop-v5",
+      "n_folds": 5,
+      "expected_u64_hex": "0xfa58c40f8acf7ab6",
+      "expected_fold": 3
+    },
+    {
+      "group_id": "tenant-b/shard-09",
+      "salt": "workshop-v5",
+      "n_folds": 4,
+      "expected_u64_hex": "0x7423e449bc71be75",
+      "expected_fold": 1
+    },
+    {
+      "group_id": "node-\u03c0-east",
+      "salt": "workshop-v5",
+      "n_folds": 7,
+      "expected_u64_hex": "0x59e38111387558e2",
+      "expected_fold": 6
+    },
+    {
+      "group_id": "job_0001",
+      "salt": "ci-salt-2",
+      "n_folds": 3,
+      "expected_u64_hex": "0xe95e9274c2a24296",
+      "expected_fold": 0
+    },
+    {
+      "group_id": "job_0002",
+      "salt": "ci-salt-2",
+      "n_folds": 3,
+      "expected_u64_hex": "0x37d7d2fbad704a31",
+      "expected_fold": 2
+    },
+    {
+      "group_id": "999999",
+      "salt": "custom-salt",
+      "n_folds": 10,
+      "expected_u64_hex": "0xcc83cf99b25e0cad",
+      "expected_fold": 7
+    },
+    {
+      "group_id": "canary-group-x",
+      "salt": "custom-salt",
+      "n_folds": 8,
+      "expected_u64_hex": "0x5249a496c1414401",
+      "expected_fold": 1
+    }
+  ],
+  "uint8_binning": {
+    "feature_names": [
+      "latency_ms",
+      "retry_tier",
+      "queue_depth",
+      "cache_warm"
+    ],
+    "max_bins": 4,
+    "allow_missing": true,
+    "input_matrix": [
+      [
+        0.1,
+        1.0,
+        10.0,
+        0.0
+      ],
+      [
+        0.25,
+        2.0,
+        12.0,
+        1.0
+      ],
+      [
+        0.4,
+        2.0,
+        15.0,
+        0.0
+      ],
+      [
+        0.55,
+        3.0,
+        18.0,
+        1.0
+      ],
+      [
+        0.7,
+        4.0,
+        20.0,
+        0.0
+      ],
+      [
+        0.85,
+        4.0,
+        24.0,
+        1.0
+      ],
+      [
+        1.0,
+        5.0,
+        28.0,
+        0.0
+      ],
+      [
+        1.15,
+        6.0,
+        30.0,
+        1.0
+      ],
+      [
+        1.3,
+        6.0,
+        34.0,
+        0.0
+      ],
+      [
+        1.45,
+        7.0,
+        38.0,
+        1.0
+      ],
+      [
+        1.6,
+        8.0,
+        42.0,
+        0.0
+      ],
+      [
+        null,
+        8.0,
+        46.0,
+        1.0
+      ]
+    ],
+    "bin_edges": [
+      [
+        0.47500000000000003,
+        0.85,
+        1.225
+      ],
+      [
+        2.75,
+        4.5,
+        6.25
+      ],
+      [
+        17.25,
+        26.0,
+        35.0
+      ],
+      [
+        0.5
+      ]
+    ],
+    "n_bins_per_feature": [
+      4,
+      4,
+      4,
+      2
+    ],
+    "hist_width": 5,
+    "X_col_major": [
+      [
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        3,
+        3,
+        3,
+        4
+      ],
+      [
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        3,
+        3,
+        3
+      ],
+      [
+        0,
+        0,
+        0,
+        1,
+        1,
+        1,
+        2,
+        2,
+        2,
+        3,
+        3,
+        3
+      ],
+      [
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1,
+        0,
+        1
+      ]
+    ]
+  },
+  "sibling_histogram_subtraction": {
+    "grad": [
+      -0.42,
+      -0.35,
+      -0.28,
+      -0.15,
+      0.12,
+      0.22,
+      0.31,
+      0.44,
+      -0.18,
+      0.25,
+      0.37,
+      -0.3
+    ],
+    "hess": [
+      0.24,
+      0.23,
+      0.21,
+      0.25,
+      0.24,
+      0.22,
+      0.2,
+      0.23,
+      0.24,
+      0.22,
+      0.21,
+      0.23
+    ],
+    "left_idx": [
+      0,
+      1,
+      2,
+      3,
+      8
+    ],
+    "right_idx": [
+      4,
+      5,
+      6,
+      7,
+      9,
+      10,
+      11
+    ],
+    "smaller_side": "left",
+    "parent_hist": {
+      "G": [
+        [
+          -1.05,
+          0.19,
+          0.75,
+          0.44,
+          -0.3
+        ],
+        [
+          -1.05,
+          0.19,
+          0.57,
+          0.32,
+          0.0
+        ],
+        [
+          -1.05,
+          0.19,
+          0.57,
+          0.32,
+          0.0
+        ],
+        [
+          -0.08,
+          0.11,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "H": [
+        [
+          0.68,
+          0.71,
+          0.43,
+          0.67,
+          0.23
+        ],
+        [
+          0.68,
+          0.71,
+          0.67,
+          0.66,
+          0.0
+        ],
+        [
+          0.68,
+          0.71,
+          0.67,
+          0.66,
+          0.0
+        ],
+        [
+          1.34,
+          1.38,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "C": [
+        [
+          3,
+          3,
+          2,
+          3,
+          1
+        ],
+        [
+          3,
+          3,
+          3,
+          3,
+          0
+        ],
+        [
+          3,
+          3,
+          3,
+          3,
+          0
+        ],
+        [
+          6,
+          6,
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    "smaller_child_hist": {
+      "G": [
+        [
+          -1.05,
+          -0.15,
+          0.0,
+          -0.18,
+          0.0
+        ],
+        [
+          -1.05,
+          -0.15,
+          -0.18,
+          0.0,
+          0.0
+        ],
+        [
+          -1.05,
+          -0.15,
+          -0.18,
+          0.0,
+          0.0
+        ],
+        [
+          -0.88,
+          -0.5,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "H": [
+        [
+          0.68,
+          0.25,
+          0.0,
+          0.24,
+          0.0
+        ],
+        [
+          0.68,
+          0.25,
+          0.24,
+          0.0,
+          0.0
+        ],
+        [
+          0.68,
+          0.25,
+          0.24,
+          0.0,
+          0.0
+        ],
+        [
+          0.69,
+          0.48,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "C": [
+        [
+          3,
+          1,
+          0,
+          1,
+          0
+        ],
+        [
+          3,
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          1,
+          1,
+          0,
+          0
+        ],
+        [
+          3,
+          2,
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    "subtracted_larger_child_hist": {
+      "G": [
+        [
+          0.0,
+          0.34,
+          0.75,
+          0.62,
+          -0.3
+        ],
+        [
+          0.0,
+          0.34,
+          0.75,
+          0.32,
+          0.0
+        ],
+        [
+          0.0,
+          0.34,
+          0.75,
+          0.32,
+          0.0
+        ],
+        [
+          0.8,
+          0.61,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "H": [
+        [
+          0.0,
+          0.46,
+          0.43,
+          0.43,
+          0.23
+        ],
+        [
+          0.0,
+          0.46,
+          0.43,
+          0.66,
+          0.0
+        ],
+        [
+          0.0,
+          0.46,
+          0.43,
+          0.66,
+          0.0
+        ],
+        [
+          0.65,
+          0.9,
+          0.0,
+          0.0,
+          0.0
+        ]
+      ],
+      "C": [
+        [
+          0,
+          2,
+          2,
+          2,
+          1
+        ],
+        [
+          0,
+          2,
+          2,
+          3,
+          0
+        ],
+        [
+          0,
+          2,
+          2,
+          3,
+          0
+        ],
+        [
+          3,
+          4,
+          0,
+          0,
+          0
+        ]
+      ]
+    },
+    "best_split": {
+      "feature_idx": 0,
+      "feature_name": "latency_ms",
+      "bin_idx": 0,
+      "threshold": 0.47500000000000003,
+      "missing_goes_left": true,
+      "gain": 1.6316689661203474
+    }
+  },
+  "trained_model_predictions": {
+    "model": {
+      "format": "specialist-workshop/hist-gbdt-v1",
+      "loss": "binary_logloss",
+      "n_estimators": 4,
+      "max_depth": 3,
+      "min_leaf": 3,
+      "max_bins": 16,
+      "learning_rate": 0.25,
+      "l2_reg": 1.0,
+      "min_split_gain": 1e-06,
+      "allow_missing": true,
+      "n_features": 4,
+      "feature_names": [
+        "latency_ms",
+        "retry_tier",
+        "queue_depth",
+        "cache_warm"
+      ],
+      "classes": [
+        0,
+        1
+      ],
+      "bin_edges": [
+        [
+          0.3765662856240391,
+          0.4484368797850109,
+          0.5496686175546834,
+          0.62072624276613,
+          0.6862710789886279,
+          0.7370112597343536,
+          0.8683946976119332,
+          0.9156489465435883,
+          1.039637646289738,
+          1.1711849695302348,
+          1.2742680842708671,
+          1.3427683657757847,
+          1.51963399994849,
+          1.6639727164552924,
+          1.8121259638368608
+        ],
+        [
+          1.5,
+          2.5,
+          3.5,
+          4.5,
+          5.5,
+          6.5,
+          7.5
+        ],
+        [
+          7.94872002735788,
+          10.576058893541497,
+          13.23546696594206,
+          17.073932436362938,
+          19.12792418401166,
+          25.504901132850947,
+          28.98252551347786,
+          31.175146763040097,
+          32.243400466818585,
+          33.06718013612854,
+          34.56441767917492,
+          36.29203572463697,
+          40.67143060946882,
+          44.989402395404845,
+          46.39458238680168
+        ],
+        [
+          0.5
+        ]
+      ],
+      "base_scores": [
+        0.5108256237659907
+      ],
+      "trees": [
+        {
+          "class_idx": 0,
+          "root": {
+            "feature_idx": 2,
+            "feature": "queue_depth",
+            "threshold": 25.504901132850947,
+            "bin_idx": 5,
+            "missing_goes_left": true,
+            "left": {
+              "value": -0.491017964072
+            },
+            "right": {
+              "feature_idx": 2,
+              "feature": "queue_depth",
+              "threshold": 28.98252551347786,
+              "bin_idx": 6,
+              "missing_goes_left": true,
+              "left": {
+                "value": 0.018348623853
+              },
+              "right": {
+                "value": 0.345415778252
+              }
+            }
+          }
+        },
+        {
+          "class_idx": 0,
+          "root": {
+            "feature_idx": 2,
+            "feature": "queue_depth",
+            "threshold": 25.504901132850947,
+            "bin_idx": 5,
+            "missing_goes_left": true,
+            "left": {
+              "feature_idx": 0,
+              "feature": "latency_ms",
+              "threshold": 1.51963399994849,
+              "bin_idx": 12,
+              "missing_goes_left": true,
+              "left": {
+                "value": -0.39867699082
+              },
+              "right": {
+                "value": -0.073553843062
+              }
+            },
+            "right": {
+              "feature_idx": 2,
+              "feature": "queue_depth",
+              "threshold": 28.98252551347786,
+              "bin_idx": 6,
+              "missing_goes_left": true,
+              "left": {
+                "value": 0.016490922922
+              },
+              "right": {
+                "value": 0.302623894491
+              }
+            }
+          }
+        },
+        {
+          "class_idx": 0,
+          "root": {
+            "feature_idx": 2,
+            "feature": "queue_depth",
+            "threshold": 25.504901132850947,
+            "bin_idx": 5,
+            "missing_goes_left": true,
+            "left": {
+              "feature_idx": 2,
+              "feature": "queue_depth",
+              "threshold": 19.12792418401166,
+              "bin_idx": 4,
+              "missing_goes_left": true,
+              "left": {
+                "value": -0.337396017282
+              },
+              "right": {
+                "value": -0.043203599409
+              }
+            },
+            "right": {
+              "feature_idx": 0,
+              "feature": "latency_ms",
+              "threshold": 0.4484368797850109,
+              "bin_idx": 1,
+              "missing_goes_left": true,
+              "left": {
+                "value": 0.011741373995
+              },
+              "right": {
+                "value": 0.277395104371
+              }
+            }
+          }
+        },
+        {
+          "class_idx": 0,
+          "root": {
+            "feature_idx": 2,
+            "feature": "queue_depth",
+            "threshold": 28.98252551347786,
+            "bin_idx": 6,
+            "missing_goes_left": true,
+            "left": {
+              "feature_idx": 1,
+              "feature": "retry_tier",
+              "threshold": 1.5,
+              "bin_idx": 0,
+              "missing_goes_left": true,
+              "left": {
+                "value": 0.003846617225
+              },
+              "right": {
+                "feature_idx": 0,
+                "feature": "latency_ms",
+                "threshold": 1.3427683657757847,
+                "bin_idx": 11,
+                "missing_goes_left": true,
+                "left": {
+                  "value": -0.301853812245
+                },
+                "right": {
+                  "value": -0.063732263457
+                }
+              }
+            },
+            "right": {
+              "value": 0.252564667382
+            }
+          }
+        }
+      ],
+      "stats": {
+        "rows_accumulated": 287,
+        "rows_accumulated_at_root": 192,
+        "rows_accumulated_after_root": 95,
+        "rows_saved_by_subtraction": 244,
+        "subtraction_nodes": 10,
+        "root_nodes": 4
+      }
+    },
+    "inputs": [
+      [
+        0.2,
+        2.0,
+        8.0,
+        1.0
+      ],
+      [
+        0.65,
+        3.0,
+        14.0,
+        1.0
+      ],
+      [
+        0.95,
+        4.0,
+        24.0,
+        0.0
+      ],
+      [
+        1.15,
+        5.0,
+        29.0,
+        1.0
+      ],
+      [
+        1.45,
+        6.0,
+        36.0,
+        0.0
+      ],
+      [
+        1.8,
+        8.0,
+        44.0,
+        0.0
+      ],
+      [
+        0.4,
+        1.0,
+        40.0,
+        0.0
+      ],
+      [
+        null,
+        7.0,
+        38.0,
+        0.0
+      ]
+    ],
+    "expected_logits": [
+      -1.0181191606530093,
+      -1.0181191606530093,
+      -0.7239267427800093,
+      1.6888250682619907,
+      1.6888250682619907,
+      1.6888250682619907,
+      1.4231713378859907,
+      1.4231713378859907
+    ],
+    "expected_probs": [
+      [
+        0.7346060728854005,
+        0.26539392711459947
+      ],
+      [
+        0.7346060728854005,
+        0.26539392711459947
+      ],
+      [
+        0.6734711258102568,
+        0.32652887418974325
+      ],
+      [
+        0.15593041757625214,
+        0.8440695824237479
+      ],
+      [
+        0.15593041757625214,
+        0.8440695824237479
+      ],
+      [
+        0.15593041757625214,
+        0.8440695824237479
+      ],
+      [
+        0.1941648992334012,
+        0.8058351007665988
+      ],
+      [
+        0.1941648992334012,
+        0.8058351007665988
+      ]
+    ],
+    "expected_predictions": [
+      0,
+      0,
+      0,
+      1,
+      1,
+      1,
+      1,
+      1
+    ]
+  }
+}

@@ -24,6 +24,15 @@ def _non_negative_float(value: Any, name: str) -> float:
     return fval
 
 
+def _non_negative_or_pos_inf(value: Any, name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"{name} must be a number, got {value!r}")
+    fval = float(value)
+    if math.isnan(fval) or fval < 0.0:
+        raise ValueError(f"{name} must be >= 0 (or +inf), got {value!r}")
+    return fval
+
+
 @dataclass(frozen=True)
 class WorkerEnvelopeSpec:
     """Worker or kernel unit capacity, bottleneck tolerance, and span reach envelope."""
@@ -79,7 +88,7 @@ class CoupledBottleneckPropagator:
                 raise ValueError(f"duplicate primary node_id {nid!r}")
             own = raw.get("own_max_capacity")
             own_val = (
-                _non_negative_float(own, f"own_max_capacity[{nid!r}]")
+                _non_negative_or_pos_inf(own, f"own_max_capacity[{nid!r}]")
                 if own is not None
                 else float("inf")
             )
@@ -186,7 +195,7 @@ class CoupledSingleVsSplitSelector:
     ) -> dict[str, Any]:
         total_work = _non_negative_float(work_units, "work_units")
         b_work = min(total_work, _non_negative_float(bottleneck_work_units, "bottleneck_work_units"))
-        max_cap = _non_negative_float(effective_max_capacity, "effective_max_capacity")
+        max_cap = _non_negative_or_pos_inf(effective_max_capacity, "effective_max_capacity")
         req_span = _non_negative_float(required_span, "required_span")
         b_span = (
             _non_negative_float(bottleneck_required_span, "bottleneck_required_span")

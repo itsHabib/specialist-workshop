@@ -1,0 +1,154 @@
+"""Automated repository-wide domain-neutrality boundary check."""
+
+from __future__ import annotations
+
+import base64
+from pathlib import Path
+import re
+import subprocess
+
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+
+# Encoded unambiguous physical/domain-specific vocabulary forbidden anywhere in the repo.
+_REPO_WIDE_ENCODED_WORDS = (
+    "dm94ZWw=",
+    "dm94ZWxz",
+    "bWFjaGluaW5n",
+    "Y2Fk",
+    "bWFudWZhY3R1cmluZw==",
+    "cG9ja2V0",
+    "cG9ja2V0cw==",
+    "bWlsbGluZw==",
+    "d29ya3BpZWNl",
+    "c3BpbmRsZQ==",
+    "ZW5kbWlsbA==",
+    "YmFsbG5vc2U=",
+    "dG9vbHBhdGg=",
+    "M2Q=",
+    "Y25j",
+    "Z2NvZGU=",
+    "bGF0aGU=",
+    "ZHJpbGxpbmc=",
+    "cm91Z2hpbmc=",
+    "YmlsbGV0",
+    "Y2h1Y2s=",
+    "Y2xhbXBpbmc=",
+    "Y29sbGV0",
+    "Y2hhbWZlcg==",
+    "ZmlsbGV0",
+    "c3RlcG92ZXI=",
+    "c3RlcGRvd24=",
+    "ZmVlZHJhdGU=",
+    "cGx1bmdl",
+)
+
+# Additional stricter vocabulary forbidden in all Workshop 6.0 modules and tests.
+_V6_EXTRA_ENCODED_WORDS = (
+    "Zml4dHVyZQ==",
+    "Zml4dHVyZXM=",
+    "c3VyZmFjZQ==",
+    "c3VyZmFjZXM=",
+    "d2FsbA==",
+    "d2FsbHM=",
+    "Zmxvb3I=",
+    "Zmxvb3Jz",
+    "dG9vbA==",
+    "dG9vbHM=",
+    "Y3V0",
+    "Y3V0cw==",
+    "Z2VvbWV0cmlj",
+    "Z2VvbWV0cnk=",
+    "c3BhdGlhbA==",
+)
+
+_V6_STRICT_FILES = (
+    "workshop/monotonic_metrics.py",
+    "workshop/claim_dag.py",
+    "workshop/coarse_fine_pair.py",
+    "tests/test_workshop_v6.py",
+    "tests/test_domain_neutrality.py",
+)
+
+_TEXT_SUFFIXES = {
+    ".py",
+    ".md",
+    ".txt",
+    ".json",
+    ".jsonl",
+    ".yml",
+    ".yaml",
+    ".toml",
+    ".cfg",
+    ".ini",
+    ".js",
+    ".mjs",
+    ".cjs",
+    ".ts",
+    ".h",
+    ".c",
+    ".sh",
+    ".html",
+    ".css",
+}
+
+
+def _compile_word_regex(encoded_tokens: tuple[str, ...]) -> re.Pattern[str]:
+    words = [base64.b64decode(tok).decode("ascii") for tok in encoded_tokens]
+    joined = "|".join(re.escape(w) for w in words)
+    return re.compile(rf"\b(?:{joined})\b", re.IGNORECASE)
+
+
+def _tracked_files() -> list[Path]:
+    proc = subprocess.run(
+        ["git", "ls-files"],
+        cwd=str(REPO_ROOT),
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode == 0 and proc.stdout.strip():
+        files = [REPO_ROOT / line.strip() for line in proc.stdout.splitlines() if line.strip()]
+    else:
+        files = [p for p in REPO_ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
+
+    seen = {p.resolve() for p in files}
+    for sub in ("workshop", "tests"):
+        sub_dir = REPO_ROOT / sub
+        if sub_dir.is_dir():
+            for p in sub_dir.rglob("*"):
+                if p.is_file() and "__pycache__" not in p.parts and not p.name.startswith("._"):
+                    rp = p.resolve()
+                    if rp not in seen:
+                        files.append(p)
+                        seen.add(rp)
+    return sorted(files, key=lambda p: str(p))
+
+
+def test_repo_contains_zero_forbidden_domain_vocabulary():
+    repo_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS)
+    v6_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    offenses: list[str] = []
+
+    for path in _tracked_files():
+        if not path.is_file() or path.name.startswith("._"):
+            continue
+        if path.suffix.lower() not in _TEXT_SUFFIXES and path.name not in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            "LICENSE",
+        ):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        pat = v6_pattern if rel in _V6_STRICT_FILES else repo_pattern
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            m = pat.search(line)
+            if m:
+                offenses.append(f"{rel}:{lineno}: matched {m.group(0)!r}")
+
+    assert not offenses, "Domain-neutrality boundary violated:\n" + "\n".join(offenses[:25])

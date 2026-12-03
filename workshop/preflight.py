@@ -13,6 +13,11 @@ import sys
 from typing import Any, Callable, Sequence
 
 from workshop.cascade import ConstraintGuard, DeclarativeRule
+from workshop.claim_dag import SpecificityClaimPlanner
+from workshop.monotonic_metrics import (
+    Step0ReferenceSanityGate,
+    verify_metric_monotonicity,
+)
 from workshop.scoped_objective import audit_objective_scope_leakage
 from workshop.slice_finder import FailureSlice, ResidualFailureSliceMiner, format_table
 
@@ -1273,6 +1278,153 @@ class CascadePreflightAuditor:
                 )
             )
 
+    def _check_reference_sanity_gate(
+        self,
+        config: dict[str, Any],
+        violations: list[PreflightViolation],
+    ) -> None:
+        ref_runs = config.get("reference_runs")
+        if ref_runs is not None:
+            validator = config.get("reference_validator")
+            if validator is None:
+                validator = lambda run: bool(run.get("passed", False)) if isinstance(run, dict) else bool(run)
+            min_rate = float(config.get("min_reference_pass_rate", 0.90))
+            report = Step0ReferenceSanityGate.evaluate_reference_pass_rate(
+                ref_runs,
+                validator,
+                min_pass_rate=min_rate,
+            )
+            if not report["passed"]:
+                violations.append(
+                    PreflightViolation(
+                        code="BROKEN_REFERENCE_THRESHOLD",
+                        summary=(
+                            f"Step-0 reference pass rate {report['pass_rate']:.1%} "
+                            f"< min_pass_rate {min_rate:.1%} "
+                            f"({report['passed_count']}/{report['total_count']})."
+                        ),
+                        culprit=report,
+                        remediation=(
+                            "Calibrate thresholds with Step0ReferenceSanityGate.fit_one_sided_conformal_envelope "
+                            "and verify >= 90% reference pass rate before scoring candidates."
+                        ),
+                    )
+                )
+
+        ref_vals = config.get("reference_values")
+        if ref_vals is not None and config.get("reference_threshold") is not None:
+            env = Step0ReferenceSanityGate.fit_one_sided_conformal_envelope(
+                ref_vals,
+                group_keys=config.get("reference_group_keys"),
+                alpha=float(config.get("reference_alpha", 0.05)),
+            )
+            thresh = float(config["reference_threshold"])
+            if not env["conservative_inf"] and thresh + 1e-12 < env["upper_envelope"]:
+                violations.append(
+                    PreflightViolation(
+                        code="BROKEN_REFERENCE_THRESHOLD",
+                        summary=(
+                            f"Configured reference_threshold ({thresh:.4g}) lies below the "
+                            f"one-sided conformal envelope ({env['upper_envelope']:.4g})."
+                        ),
+                        culprit={"configured_threshold": thresh, **env},
+                        remediation=(
+                            "Raise threshold to at least the Step0ReferenceSanityGate conformal upper_envelope."
+                        ),
+                    )
+                )
+
+    def _check_metric_monotonicity(
+        self,
+        config: dict[str, Any],
+        violations: list[PreflightViolation],
+    ) -> None:
+        conditioning = str(config.get("metric_conditioning", "")).lower()
+        if conditioning in ("nonzero_only", "active_subset_only") or config.get("conditioned_subset_only") is True:
+            violations.append(
+                PreflightViolation(
+                    code="NON_MONOTONE_EVALUATION_METRIC",
+                    summary=(
+                        "Evaluation metric conditions on surviving non-zero subset only, which "
+                        "violates dominance monotonicity when small backlog items are cleared."
+                    ),
+                    culprit={
+                        "metric_conditioning": conditioning or "nonzero_only",
+                        "conditioned_subset_only": bool(config.get("conditioned_subset_only", False)),
+                    },
+                    remediation=(
+                        "Switch to FixedScopeQuantileScorer or ExceedanceBudgetScorer over fixed W_total."
+                    ),
+                )
+            )
+            return
+
+        metric_fn = config.get("metric_fn")
+        if callable(metric_fn):
+            report = verify_metric_monotonicity(
+                metric_fn,
+                rng_seed=int(config.get("metric_seed", 0)),
+                n_trials=int(config.get("metric_trials", 64)),
+            )
+            if not report["passed"]:
+                violations.append(
+                    PreflightViolation(
+                        code="NON_MONOTONE_EVALUATION_METRIC",
+                        summary=(
+                            f"Metric failed randomized dominance monotonicity check "
+                            f"({report['violation_count']} violation(s) in {report['trials']} trials)."
+                        ),
+                        culprit=report,
+                        remediation=(
+                            "Replace conditioned-subset quantiles with FixedScopeQuantileScorer, "
+                            "ExceedanceBudgetScorer, or ReferenceOutcomeDiffScorer."
+                        ),
+                    )
+                )
+
+    def _check_claim_order_hygiene(
+        self,
+        config: dict[str, Any],
+        violations: list[PreflightViolation],
+    ) -> None:
+        claim_mode = str(config.get("claim_mode", "")).lower()
+        if claim_mode in ("execution_order", "stage_order") or config.get("claimers_ordered_by_stage") is True:
+            violations.append(
+                PreflightViolation(
+                    code="EXECUTION_ORDER_PATTERN_CLAIMING",
+                    summary=(
+                        "Subgraph pattern claiming is configured in runtime execution order instead of "
+                        "specificity_rank order."
+                    ),
+                    culprit={
+                        "claim_mode": claim_mode or "stage_order",
+                        "claimers_ordered_by_stage": bool(config.get("claimers_ordered_by_stage", False)),
+                    },
+                    remediation=(
+                        "Claim disjoint node ownership with SpecificityClaimPlanner (narrowest invariants "
+                        "first) and schedule separately with TopologicalExecutionSorter."
+                    ),
+                )
+            )
+
+        claim_plan = config.get("claim_plan")
+        if isinstance(claim_plan, dict) and "nodes" in claim_plan and "claimers" in claim_plan:
+            planner = SpecificityClaimPlanner()
+            res = planner.claim(
+                claim_plan["nodes"],
+                claim_plan["claimers"],
+                edges=claim_plan.get("edges", ()),
+            )
+            if not res["disjoint_verified"]:
+                violations.append(
+                    PreflightViolation(
+                        code="OVERLAPPING_CLAIM_OWNERSHIP",
+                        summary="Claimed subgraph node ownership is not disjoint.",
+                        culprit={"disjoint_verified": False},
+                        remediation="Ensure SpecificityClaimPlanner assigns every node to at most one claimer.",
+                    )
+                )
+
     def audit(
         self,
         records: list[dict[str, Any]],
@@ -1310,6 +1462,9 @@ class CascadePreflightAuditor:
                 "violations": [v.to_dict() for v in violations],
             }
 
+        self._check_reference_sanity_gate(cfg, violations)
+        self._check_metric_monotonicity(cfg, violations)
+        self._check_claim_order_hygiene(cfg, violations)
         self._check_inverted_cascade_order(cfg, violations)
         varying_features = self._check_candidate_blind_features(records, violations)
         max_fv_rate = self._check_over_zealous_guard(records, active_guard, violations)

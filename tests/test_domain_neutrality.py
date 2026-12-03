@@ -66,7 +66,9 @@ _V6_STRICT_FILES = (
     "workshop/monotonic_metrics.py",
     "workshop/claim_dag.py",
     "workshop/coarse_fine_pair.py",
+    "workshop/coupled_bottleneck.py",
     "tests/test_workshop_v6.py",
+    "tests/test_workshop_v6_round5.py",
     "tests/test_domain_neutrality.py",
 )
 

@@ -106,11 +106,18 @@ class CohesiveSetCoverPlanner:
         candidate_configs: list[CandidatePoolConfig | dict[str, Any]],
         *,
         element_weights: dict[str, float] | None = None,
+        prior_opened_configs: list[str] | set[str] | tuple[str, ...] | None = None,
     ) -> dict[str, Any]:
-        """Compute cohesive set cover assignments over query operators / shard partitions."""
+        """Compute cohesive set cover assignments over query operators / shard partitions.
+
+        prior_opened_configs: optional config_ids already opened by upstream specificity stages
+            (disjoint work items, shared pool context). Treated as zero marginal setup_cost and
+            given tie-break preference before opening new configurations.
+        """
         elem_list = list(dict.fromkeys(str(e) for e in elements))
         elem_set = set(elem_list)
         weights = {str(k): float(v) for k, v in (element_weights or {}).items()}
+        prior_opened = {str(cid) for cid in (prior_opened_configs or ())}
 
         seen_edges: set[tuple[str, str]] = set()
         edges: list[tuple[str, str]] = []
@@ -146,11 +153,11 @@ class CohesiveSetCoverPlanner:
         uncovered_elements = sorted(elem_set - coverable)
 
         assignments: dict[str, str] = {}
-        selected_set: set[str] = set()
+        selected_set: set[str] = set(prior_opened & set(cfg_by_id.keys()))
 
         # Phase 1: Submodular greedy weighted set cover
         while uncovered:
-            best_key: tuple[float, int, str] | None = None
+            best_key: tuple[float, int, int, str] | None = None
             best_cfg: CandidatePoolConfig | None = None
             best_new: set[str] = set()
 
@@ -158,7 +165,8 @@ class CohesiveSetCoverPlanner:
                 newly_covered = cfg.covered_elements & uncovered
                 if not newly_covered:
                     continue
-                marginal_setup = 0.0 if cfg.config_id in selected_set else cfg.setup_cost
+                is_already_open = cfg.config_id in selected_set
+                marginal_setup = 0.0 if is_already_open else cfg.setup_cost
                 marginal_elem = sum(cfg.element_costs.get(el, 0.0) for el in newly_covered)
                 cut_delta = 0.0
                 for el in newly_covered:
@@ -167,7 +175,7 @@ class CohesiveSetCoverPlanner:
                             cut_delta += self._edge_cut_cost(cfg, cfg_by_id[assignments[nbr]])
                 newly_weight = sum(weights.get(el, 1.0) for el in newly_covered)
                 ratio = (marginal_setup + marginal_elem + cut_delta) / max(1e-12, newly_weight)
-                cand_key = (ratio, -len(newly_covered), cfg.config_id)
+                cand_key = (ratio, 0 if is_already_open else 1, -len(newly_covered), cfg.config_id)
                 if best_key is None or cand_key < best_key:
                     best_key = cand_key
                     best_cfg = cfg

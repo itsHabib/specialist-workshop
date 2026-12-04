@@ -67,8 +67,12 @@ _V6_STRICT_FILES = (
     "workshop/claim_dag.py",
     "workshop/coarse_fine_pair.py",
     "workshop/coupled_bottleneck.py",
+    "workshop/prize_set_cover.py",
+    "workshop/reconciler.py",
+    "workshop/suggester.py",
     "tests/test_workshop_v6.py",
     "tests/test_workshop_v6_round5.py",
+    "tests/test_workshop_v6_2.py",
     "tests/test_domain_neutrality.py",
 )
 

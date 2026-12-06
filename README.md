@@ -105,17 +105,26 @@ python -m workshop.edge_export --cascade path/to/cascade.json --target py --out 
 - **Regime-asymmetric binary stage gate (`workshop/binary_stage.py`):** `AsymmetricBinaryGateCascade` combines `must_include` / `must_skip` guards with false-omission-calibrated `include` / `skip` scoring and regime-conditioned action mapping (`fast_internal` permits `auto_skip`; `high_assurance` maps predicted skip to `flagged_review`) and `< 50 KB` `.py` / `.mjs` / C99 `.h` export.
 - **Column-major `uint8` HistGBDT & `SHA-256` group folds (`workshop/fast_hist_gbdt.py`):** `deterministic_group_folds` assigns cross-language `SHA-256` folds immune to `PYTHONHASHSEED`; `ColumnMajorHistGBDT` uses `O(bins)` sibling histogram subtraction (`parent_hist - smaller_child_hist`) with cross-language golden vectors in `examples/fast-hist-gbdt-golden-vectors.json`.
 
+### 7. Pairwise Cold-Start Speed Interview (`workshop/pairwise_coldstart.py`)
+
+When zero historical counterfactual logs exist yet, bootstrap Day-1 guards, personal anchors, and listwise rankers in `25–30` side-by-side comparisons instead of hand-writing brittle blank-page rules:
+
+- **3-phase active pair generator (`PairwiseColdStartEngine`):** Phase 1 spans structural archetypes across representative contexts (`phase_1_space_filling`), Phase 2 generates controlled 1-factor twins holding `>= 75%` of descriptors fixed while flipping 1 target feature (`phase_2_controlled_twin`), and Phase 3 fits a live Bradley-Terry scorer to probe high-uncertainty and opposing-feature pairs (`phase_3_uncertainty_probe`).
+- **Guard-sandwich compiler (`compile_interview_to_counterfactuals`):** Ingests `pick_a`, `pick_b`, `tie` (`objective_tie_actions` with `zero_tie_penalty=True`), and `pass_both`, plus optional 1-tap micro-tags (`dose_nudge` updating `T0.5` `DoseAnchorOffset` entries without penalizing the structural archetype, `state_mismatch` conditional context interactions, and `hard_veto_candidate` gated by an automatic `<= 2%` false-veto contradiction check against all `pick_a`/`pick_b`/`tie` wins) into `workshop.preflight`-compliant episodes.
+- **Warm-start concordance bakeoff (`evaluate_coldstart_bakeoff`):** Runs leak-free `Leave-K-Pairs-Out` cross-validation comparing `T0` (default heuristic), `T1` (`EmpiricalCategoryWinRateTable`), and `T2` (`RegularizedColdStartRanker` — regularized Bradley-Terry interactions + shallow depth-2 listwise GBDT).
+
 ---
 
 ## For coding agents: Applying this to an existing host system
 
-Point your coding agent at **[docs/AGENT-ADOPTION.md](docs/AGENT-ADOPTION.md)** and install the three portable skills under `skills/` (via [skill-sync](https://github.com/itsHabib/skill-sync) or `cp`):
+Point your coding agent at **[docs/AGENT-ADOPTION.md](docs/AGENT-ADOPTION.md)** and install the four portable skills under `skills/` (via [skill-sync](https://github.com/itsHabib/skill-sync) or `cp`):
 
 ```sh
-cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff ~/.claude/skills/
+cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
 ```
 
 - **[`first-slice`](skills/first-slice/SKILL.md):** Backward-from-vision 3-layer depth planning and multi-pass `Systems Builder -> Craft Finisher -> Blind Breaker` execution.
+- **[`pairwise-coldstart-interview`](skills/pairwise-coldstart-interview/SKILL.md):** Bootstrap cold-start decision systems in 5 minutes via active pairwise card comparisons (`Pick A / Pick B / Tie / Pass Both` + 1-tap reason tags) before live traffic exists.
 - **[`counterfactual-data-engine`](skills/counterfactual-data-engine/SKILL.md):** Reconstruct leak-free counterfactual candidate sets (including offline replay over final-only snapshots), repair pairs, state-aliasing reports, and disjoint `group_id` splits.
 - **[`invariant-cascade-bakeoff`](skills/invariant-cascade-bakeoff/SKILL.md):** Enforce pre/post deterministic guards and benchmark incumbents, lookup tables, `< 0.1 ms` trees, and cascades on end-to-end replay.
 

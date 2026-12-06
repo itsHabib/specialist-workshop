@@ -6,13 +6,14 @@ This guide shows a coding agent how to apply **Specialist Workshop 5.0** (`works
 
 ## 1. Install the Companion Agent Skills
 
-Copy the three portable skills into `~/.claude/skills/` or `~/.codex/skills/` (or sync via `skill-sync`):
+Copy the four portable skills into `~/.claude/skills/` or `~/.codex/skills/` (or sync via `skill-sync`):
 
 ```sh
-cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff ~/.claude/skills/
+cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
 ```
 
 - **`first-slice`:** Scout existing host constraints -> define the 3-layer depth stack -> run sequential `Systems Builder -> Craft Finisher -> Blind Breaker` passes.
+- **`pairwise-coldstart-interview`:** Bootstrap cold-start ranking and decision hosts in 5 minutes via active 3-phase pairwise card comparisons (`workshop/pairwise_coldstart.py`) before historical logs exist.
 - **`counterfactual-data-engine`:** Instrument multi-step hosts to log leak-free candidate sets `(group_id, state_features, candidates[], admissible_flags, violation_codes, downstream_outcome, repair_traces)` and pass the Step-0 preflight gate.
 - **`invariant-cascade-bakeoff`:** Separate deterministic pre/post constraint guards from learned candidate ranking, enforce the Information Ceiling Law, and benchmark every model against lookup-table and tree baselines on end-to-end replay.
 

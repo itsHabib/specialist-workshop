@@ -70,9 +70,18 @@ _V6_STRICT_FILES = (
     "workshop/prize_set_cover.py",
     "workshop/reconciler.py",
     "workshop/suggester.py",
+    "workshop/claim_fallback_dag.py",
+    "workshop/intake_sanitizer.py",
+    "workshop/namespace_join_auditor.py",
+    "workshop/handoff_contracts.py",
+    "workshop/clean_draft_quarantine.py",
+    "workshop/sealed_hash_ledger.py",
+    "workshop/habit_tiebreaker.py",
     "tests/test_workshop_v6.py",
     "tests/test_workshop_v6_round5.py",
     "tests/test_workshop_v6_2.py",
+    "tests/test_workshop_v8_pipeline.py",
+    "tests/test_workshop_v8_governance.py",
     "tests/test_domain_neutrality.py",
 )
 

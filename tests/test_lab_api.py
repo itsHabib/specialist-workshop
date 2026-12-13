@@ -146,3 +146,26 @@ def test_try_a_new_input_does_not_score_it_or_rewrite_development_cases(client):
     state["files"] = "many"
     assert attempt().status_code == 422
     assert client.get("/api/lab").json() == opened
+
+
+def test_spreadsheet_roundtrip_and_numeric_identity(client):
+    text = ("id,group,split,current,number:size,category:style,boolean:short,value:one,value:two\n"
+            'A,G1,train,two,1.0,"a,b",true,4,1\n'
+            'B,G2,dev,two,2,"a,b",FALSE,,0\n')
+    def table(sheet):
+        return client.post("/api/lab/table", json=dict(name="A choice", unit="points", text=sheet))
+    csv_input = table(text).json()
+    tabs = table(text.replace('"a,b"', "style").replace(",", "\t")).json()
+    assert tabs["reports"][0]["unknown"] == csv_input["reports"][0]["unknown"] == 1
+    assert csv_input["revision"] is None
+    first, second = csv_input["project"]["cases"]
+    assert first["state"]["style"] == "a,b" and second["values"]["one"] is None
+    assert first["state"]["short"] and not second["state"]["short"]
+    assert type(json.loads(csv_input["exact_rows"]["0"])["state"]["size"]) is float
+    assert table(text.replace("G2", "G1")).status_code == 422
+    assert table(text.replace(",true,", ",maybe,")).status_code == 422
+    assert table(text.replace("value:two", "value:one")).status_code == 422
+    assert table(text.replace(",FALSE,,0", ",false,0")).status_code == 422
+    assert table(text.replace(",dev,", ",test,")).status_code == 422
+    assert table(text.replace(",1.0,", ",1e999,")).status_code == 422
+    assert not client.get("/api/lab").json()["history"]

@@ -11,7 +11,7 @@
 <body>
   <header class="top">
     <div class="wrap line">
-      <div class="brand"><img src="/static/favicon.svg" alt="" width="27" height="27">Decision lab</div>
+      <a class="brand" href="/" aria-label="Back to Workshop"><img src="/static/favicon.svg" alt="" width="27" height="27">Decision lab</a>
       <nav aria-label="Projects">
         <button id="example">Example</button>
         <button id="import">
@@ -30,12 +30,13 @@
       <section aria-labelledby="question">
         <div class="intro line">
           <div>
-            <div id="source"></div>
+            <div class="training">
+              <span id="source"></span>
+              <button id="add">＋ Add training case</button>
+            </div>
             <h1 id="question"></h1>
           </div>
-          <button id="add" class="outline">
-            <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 3v14M3 10h14"/></svg>Add training case
-          </button>
+          <button id="investigate" class="outline" hidden></button>
           <p id="context"></p>
         </div>
         <div class="panel comparison">

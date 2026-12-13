@@ -16,7 +16,21 @@ These numbers illustrate how to read the comparison. They make no claim about th
 
 ## Bring your own decision
 
-Copy [the input project](../examples/decision-lab.json) and import your edited JSON. Keep private observations on your own machine. A project contains one task, one unit of value, and a list of cases.
+Choose **Import** → **Try sample rows** for a small editable table. Or paste your own rows from a spreadsheet, including the header. Use tabs or commas. Enter a decision name and the unit you want to maximize.
+
+```csv
+id,group,split,current,number:words,value:short,value:long
+a,one,train,long,30,5,2
+b,two,train,long,60,4,1
+c,three,train,long,180,2,5
+d,four,train,long,240,2,4
+e,five,dev,long,45,5,2
+f,six,dev,long,170,2,4
+```
+
+Keep the first four headers. Prefix each input with its type and each action with `value:`. Here `short` and `long` are the available actions. Every row offers both. Leave an unmeasured alternative blank. Use `true` or `false` for boolean inputs. A preview only becomes part of your local history when you save.
+
+For cases with different available actions, copy [the JSON project](../examples/decision-lab.json) and import your edited file. Keep private observations on your own machine. A project contains one task, one unit of value, and a list of cases.
 
 - Describe the possible actions in `task.labels` and what you knew **before** deciding in `task.features`. Use numbers, booleans and categories for splits. Trees ignore text fields. Leave outcome clues out of the inputs.
 - For each case supply a unique `id`, a `group` shared by related runs, a `split` of `train` or `dev`, the observed `state`, the available `candidates`, the original `incumbent` choice, and a `values` entry for each available action. Use the same unit throughout. Larger is better, so negate costs if necessary.

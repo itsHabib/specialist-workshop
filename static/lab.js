@@ -57,11 +57,23 @@ async function request(path, body) {
   return result;
 }
 
+// Only case rows contain numeric inputs. Preserve server-supplied number types
+// when sending the same evidence back for prediction, training, or saving.
+function projectBody(fields, extraCase) {
+  const {task, unit, cases} = data.project;
+  const rows = cases.map((row, i) => data.exact_rows[i] ?? JSON.stringify(row));
+  if (extraCase) rows.push(JSON.stringify(extraCase));
+  const project = '{"task":' + JSON.stringify(task) + ',"unit":' + JSON.stringify(unit) +
+    ',"cases":[' + rows.join(",") + ']}';
+  const rest = fields ? "," + JSON.stringify(fields).slice(1) : "}";
+  return '{"project":' + project + rest;
+}
+
 async function run(action) {
   if (document.body.hasAttribute("aria-busy")) return;
   document.body.setAttribute("aria-busy", "true");
   $("problem").textContent = "";
-  if (data) $("message").textContent = "";
+  if (data && $("message").classList.contains("error")) $("message").textContent = "";
   try {
     await action();
   } catch (error) {
@@ -93,17 +105,29 @@ function openProject(result, {draft = false, extending = false, notice = "", ins
   $("message").className = "";
   $("message").textContent = notice;
   $("source").textContent = [
-    data.example ? "Synthetic example" : task.name,
+    data.example ? "Synthetic example" : data.includes_example ? "Includes synthetic cases" : task.name,
     training.used + " training " + (training.used === 1 ? "case" : "cases"),
     ...(training.skipped ? [training.skipped + " incomplete skipped"] : []),
   ].join("   ·   ");
   $("question").textContent = task.question || readable(task.name);
-  $("context").textContent = data.example
-    ? "Testing only changed files can save time or cost a rerun. Compare two decision trees with running all tests on " + rows.length + " cases kept out of training."
+  $("context").textContent = data.includes_example
+    ? "We usually run every test. Testing only changed files is faster, until a missed failure costs a rerun. Here’s what two decision trees would have done on " + rows.length + " runs kept out of training."
     : "Compare two decision trees against the original choices on " + rows.length + " held-out " +
       (rows.length === 1 ? "case" : "cases") + ". Higher values are better.";
   if (rows.some(row => (row.results[0].delta === null) !== (row.results[1].delta === null))) {
     $("context").textContent += " These totals cover different cases. Inspect unknown outcomes before comparing.";
+  }
+  const disagreement = rows.find(row => new Set(row.results.map(c => c.proposed ?? c.current)).size > 1);
+  const focus = disagreement || rows.find(row => worst(row) < 0);
+  const link = $("investigate");
+  link.hidden = !focus || !Object.keys(task.features).length;
+  if (focus) {
+    link.textContent = data.example ? "Why the 10-minute gap? →" : "Explore " + focus.item.id + " →";
+    link.onclick = () => {
+      $("filter").value = "all";
+      filterCases(focus.item.id);
+      trial(focus.item, focus.results);
+    };
   }
   $("reports").replaceChildren(...reports.map(score));
   if (!extending) $("choice").value = result.choice;
@@ -233,6 +257,7 @@ function showCase(index) {
   });
   const explore = el("button", "outline explore", "Try different inputs");
   explore.onclick = () => trial(item, results);
+  explore.hidden = !Object.keys(item.state).length;
   $("detail").replaceChildren(features, table, ...notes, explore);
 }
 $("filter").onchange = () => filterCases();
@@ -269,17 +294,60 @@ window.addEventListener("beforeunload", event => {
 });
 
 $("save").onclick = () => run(async () => {
-  const result = await request("/save", {project: data.project, choice: $("choice").value, expected});
+  const result = await request("/save", projectBody({choice: $("choice").value, expected}));
   openProject(result, {inspect: visible[selected].item.id});
 });
 $("example").onclick = () => run(async () => {
   if (canReplace()) openProject(await request("/example"), {draft: true});
 });
-$("import").onclick = () => $("file").click();
+$("import").onclick = () => {
+  const upload = el("button", "outline", "Open project or saved bundle (.json)");
+  upload.onclick = () => $("file").click();
+
+  const form = el("form", "paste");
+  const heading = el("h3", "", "Or paste a spreadsheet");
+  const fields = el("div", "fields");
+  const name = field(fields, "Decision name");
+  name.placeholder = "Which format fits?";
+  const unit = field(fields, "Unit · higher wins");
+  unit.placeholder = "points";
+  const sheet = el("textarea");
+  sheet.setAttribute("aria-label", "Spreadsheet rows");
+  sheet.required = true;
+  sheet.wrap = "off";
+  sheet.spellcheck = false;
+  sheet.placeholder = "Paste rows with headers here";
+  const hint = el("p", "", "Use tabs or commas. Put related cases in the same group. Use train to teach or dev to compare. Leave an unmeasured alternative blank.");
+  const template = el("button", "outline", "Try sample rows");
+  template.type = "button";
+  template.onclick = () => {
+    name.value = "Which format fits? (synthetic)";
+    unit.value = "points";
+    sheet.value = [
+      "id,group,split,current,number:words,value:short,value:long",
+      "a,one,train,long,30,5,2", "b,two,train,long,60,4,1",
+      "c,three,train,long,180,2,5", "d,four,train,long,240,2,4",
+      "e,five,dev,long,45,5,2", "f,six,dev,long,170,2,4",
+    ].join("\n");
+    template.hidden = true;
+  };
+  form.oninput = () => { template.hidden = Boolean(sheet.value || name.value || unit.value); };
+  const schema = el("small", "", "Start with id, group, split, current. Prefix each input with number:, category: or boolean: and each action with value:.");
+  const submit = el("button", "primary", "Preview comparison");
+  form.append(heading, hint, template, fields, sheet, schema, submit);
+  form.onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+      const result = await request("/table", {name: name.value.trim(), unit: unit.value.trim(), text: sheet.value});
+      if (canReplace()) openProject(result, {draft: true, notice: "Opened your rows. Save locally to keep this comparison."});
+    });
+  };
+  modal("Import a decision", upload, form);
+};
 $("file").onchange = () => run(async () => {
   const file = $("file").files[0];
   $("file").value = "";
-  if (!file || !canReplace()) return;
+  if (!file) return;
   if (file.size > 4000000) throw new Error("Choose a JSON file smaller than 4 MB.");
   let text, parsed;
   try {
@@ -290,7 +358,7 @@ $("file").onchange = () => run(async () => {
   }
   const bundle = parsed && Object.hasOwn(parsed, "format");
   const result = await request(bundle ? "/import" : "/compare", (bundle ? '{"bundle":' : '{"project":') + text + "}");
-  openProject(result, {draft: true, notice: "Opened " + file.name + " for comparison. Save locally to keep it."});
+  if (canReplace()) openProject(result, {draft: true, notice: "Opened " + file.name + " for comparison. Save locally to keep it."});
 });
 
 $("history").onclick = () => {
@@ -380,14 +448,18 @@ function trial(item, results) {
       output.append(line);
     }
   };
-  form.append(el("p", "", "Start with “" + item.id + "”. Change a fact to see what each tree would choose. The original case stays intact. No outcome is assumed."), context, submit, output);
+  const intro = data.example && item.id === "retry"
+    ? "On “retry” the short check cost 10 minutes. Only the deeper tree checked for a recent failure. Change Recent failure to No and compare again."
+    : "Start with “" + item.id + "”. Change a fact to see what each tree would choose.";
+  form.append(el("p", "", intro), context, submit, output,
+    el("small", "", "This changes no records. New choices have no measured outcome."));
   show(results);
   form.oninput = () => output.replaceChildren();
   form.onsubmit = event => {
     event.preventDefault();
     run(async () => {
       const state = inputState(features);
-      const answers = await request("/try", {project, id: item.id, state});
+      const answers = await request("/try", projectBody({id: item.id, state}));
       if (JSON.stringify(state) === JSON.stringify(inputState(features))) show(answers);
     });
   };
@@ -396,19 +468,25 @@ function trial(item, results) {
 
 function changeSummary(next) {
   const affected = new Set();
+  let coverageChanged = false;
   const summaries = next.reports.map((report, i) => {
     const prior = data.reports[i];
     const old = new Map(prior.cases.map(c => [c.id, c]));
     for (const c of report.cases) {
-      if (c.proposed !== old.get(c.id).proposed) affected.add(c.id);
+      const previous = old.get(c.id);
+      if ((c.proposed ?? c.current) !== (previous.proposed ?? previous.current)) affected.add(c.id);
+      if ((c.delta === null) !== (previous.delta === null)) coverageChanged = true;
     }
     const total = r => r.unknown === r.cases.length ? "unknown" : number(r.net, true);
     return report.name + " " + total(prior) + " → " + total(report);
   });
   const count = affected.size;
-  const intro = count ? "Choices changed on " + count + " held-out " + (count === 1 ? "case" : "cases") + "." :
-    "Neither tree changed its choices on the held-out cases.";
-  return {notice: intro + " " + summaries.join(" · ") + " " + next.project.unit + ".", inspect: [...affected][0]};
+  const inspect = affected.values().next().value;
+  const intro = count === 1 ? "The choice changed on “" + inspect + "”." : count ?
+    "Choices changed on " + count + " held-out cases." : "Both trees kept their previous choices.";
+  const effect = coverageChanged ? "The scored cases changed. Check unknown outcomes before comparing totals."
+    : summaries.join(" · ") + " " + next.project.unit + ".";
+  return {notice: intro + " " + effect, inspect};
 }
 
 function featureFields(context, {task, cases}) {
@@ -472,8 +550,7 @@ $("add").onclick = () => {
         candidates: task.labels, incumbent: incumbent.value,
         values: Object.fromEntries(values.map(([key, input]) => [key, input.valueAsNumber])),
       };
-      const project = {...data.project, cases: [...cases, item]};
-      const result = await request("/compare", {project});
+      const result = await request("/compare", projectBody(null, item));
       const summary = changeSummary(result);
       openProject(result, {draft: true, extending: true, ...summary});
       $("message").scrollIntoView({block: "nearest"});

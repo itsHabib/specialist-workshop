@@ -60,7 +60,12 @@ main { padding: 32px 0 52px; }
 h1 { margin-top: 5px; font: 500 clamp(34px, 4vw, 46px)/1.1 Georgia, serif; letter-spacing: -.045em; }
 h2 { font-size: 21px; letter-spacing: -.65px; }
 h3 { font-size: 18px; letter-spacing: -.35px; }
-#add { align-self: flex-end; margin-bottom: 4px; }
+a.brand { color: var(--ink); padding: 0; }
+.training { display: flex; align-items: center; gap: 0 14px; flex-wrap: wrap; }
+#add { min-height: 30px; font-size: 13px; padding: 0; }
+#investigate { align-self: flex-end; margin-bottom: 4px; }
+#source { white-space: normal; }
+.trial-results { margin-bottom: 12px; }
 #context { color: var(--muted); flex-basis: 100%; max-width: 83ch; }
 .panel {
   background: white; border: 1px solid var(--rule); border-radius: 15px;
@@ -162,7 +167,9 @@ form .primary { width: 100%; margin-top: 22px; }
   main { padding: 22px 0; }
   .intro { gap: 10px; margin-bottom: 14px; }
   #context { order: 1; font-size: 14px; }
-  #add { order: 2; margin-bottom: 0; }
+  #investigate { order: 2; margin-bottom: 0; }
+  #source, #add { font-size: 12px; }
+  .training { gap: 0 8px; }
   #reports { padding: 16px 0; }
   article { padding: 0 14px; }
   article .line { display: block; }
@@ -205,3 +212,9 @@ form .primary { width: 100%; margin-top: 22px; }
 .explore { margin-top: 14px; }
 .trial-results > div { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .trial-results small { margin-top: 4px; }
+.paste { margin-top: 16px; border-top: 1px solid var(--rule); }
+.paste p { font-size: 14px; }
+.paste textarea {
+  width: 100%; min-height: 130px; padding: 10px; margin-top: 12px; resize: vertical;
+  font: 14px/1.4 ui-monospace, monospace; color: var(--ink); border: 1px solid #c7d2c9; border-radius: 7px;
+}

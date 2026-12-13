@@ -1,5 +1,6 @@
 """Local decision comparisons. Only an explicit save or restore moves the active version."""
 
+import csv
 from datetime import datetime, timezone
 import json
 import re
@@ -11,6 +12,7 @@ from fastapi.responses import FileResponse
 
 from decision_workshop.core import digest
 from decision_workshop.lab import evaluate, try_decision
+from decision_workshop.table import read_table
 from workshop import store
 
 router = APIRouter()
@@ -91,8 +93,18 @@ def _head(history):
 def _view(project, result, choice="current", history=None):
     if history is None:
         history = _history()
-    return dict(project=project, **result, choice=choice, history=history, revision=_head(history),
-                example=project == _example())
+    starter = _example()
+    view = dict(project=project, **result, choice=choice, history=history, revision=_head(history),
+                example=project == starter, includes_example=project["task"] == starter["task"]
+                and project["cases"][:len(starter["cases"])] == starter["cases"])
+    # JS serializes 1.0 as 1, which changes the training digest. Preserve just the
+    # affected rows for resubmission, including when the owner appends a case.
+    view["exact_rows"] = {
+        str(i): _encoded(row).decode() for i, row in enumerate(project["cases"])
+        if any(type(v) is float and v.is_integer()
+               for fields in (row["state"], row["values"]) for v in fields.values())
+    }
+    return view
 
 
 def _saved(revision, history):
@@ -148,6 +160,16 @@ def open_lab():
 @router.get("/api/lab/example")
 def example():
     project = _example()
+    return _view(project, _run(project))
+
+
+@router.post("/api/lab/table")
+def table(body=Depends(_body)):
+    _require(body, "name", "unit", "text")
+    try:
+        project = read_table(body["name"], body["unit"], body["text"])
+    except (ValueError, csv.Error) as exc:
+        raise HTTPException(422, str(exc)) from exc
     return _view(project, _run(project))
 
 

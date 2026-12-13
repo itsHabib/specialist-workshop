@@ -180,3 +180,5 @@ footer button, footer a { padding: 0; font-size: 13px; }
 .strategy button { flex-shrink: 0; }
 .strategy .quantity { margin-block: 5px; }
 .strategy .quantity strong { font-size: 36px; }
+.field input[type=file] { font-size: 14px; }
+#view > .note:first-child { margin-bottom: 14px; }

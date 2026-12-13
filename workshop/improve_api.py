@@ -173,7 +173,7 @@ def _summary(item):
                 created_at=item["created_at"], choice_id=frozen["choice"],
                 limit_range=proposal.get("limit_range", False),
                 name=proposal["project"]["task"]["name"], choice=choice["name"],
-                checked=item["receipt"] is not None)
+                restored=item.get("restored", False), checked=item["receipt"] is not None)
 
 
 def _comparisons(item):
@@ -192,12 +192,23 @@ def _comparisons(item):
     return results
 
 
+def _parent_available(frozen):
+    proposal = frozen["proposal"]
+    if "parent" not in proposal:
+        return False
+    ref = proposal["parent"]["reference"]
+    if not _path(ref["key"]).is_file():
+        return False
+    prior = _read(ref["key"])["frozen"]
+    return digest(experiment.reference(prior, proposal["project"])) == digest(ref)
+
+
 def _view(item):
     frozen = item["frozen"]
     project = frozen["proposal"]["project"]
     return dict(**_summary(item), source=_encoded(project).decode(), sample=example.matches(project),
                 model=frozen["model"], sweep=frozen["proposal"]["sweep"], receipt=item["receipt"],
-                comparisons=_comparisons(item),
+                comparisons=_comparisons(item), parent_available=_parent_available(frozen),
                 budget=frozen["proposal"]["budget"], ranges=_ranges(project),
                 conflicts=measure.inspect_training(project, 0)["conflicts"],
                 without=frozen["proposal"]["without"], added=frozen["proposal"]["added"])
@@ -270,27 +281,72 @@ def verify(key: str, body=Depends(_body)):
     return _view(item)
 
 
+def _save_comparisons(item, sheets):
+    """Validate every addition before saving any. Identical imports are a no-op."""
+    key = item["frozen"]["sha256"]
+    names = {lab._name(row["sheet"]["name"], "name"): row["sheet"]
+             for row in _comparisons(item) if "sheet" in row}
+    pending = {}
+    for sheet in sheets:
+        _call(check.additional, item["receipt"], sheet)
+        name = lab._name(sheet["name"], "name")
+        if name in names:
+            if sheet != names[name]:
+                raise HTTPException(409, "Use a distinct name for different choices.")
+            continue
+        path = _root() / "comparisons" / key / (digest(sheet) + ".json")
+        if path.exists():
+            raise HTTPException(409, "This saved comparison is damaged.")
+        names[name] = pending[path] = sheet
+    for path, sheet in pending.items():
+        store.atomic_json(path, sheet)
+
+
 @router.post("/runs/{key}/comparisons")
 def compare_strategy(key: str, body=Depends(_body)):
     _require(body, "name", "text")
     with _lock:
         item = _read(key)
-        receipt = item["receipt"]
-        if not receipt:
+        if not item["receipt"]:
             raise HTTPException(409, "Finish the fresh check before comparing strategies.")
         sheet = dict(name=body["name"], choices=_call(read_choices, body["text"]),
-                     receipt_sha256=receipt["sha256"])
-        _call(check.additional, receipt, sheet)
-        path = _root() / "comparisons" / key / (digest(sheet) + ".json")
-        name = lab._name(sheet["name"], "name")
-        for prior in _comparisons(item):
-            if "sheet" in prior and lab._name(prior["sheet"]["name"], "name") == name:
-                if sheet == prior["sheet"]:
-                    return _view(item)
-                raise HTTPException(409, "Use a distinct name for different choices.")
-        if path.exists():
-            raise HTTPException(409, "This saved comparison is damaged.")
-        store.atomic_json(path, sheet)
+                     receipt_sha256=item["receipt"]["sha256"])
+        _save_comparisons(item, [sheet])
+    return _view(item)
+
+
+@router.post("/restore")
+def restore(body=Depends(_body)):
+    """Rebuild data from another installation. Never accept executable files."""
+    _require(body, "files")
+    files = body["files"]
+    if not isinstance(files, list) or not all(isinstance(f, dict) for f in files):
+        raise HTTPException(422, "Choose the evidence JSON and any comparison files.")
+    bundles = [f for f in files if "frozen" in f]
+    if len(bundles) != 1 or not bundles[0].get("receipt"):
+        raise HTTPException(422, "Choose exactly one checked evidence file.")
+    sheets = [f for f in files if "frozen" not in f]
+    rebuilt = _call(experiment.reproduce, bundles[0])
+    frozen = rebuilt["frozen"]
+    project = frozen["proposal"]["project"]
+    key = frozen["sha256"]
+    path = _path(key)
+    with _lock:
+        saved = _read(key) if path.exists() else None
+        if saved and saved["receipt"]:
+            if saved["receipt"]["sha256"] != rebuilt["receipt"]["sha256"]:
+                raise HTTPException(409, "This version already has a different check. Kept the local result.")
+            _save_comparisons(saved, sheets)
+            return _view(saved)
+        _separate(project, project["cases"])
+        _separate(project, rebuilt["receipt"]["cases"], testing=True)
+        ref = frozen["proposal"].get("parent", {}).get("reference")
+        if ref and _path(ref["key"]).exists() and not _parent_available(frozen):
+            raise HTTPException(409, "The earlier version here does not match these measurements.")
+        created = saved["created_at"] if saved else datetime.now(timezone.utc).isoformat()
+        item = dict(**rebuilt, created_at=created, restored=True)
+        _save_comparisons(item, sheets)
+        store.atomic_json(path, item)
     return _view(item)
 
 

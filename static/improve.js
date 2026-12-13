@@ -169,6 +169,26 @@ async function loadLab() {
   openStudy(await request("open", '{"project":' + raw + '}'));
 }
 
+function restoreDialog() {
+  const [box,files] = field("Evidence and optional choices","file");
+  files.accept = ".json,application/json";
+  files.multiple = true;
+  const form = el("form","",note("Unzip a Workshop download. Select evidence.json and any choices files together. Leave out the Python files."),
+    box,note("Workshop rebuilds the rule and scores before saving a local copy. This reuses recorded measurements. A different local check cannot be replaced."));
+  submit(form,"Restore to history",async () => {
+    const selected = [...files.files];
+    if (selected.reduce((bytes,file) => bytes + file.size,0) > 4000000)
+      throw new Error("Use JSON files totaling less than 4 MB.");
+    const raw = await Promise.all(selected.map(file => file.text()));
+    // Preserve exact numbers. The server also checks duplicate keys before rebuilding.
+    try { raw.forEach(text => JSON.parse(text)); }
+    catch { throw new Error("Choose the JSON files from an unzipped download."); }
+    if (!mayLeave()) return;
+    showSnapshot(await request("restore",'{"files":[' + raw.join(",") + ']}'));
+  });
+  pop("Restore a checked result",form);
+}
+
 function importDialog() {
   const upload = el("input");
   upload.type = "file";
@@ -203,7 +223,7 @@ function importDialog() {
     name:name.value.trim(), unit:unit.value.trim(), text:table.value,
   })));
   pop("Bring your own decision", div("actions", upload, button("Open a project (.json)", () => upload.click()),
-    button("Load Decision lab", loadLab)), form);
+    button("Load Decision lab", loadLab),button("Restore a check", restoreDialog)), form);
 }
 $("load").onclick = importDialog;
 
@@ -574,7 +594,9 @@ function feedback(stats) {
       manual ? "Compared with the earlier suggestion" : "With and without the new measurements";
     box.append(div("impact",bold(title),
       el("p","",score(prior.net), " " + project.unit + " on " + prior.scored + " shared cases."),
-      frozen.parent ? button("Open previous version",async () => showSnapshot(await request("runs/" + frozen.parent)),"")
+      frozen.parent ? (frozen.parent_available
+        ? button("Open previous version",async () => showSnapshot(await request("runs/" + frozen.parent)),"")
+        : note("The earlier rule was rebuilt from these inputs. Restore its separate check to open that version."))
         : note("Compared with " + trialName(frozen.without,frozen.without.selected) +
         ", chosen without the extra observations." +
         (manual ? " You changed the rule too, so this difference mixes both changes." : "")),
@@ -680,7 +702,8 @@ function resultsPage() {
     title = "Another strategy beat the saved choice.";
     verdict = "“" + other.sheet.name + "” scored higher on the same cases. Try it on a fresh batch before switching.";
   }
-  page(3,title, count(stats.total,other ? "checked case" : "new case") + " across " + count(stats.groups,"group") + ". " + verdict);
+  page(3,title, count(stats.total,other || frozen.restored ? "checked case" : "new case") + " across " + count(stats.groups,"group") + ". " + verdict);
+  if (frozen.restored) view.append(note("Restored from your measurements. Scores were recomputed. No new cases were collected."));
   const right = div("card progress pick",el("p","kicker",frozen.limit_range ? "Local copy · Range limits on" : "Local copy"),el("h2","",frozen.choice));
   const url = "/api/improve/runs/" + frozen.key + "/";
   if (frozen.model) {
@@ -851,7 +874,7 @@ $("runs").onclick = () => run(async () => {
       .map((b,i) => {
         const item = items[i];
         b.append(bold(item.name),el("small","",item.choice + " · " + new Date(item.created_at).toLocaleString() +
-          (item.limit_range ? " · Range limits on" : "") + (item.checked ? " · Checked" : " · Awaiting a check")));
+          (item.limit_range ? " · Range limits on" : "") + (item.restored ? " · Restored" : item.checked ? " · Checked" : " · Awaiting a check")));
         return b;
       }));
 });

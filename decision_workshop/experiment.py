@@ -1,8 +1,9 @@
 """Freeze an experiment before comparing it on a later batch of observations."""
 
 from copy import deepcopy
+import re
 
-from . import check, core
+from . import check, contracts, core
 from .search import fit_trial, search
 
 
@@ -50,10 +51,17 @@ def reference(frozen, project):
 
 
 def _previous(project, ref):
+    contracts._fields(ref, ("key", "count", "hidden", "input_sha256", "choice", "model_sha256"),
+                      "previous version", optional=("limit_range", "new_inputs"))
+    if not isinstance(ref["key"], str) or not re.fullmatch("[a-f0-9]{64}", ref["key"]):
+        raise ValueError("Expected the previous version’s full ID.")
     count = ref["count"]
     if type(count) is not int or not 0 < count <= len(project["cases"]):
         raise ValueError("Keep every earlier observation in the new project.")
     inputs = ref.get("new_inputs", [])
+    contracts._strings(inputs, "new input names")
+    if any(k not in project["task"]["features"] for k in inputs):
+        raise ValueError("Keep all added input columns in the new project.")
     if count == len(project["cases"]) and not ref["hidden"] and not inputs:
         raise ValueError("Add new observations or inputs before comparing with this version.")
     before = _without(dict(project, cases=project["cases"][:count]), ref["hidden"])
@@ -119,7 +127,7 @@ def reproduce(bundle):
                         source.get("limit_range", False))
         locked = freeze(proposal, original["choice"])
         receipt = grade(locked, bundle["receipt"]["cases"]) if bundle["receipt"] is not None else None
-    except (TypeError, KeyError) as exc:
+    except (TypeError, KeyError, AttributeError, RecursionError) as exc:
         raise ValueError("Expected a Decision Lab experiment bundle.") from exc
     rebuilt = dict(frozen=locked, receipt=receipt)
     if core.digest(rebuilt) != core.digest(bundle):

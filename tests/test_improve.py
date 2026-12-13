@@ -514,3 +514,72 @@ def test_private_bundle_runs_without_workshop_and_detects_changes(client, tmp_pa
     (folder / "evidence.json").write_text("{}")
     failed = subprocess.run(cmd, cwd=tmp_path, text=True, capture_output=True)
     assert failed.returncode != 0 and "evidence.json differs" in failed.stderr
+
+
+def test_restore_verifies_evidence_before_saving_or_replacing_anything(client, tmp_path, monkeypatch):
+    first = lock(client, prepare(client))
+    key = first["key"]
+    route = f"runs/{key}"
+    url = "/api/improve/" + route
+    pending = client.get(url + "/download/evidence").json()
+    report = post(client, route + "/check", sample=True).json()
+    raw = client.get(url + "/download/evidence")
+    evidence = raw.json()
+    choices = "id,choice\n" + "\n".join(c["id"] + ",plain" for c in evidence["receipt"]["cases"])
+    saved = post(client, route + "/comparisons", name="Plain", text=choices).json()
+    sheet = saved["comparisons"][0]["sheet"]
+    original = client.get(url + "/download/bundle").content
+    monkeypatch.setattr(store, "STATE", tmp_path / "new-machine")
+    changed = raw.json()
+    changed["receipt"]["comparison"]["net"] += 1
+    for files in ([pending], [changed], [sheet], [evidence, evidence], [evidence, sheet, {}],
+                  [evidence, dict(sheet, receipt_sha256="elsewhere")], [dict(frozen=5, receipt=1)]):
+        assert post(client, "restore", files=files).status_code == 422
+        assert not list(store.STATE.rglob("*.json"))
+    restored = post(client, "restore", files=[sheet, evidence]).json()
+    assert restored["restored"] and restored["key"] == key
+    assert restored["comparisons"] == saved["comparisons"] and restored["receipt"] == report["receipt"]
+    assert post(client, "restore", files=[evidence]).json() == restored
+    assert client.get(url + "/download/evidence").content == raw.content
+    assert client.get(url + "/download/bundle").content == original
+    other = experiment.grade(evidence["frozen"], messages.fresh("different"))
+    assert post(client, "restore", files=[dict(evidence, receipt=other)]).status_code == 409
+    assert client.get(url).json() == restored
+    assert post(client, route + "/check", sample=True).status_code == 409
+    # A different model of the same task cannot reuse these observations either.
+    body = prepare(client, n=4)
+    model = lock(client, body)
+    second = f"runs/{model['key']}"
+    frozen = client.get("/api/improve/" + second + "/download/evidence").json()["frozen"]
+    overlap = experiment.grade(frozen, evidence["receipt"]["cases"])
+    assert post(client, "restore", files=[dict(frozen=frozen, receipt=overlap)]).status_code == 409
+    assert client.get("/api/improve/" + second).json()["checked"] is False
+
+
+def test_restore_recovers_previous_choice_without_needing_its_check(client, tmp_path, monkeypatch):
+    body = prepare(client, n=5)
+    parent = lock(client, body, choice="constant")["key"]
+    route = f"runs/{parent}"
+    post(client, route + "/check", sample=True).raise_for_status()
+    first = client.get("/api/improve/" + route + "/download/evidence").json()
+    cols = "id,number:count\n" + "\n".join(f"{r['id']},{i}" for i,r in enumerate(body["project"]["cases"]))
+    wider = post(client, route + "/inputs", text=cols).json()
+    next_run = lock(client, dict(project=json.loads(wider["source"]), budget=4, parent=parent, added={}))
+    cases = messages.fresh("separate")
+    for i, case in enumerate(cases):
+        case["state"]["count"] = i
+    second = f"runs/{next_run['key']}"
+    result = post(client, second + "/check", cases=cases).json()
+    assert result["parent_available"]
+    url = "/api/improve/" + second
+    raw = client.get(url + "/download/evidence")
+    monkeypatch.setattr(store, "STATE", tmp_path / "restored")
+    for field, value in (("key", "../"), ("hidden", 7), ("new_inputs", ["unknown"])):
+        bad = raw.json()
+        bad["frozen"]["proposal"]["parent"]["reference"][field] = value
+        assert post(client, "restore", files=[bad]).status_code == 422
+    restored = post(client, "restore", files=[raw.json()]).json()
+    assert restored["parent"] == parent and not restored["parent_available"]
+    assert restored["receipt"] == result["receipt"]
+    assert post(client, "restore", files=[first]).json()["key"] == parent
+    assert client.get(url).json()["parent_available"]

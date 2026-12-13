@@ -93,6 +93,14 @@ python3 -BS -m decision_workshop.experiment /path/to/evidence.json --compare /pa
 
 The command rebuilds selection, the exact chosen rule and any earlier comparison from recorded measurements. It recomputes decisions and scores and fails on disagreement. It reads data only. It cannot prove that a person supplied genuine observations. For an independent check of the original measurement, rerun the host program that made it.
 
+## Continue on another installation
+
+Unzip a checked result. Choose **Import → Restore a check** on the other installation. Select `evidence.json` and, if present, its `choices-*.json` files together. Click **Restore to history**. The app reads only the selected JSON. It rebuilds the fitted choice and scores, checks for conflicting local cases, then saves a local copy. A different result for an already checked version stays protected.
+
+This restores the measurements for **one version**. Its comparison with an earlier rule still works because Workshop can reconstruct that rule from the included training inputs. To see the earlier check itself or protect those earlier checked IDs here, restore that download separately. Carry each version’s evidence when migrating a project. Reusing the same files adds no duplicate entries.
+
+The browser accepts up to 4 MB per request, including JSON formatting. An exported project plus its check can exceed that limit. Large downloads still open offline and support command-line replay. Checksums detect changes. Workshop cannot independently verify when or how the observations were made.
+
 ## Improve without overwriting the earlier version
 
 - **Bring back observations** accepts one JSON object per line from your own exported program. Workshop checks the version, unit, model and replayed choice. Missing alternatives remain unknown.

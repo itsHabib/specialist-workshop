@@ -49,6 +49,48 @@ class MeasurementTests(unittest.TestCase):
         self.assertEqual(request["id"], "d")
         self.assertIn("2 training groups", " ".join(request["reasons"]))
 
+    def test_start_near_the_center_then_fill_the_largest_numeric_gap(self):
+        data = project(case("a", words=0), case("b", words=100), case("center", words=30))
+        first, = inspect_training(data, 1)["requests"]
+        self.assertEqual(first["id"], "center")
+        self.assertIn("numeric", " ".join(first["reasons"]))
+        data = complete_case(data, "center", {"brief": -1})
+        second, = inspect_training(data, 1)["requests"]
+        self.assertEqual(second["id"], "b")
+
+    def test_numeric_coverage_favors_shared_gaps_over_repeated_rows_in_one_group(self):
+        data = project(case("known", -1, words=100),
+                       *(case(f"copy-{i}", words=0, group="copies") for i in range(4)),
+                       case("low", words=159), case("center", words=160), case("high", words=161))
+        report = inspect_training(data)
+        self.assertEqual(report["requests"][0]["id"], "center")
+        self.assertIn("3 groups", " ".join(report["requests"][0]["reasons"]))
+        data["cases"].reverse()
+        self.assertEqual(report, inspect_training(data))
+
+    def test_numeric_coverage_scales_each_input_on_training_cases_alone(self):
+        data = project(case("known", -1, words=0), case("a", words=1000),
+                       case("b", words=0), case("c", words=0),
+                       case("other", 1, words=0, split="dev"))
+        data["task"]["features"].update(seconds="number", revision="number")
+        for row, seconds in zip(data["cases"], (0, 0, 1, 1, 1e12)):
+            row["state"].update(seconds=seconds, revision=1)
+        report = inspect_training(data)
+        self.assertEqual(report["requests"][0]["id"], "b")
+        data["cases"].pop()
+        for row in data["cases"]:
+            row["state"]["seconds"] *= 1e6
+        self.assertEqual(report, inspect_training(data))
+
+    def test_numeric_gap_outranks_repeating_a_tree_proposal_at_a_measured_input(self):
+        data = project(case("s1", 1, words=5), case("s2", 1, words=5),
+                       case("l1", -1, words=20), case("l2", -1, words=20),
+                       case("again", words=5), case("new", words=40))
+        first, second = inspect_training(data)["requests"]
+        self.assertEqual(first["id"], "new")
+        self.assertIn("numeric", " ".join(first["reasons"]))
+        self.assertIn("Both trees propose 'brief'", second["reasons"][0])
+
     def test_disagreement_and_new_categories_outrank_a_familiar_case(self):
         # Both trees can isolate the shortest notes. Only the deeper tree can
         # also distinguish long notes from medium ones.

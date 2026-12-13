@@ -1,8 +1,9 @@
 """Find missing comparisons and contradictory observations in training data."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from copy import deepcopy
 from itertools import combinations
+from math import dist, fsum, sqrt
 
 from . import core, lab
 from .contracts import _object
@@ -66,11 +67,55 @@ def _prediction_reason(models, case, missing):
     return True, f"The {first} proposes {a!r} and the {second} proposes {b!r}."
 
 
+def _numeric_coverage(task, complete, incomplete):
+    """How much closer would each group be to a complete numeric example?"""
+    ranges = {}
+    for key, kind in sorted(task["features"].items()):
+        if kind == "number":
+            values = [row["state"][key] for row in complete + incomplete]
+            low, high = min(values), max(values)
+            if low != high:
+                ranges[key] = low, high - low
+    if not ranges:
+        return {}
+
+    def point(row):
+        return tuple((row["state"][k] - low) / span for k, (low, span) in ranges.items())
+
+    measured = [point(row) for row in complete]
+    pending = [(row["id"], row["group"], point(row)) for row in incomplete]
+    sizes = Counter(group for _, group, _ in pending)
+    # Before the first measurement a common maximum distance makes the most
+    # central example best. Afterwards only improvements over known cases count.
+    maximum = sqrt(len(ranges))
+    nearest = [(group, p, min((dist(p, q) for q in measured), default=maximum))
+               for _, group, p in pending]
+    scores = {}
+    for key, _, candidate in pending:
+        gains, closer = [], set()
+        for group, p, before in nearest:
+            improvement = before - dist(p, candidate)
+            if improvement > 0:
+                # A group with many repeated rows gets the same total weight.
+                gains.append(improvement / sizes[group])
+                closer.add(group)
+        if gains:
+            if measured:
+                count = len(closer)
+                reason = (f"Cases in {count} {'group' if count == 1 else 'groups'} would have a "
+                          "closer match on numeric inputs scaled to their training ranges.")
+            else:
+                reason = "With no complete cases, favor a central example on numeric inputs."
+            scores[key] = fsum(gains), reason
+    return scores
+
+
 def _requests(task, complete, incomplete, groups, limit):
     if not incomplete or not limit:
         return []
     trials = [{k: v for k, v in case.items() if k != "incumbent"} for case in complete]
     models = list(lab._fit(task, trials)) if trials else []
+    numeric = _numeric_coverage(task, complete, incomplete)
     categories = sorted(key for key, kind in task["features"].items() if kind == "category")
     covered = {(key, row["state"][key]) for row in complete for key in categories}
     # Even with only original choices, prioritize a gap shared by more groups.
@@ -97,6 +142,9 @@ def _requests(task, complete, incomplete, groups, limit):
             reasons.append(f"No complete training case has {key} = {state[key]!r}.")
             if coverage > 1:
                 reasons.append(f"This value occurs in {coverage} training groups.")
+        gain, reason = numeric.get(case["id"], (0, None))
+        if reason:
+            reasons.append(reason)
         if group not in groups:
             reasons.append(f"Group {group!r} has no complete training case.")
         if len(missing) == 1:
@@ -104,8 +152,11 @@ def _requests(task, complete, incomplete, groups, limit):
         else:
             reasons.append(f"This case needs {len(missing)} more measurements.")
 
-        priority = (not disagree, -len(unseen), prediction is None, group in groups,
-                    len(missing), -coverage, case["id"])
+        # A numeric gap deserves a measurement even if the trees agree on
+        # keeping the original choice. Preserve the old order without gaps.
+        useful = prediction is not None or gain > 0
+        priority = (not disagree, -len(unseen), not useful, group in groups, len(missing),
+                    -coverage, -gain, prediction is None, case["id"])
         request = {"id": case["id"], "group": group, "missing": missing, "reasons": reasons}
         by_group[group].append((priority, request))
 

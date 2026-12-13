@@ -105,13 +105,13 @@ function openProject(result, {draft = false, extending = false, notice = "", ins
   $("message").className = "";
   $("message").textContent = notice;
   $("source").textContent = [
-    data.example ? "Synthetic example" : data.includes_example ? "Includes synthetic cases" : task.name,
+    data.example ? "Synthetic example" : data.includes_example ? "Includes synthetic cases" : task.name === task.question ? "Local project" : task.name,
     training.used + " training " + (training.used === 1 ? "case" : "cases"),
     ...(training.skipped ? [training.skipped + " incomplete skipped"] : []),
   ].join("   ·   ");
   $("question").textContent = task.question || readable(task.name);
   $("context").textContent = data.includes_example
-    ? "We usually run every test. Testing only changed files is faster, until a missed failure costs a rerun. Here’s what two decision trees would have done on " + rows.length + " runs kept out of training."
+    ? "Testing only changed files saves time, but a missed failure costs a rerun. Compare two decision trees with running every test on " + rows.length + " runs kept out of training."
     : "Compare two decision trees against the original choices on " + rows.length + " held-out " +
       (rows.length === 1 ? "case" : "cases") + ". Higher values are better.";
   if (rows.some(row => (row.results[0].delta === null) !== (row.results[1].delta === null))) {
@@ -332,7 +332,7 @@ $("import").onclick = () => {
     template.hidden = true;
   };
   form.oninput = () => { template.hidden = Boolean(sheet.value || name.value || unit.value); };
-  const schema = el("small", "", "Start with id, group, split, current. Prefix each input with number:, category: or boolean: and each action with value:.");
+  const schema = el("small", "", "Start with id, group, split, current. Then add inputs like number:words and at least two outcomes like value:short and value:long.");
   const submit = el("button", "primary", "Preview comparison");
   form.append(heading, hint, template, fields, sheet, schema, submit);
   form.onsubmit = event => {

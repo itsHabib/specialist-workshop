@@ -13,7 +13,7 @@ from decision_workshop import check, contracts, experiment, lab, measure, observ
 from decision_workshop.core import digest, numeric_ranges, predict
 from decision_workshop.portable import export_python
 from decision_workshop.table import add_inputs, read_choices, read_table
-from workshop import message_example as example, store
+from workshop import decision_download, message_example as example, store
 from workshop.lab_api import _body, _encoded, _require
 
 
@@ -297,13 +297,32 @@ def compare_strategy(key: str, body=Depends(_body)):
 @router.get("/runs/{key}/download/{kind}")
 def download(key: str, kind: str):
     item = _read(key)
+    frozen = item["frozen"]
+
+    def program():
+        return _call(export_python, frozen["model"], key, frozen["proposal"]["project"]["unit"]).encode()
+
+    def evidence():
+        return _encoded(dict(frozen=frozen, receipt=item["receipt"]))
+
     if kind == "python":
-        frozen = item["frozen"]
-        data = _call(export_python, frozen["model"], key, frozen["proposal"]["project"]["unit"]).encode()
-        filename, media = "decision.py", "text/plain"
+        data, filename, media = program(), "decision.py", "text/plain"
     elif kind == "evidence":
-        data = _encoded(dict(frozen=item["frozen"], receipt=item["receipt"]))
-        filename, media = f"experiment-{key[:12]}.json", "application/json"
+        data, filename, media = evidence(), f"experiment-{key[:12]}.json", "application/json"
+    elif kind == "bundle":
+        if item["receipt"] is None:
+            raise HTTPException(409, "Finish the check before downloading a report.")
+        comparisons = _comparisons(item)
+        if any("error" in row for row in comparisons):
+            raise HTTPException(409, "A comparison is damaged. The original evidence is still available.")
+        files = {"report.html": decision_download.report(item, comparisons).encode(),
+                 "evidence.json": evidence()}
+        if frozen["model"] is not None:
+            files["decision.py"] = program()
+        for i, row in enumerate(comparisons, 1):
+            files[f"choices-{i}.json"] = _encoded(row["sheet"])
+        data = decision_download.bundle(files)
+        filename, media = f"decision-{key[:12]}.zip", "application/zip"
     else:
         raise HTTPException(404, "Download not found.")
     return Response(data, media_type=media, headers={

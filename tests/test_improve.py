@@ -476,3 +476,41 @@ def test_extra_strategy_preserves_unknowns_and_offered_choices():
     sheet["choices"][cases[0]["id"]] = "plain"
     extra = check.additional(receipt, sheet)
     assert extra["ties"] == 1 and extra["paired"]["scored"] == 1 and extra["biggest"] is None
+
+
+@pytest.mark.parametrize("trained", [False, True])
+def test_private_bundle_runs_without_workshop_and_detects_changes(client, tmp_path, trained):
+    from io import BytesIO
+    from zipfile import ZipFile
+    choice = None if trained else "current"
+    key = lock(client, prepare(client), choice=choice)["key"]
+    path = f"runs/{key}"
+    download = "/api/improve/" + path + "/download/"
+    assert client.get(download + "bundle").status_code == 409
+    result = post(client, path + "/check", sample=True).json()
+    choices = "id,choice\n" + "\n".join(c["id"] + ",plain" for c in result["receipt"]["cases"])
+    posted = post(client, path + "/comparisons", name="<example> / β", text=choices).json()
+    zipped = client.get(download + "bundle")
+    assert zipped.headers["content-type"] == "application/zip"
+    assert zipped.content == client.get(download + "bundle").content
+    expected = {"report.html", "replay.py", "evidence.json", "choices-1.json"}
+    if trained:
+        expected.add("decision.py")
+    folder = tmp_path / "unpacked"
+    with ZipFile(BytesIO(zipped.content)) as archive:
+        assert set(archive.namelist()) == expected
+        assert archive.read("evidence.json") == client.get(download + "evidence").content
+        if trained:
+            assert archive.read("decision.py") == client.get(download + "python").content
+        html = archive.read("report.html").decode()
+        assert "&lt;example&gt; / β" in html and "<example>" not in html
+        assert "<script" not in html and key in html
+        assert json.loads(archive.read("choices-1.json")) == posted["comparisons"][0]["sheet"]
+        archive.extractall(folder)
+    cmd = [sys.executable, "-BIS", str(folder / "replay.py")]
+    run = subprocess.run(cmd, cwd=tmp_path, text=True, capture_output=True, check=True)
+    assert "Replayed 32 decisions." in run.stdout and "on 32 shared cases" in run.stdout
+    assert {p.name for p in folder.iterdir()} == expected
+    (folder / "evidence.json").write_text("{}")
+    failed = subprocess.run(cmd, cwd=tmp_path, text=True, capture_output=True)
+    assert failed.returncode != 0 and "evidence.json differs" in failed.stderr

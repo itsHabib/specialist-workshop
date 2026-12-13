@@ -149,7 +149,7 @@ def additional(receipt, sheet):
         values = case["values"]
         current = row["action"]
         known = values[choice] is not None and values[current] is not None
-        actions.append(dict(action=choice))
+        actions.append((choice, []))
         if known:
             gain = Fraction(values[choice]) - Fraction(values[current])
             wins += gain > 0
@@ -159,5 +159,7 @@ def additional(receipt, sheet):
                 biggest = dict(id=case["id"], choice=choice, saved=current, gain=gain)
     if biggest:
         biggest["gain"] = _number(biggest["gain"])
-    paired = _paired(cases, dict(cases=actions), saved)
-    return dict(paired=paired, wins=wins, losses=losses, ties=ties, biggest=biggest)
+    alternative = _aggregate(cases, actions)
+    paired = _paired(cases, alternative, saved)
+    return dict(paired=paired, wins=wins, losses=losses, ties=ties, biggest=biggest,
+                net=alternative["net"], scored=alternative["scored"])

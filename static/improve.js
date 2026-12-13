@@ -684,12 +684,13 @@ function resultsPage() {
   const right = div("card progress pick",el("p","kicker",frozen.limit_range ? "Local copy · Range limits on" : "Local copy"),el("h2","",frozen.choice));
   const url = "/api/improve/runs/" + frozen.key + "/";
   if (frozen.model) {
-    right.append(el("p","","Use this rule in a standalone Python file. It needs no Workshop install."),treeView(frozen.model),
-      note("The rule can reveal field names and categories. Keep it private."),
-      link("Download decision.py ↓",url+"download/python","on-dark"),
-      button("How to run it",howToUse,""),
-      button("Bring back observations", observationDialog,""));
+    right.append(treeView(frozen.model));
   } else right.append(el("p","","You kept your original behavior. There is no new program to download."));
+  right.append(note("The ZIP includes a readable report, raw inputs, outcomes" +
+    (frozen.model ? ", decision.py" : "") + " and an offline replay. Keep it private."),
+    link("Download ZIP ↓",url+"download/bundle","on-dark"));
+  if (frozen.model) right.append(link("Download decision.py ↓",url+"download/python",""),
+    button("How to run it",howToUse,""),button("Bring back observations", observationDialog,""));
   right.append(link("Evidence and inputs ↓",url+"download/evidence",""));
   const chart = div("card compare",el("h2","","Fixed alternatives"),
     note("Each difference is your choice minus a fixed action, using only cases scored by both."),

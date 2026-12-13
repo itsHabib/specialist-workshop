@@ -11,7 +11,7 @@ _MAX_BYTES = 4_000_000
 _DECISION_FIELDS = ("action", "proposed", "reasons")
 
 
-def _read(project, model, text):
+def _read(project, model, text, experiment):
     if not isinstance(text, str) or not text:
         raise ValueError("Supply JSONL text with one observation per line.")
     if len(text) > _MAX_BYTES or len(text.encode()) > _MAX_BYTES:
@@ -25,8 +25,11 @@ def _read(project, model, text):
             raise ValueError("The combined project must contain at most 1000 cases.")
         try:
             record = contracts._decode_json(line)
-            contracts._fields(record, ("format", "model_sha256", "case", *_DECISION_FIELDS),
+            identity = ("experiment", "unit") if experiment is not None else ()
+            contracts._fields(record, ("format", "model_sha256", "case", *_DECISION_FIELDS, *identity),
                               "observation")
+            if experiment is not None and (record["experiment"] != experiment or record["unit"] != project["unit"]):
+                raise ValueError("Use observations from this exact experiment and score unit.")
             if record["format"] != portable.OBSERVATION_FORMAT:
                 raise ValueError("Expected a Decision Lab observation.")
             if record["model_sha256"] != model["sha256"]:
@@ -43,7 +46,7 @@ def _read(project, model, text):
     return records
 
 
-def ingest(project, model, text):
+def ingest(project, model, text, experiment=None):
     """Return a new project and observed differences, without fitting or saving.
 
     The caller supplies a trusted frozen project and its model. Replay checks
@@ -53,7 +56,7 @@ def ingest(project, model, text):
     portable._inference_data(model)
     if model["task"] != project["task"]:
         raise ValueError("The model and project must use the same task.")
-    records = _read(project, model, text)
+    records = _read(project, model, text, experiment)
     cases = [record["case"] for record in records]
     report = check._aggregate(cases, check._decisions(model, cases))
     for number, (record, replay) in enumerate(zip(records, report["cases"], strict=True), 1):

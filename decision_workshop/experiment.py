@@ -39,6 +39,7 @@ def reference(frozen, project):
         if labels:
             hidden[old["id"]] = labels
     return dict(key=frozen["sha256"], count=len(original["cases"]), hidden=hidden,
+                limit_range=prior.get("limit_range", False),
                 input_sha256=core.digest(original), choice=frozen["choice"],
                 model_sha256=frozen["model"]["sha256"] if frozen["model"] else None)
 
@@ -52,21 +53,23 @@ def _previous(project, ref):
     before = _without(dict(project, cases=project["cases"][:count]), ref["hidden"])
     if core.digest(before) != ref["input_sha256"]:
         raise ValueError("Keep the previous inputs, choices and measured values unchanged.")
-    model = fit_trial(before, ref["choice"])
+    model = fit_trial(before, ref["choice"], limit_range=ref.get("limit_range", False))
     if (model["sha256"] if model else None) != ref["model_sha256"]:
         raise ValueError("The previous rule could not be reproduced.")
     return model
 
 
-def plan(project, budget, added, parent=None):
+def plan(project, budget, added, parent=None, limit_range=False):
     """Fit a candidate and recover its comparison from training data alone."""
-    sweep = search(project, budget)
+    sweep = search(project, budget, limit_range=limit_range)
     if not sweep["folds"]:
         raise ValueError(sweep["reason"])
     before = _without(project, added)
-    previous = search(before, budget) if added and parent is None else None
+    previous = search(before, budget, limit_range=limit_range) if added and parent is None else None
     proposal = dict(format="decision-experiment/1", project=deepcopy(project), budget=budget,
                     added=deepcopy(added), sweep=sweep, without=previous)
+    if limit_range:
+        proposal["limit_range"] = True
     if parent is not None:
         proposal["parent"] = dict(reference=deepcopy(parent), model=_previous(project, parent))
     return {**proposal, "sha256": core.digest(proposal)}
@@ -77,7 +80,8 @@ def freeze(proposal, choice):
     sweep = proposal["sweep"]
     if choice not in [trial["id"] for trial in sweep["trials"]]:
         raise ValueError("Choose an evaluated rule or keep the current decisions.")
-    model = sweep["model"] if choice == sweep["selected"] else fit_trial(proposal["project"], choice)
+    model = sweep["model"] if choice == sweep["selected"] else fit_trial(
+        proposal["project"], choice, limit_range=proposal.get("limit_range", False))
     body = dict(proposal=proposal, choice=choice, model=model)
     return {**body, "sha256": core.digest(body)}
 
@@ -99,7 +103,8 @@ def reproduce(bundle):
         original = bundle["frozen"]
         source = original["proposal"]
         ref = source["parent"]["reference"] if "parent" in source else None
-        proposal = plan(source["project"], source["budget"], source["added"], ref)
+        proposal = plan(source["project"], source["budget"], source["added"], ref,
+                        source.get("limit_range", False))
         locked = freeze(proposal, original["choice"])
         receipt = grade(locked, bundle["receipt"]["cases"]) if bundle["receipt"] is not None else None
     except (TypeError, KeyError) as exc:
@@ -108,3 +113,32 @@ def reproduce(bundle):
     if core.digest(rebuilt) != core.digest(bundle):
         raise ValueError("The raw cases did not reproduce this saved rule or score.")
     return rebuilt
+
+
+def main():
+    """Check a downloaded receipt without starting the app or executing a saved rule."""
+    import argparse
+    import json
+    from .contracts import read_json
+
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("evidence", help="Path to the downloaded experiment JSON")
+    args = parser.parse_args()
+    try:
+        rebuilt = reproduce(read_json(args.evidence))
+    except (ValueError, RecursionError) as exc:
+        parser.exit(1, f"Could not reproduce the experiment. {exc}\n")
+    frozen, receipt = rebuilt["frozen"], rebuilt["receipt"]
+    result = dict(reproduced=True, key=frozen["sha256"], choice=frozen["choice"],
+                  model=frozen["model"]["sha256"] if frozen["model"] else None,
+                  unit=frozen["proposal"]["project"]["unit"], checked=receipt is not None)
+    if receipt:
+        report = receipt["comparison"]
+        result.update(total=report["total"], scored=report["scored"], net=report["net"],
+                      groups=report["groups"], fixed=report["fixed"],
+                      vs_previous=report.get("vs_previous"))
+    print(json.dumps(result, indent=2, allow_nan=False))
+
+
+if __name__ == "__main__":
+    main()

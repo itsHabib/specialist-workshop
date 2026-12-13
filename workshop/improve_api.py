@@ -10,7 +10,7 @@ from threading import Lock
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from decision_workshop import check, contracts, experiment, lab, measure, observations
-from decision_workshop.core import digest, predict
+from decision_workshop.core import digest, numeric_ranges, predict
 from decision_workshop.portable import export_python
 from decision_workshop.table import read_table
 from workshop import message_example as example, store
@@ -61,13 +61,15 @@ def _runs():
 
 
 def _separate(project, rows, testing=False):
-    # The owner supplies stable IDs and group names. A renamed project with the
-    # same features and actions still shares this local evaluation history.
+    # Preserve the check history across a rename or a change to the inputs.
+    # Owners must retain stable case and group IDs.
     task = project["task"]
     for item in _runs():
         prior = item["frozen"]["proposal"]["project"]
-        if (prior["task"]["features"] != task["features"]
-                or set(prior["task"]["labels"]) != set(task["labels"])):
+        same_name = lab._name(prior["task"]["name"], "name") == lab._name(task["name"], "name")
+        same_schema = (prior["task"]["features"] == task["features"]
+                       and set(prior["task"]["labels"]) == set(task["labels"]))
+        if not (same_name or same_schema):
             continue
         if testing and check.overlaps(prior["cases"], rows):
             raise HTTPException(409, "These IDs or groups appeared in an earlier experiment. Use fresh cases.")
@@ -84,8 +86,12 @@ def _preview(project, observed=()):
     if sample:
         for request in info["requests"]:
             request["input"] = example.preview(request["id"])
-    # Preserve integral floats across JavaScript round trips.
-    return dict(source=_encoded(project).decode(), info=info, sample=sample, observed=observed)
+    # A compact spreadsheet can expand beyond the request limit in JSON.
+    # Leave room for the measurement list and search metadata during freeze.
+    encoded = _encoded(project)
+    if len(encoded) > 3_980_000:
+        raise HTTPException(422, "The expanded project is too large. Use fewer rows or shorter inputs.")
+    return dict(source=encoded.decode(), info=info, sample=sample, observed=observed)
 
 
 @router.get("/example")
@@ -131,7 +137,9 @@ def replay(body=Depends(_body)):
     return _preview(project, observed)
 
 
-def _plan(body):
+def _plan(body, *fields):
+    optional = [k for k in ("parent", "limit_range") if k in body]
+    _require(body, "project", "budget", "added", *fields, *optional)
     project = body["project"]
     _call(measure.inspect_training, project, 0)
     _separate(project, project["cases"])
@@ -139,14 +147,21 @@ def _plan(body):
     if "parent" in body:
         parent = _read(body["parent"])["frozen"]
         ref = _call(experiment.reference, parent, project)
-    return _call(experiment.plan, project, body["budget"], body["added"], ref)
+    return _call(experiment.plan, project, body["budget"], body["added"], ref,
+                 body.get("limit_range", False))
+
+
+def _ranges(project):
+    complete = [c for c in project["cases"]
+                if c["split"] == "train" and None not in c["values"].values()]
+    return numeric_ranges(project["task"], complete)
 
 
 @router.post("/search")
 def search(body=Depends(_body)):
-    _require(body, "project", "budget", "added", *(["parent"] if "parent" in body else []))
     proposal = _plan(body)
-    return dict(sha256=proposal["sha256"], sweep=proposal["sweep"], without=proposal["without"])
+    return dict(sha256=proposal["sha256"], sweep=proposal["sweep"], without=proposal["without"],
+                ranges=_ranges(proposal["project"]))
 
 
 def _summary(item):
@@ -155,7 +170,8 @@ def _summary(item):
     choice = next(t for t in proposal["sweep"]["trials"] if t["id"] == frozen["choice"])
     ref = proposal["parent"]["reference"] if "parent" in proposal else None
     return dict(key=frozen["sha256"], parent=ref["key"] if ref else None,
-                created_at=item["created_at"],
+                created_at=item["created_at"], choice_id=frozen["choice"],
+                limit_range=proposal.get("limit_range", False),
                 name=proposal["project"]["task"]["name"], choice=choice["name"],
                 checked=item["receipt"] is not None)
 
@@ -165,6 +181,7 @@ def _view(item):
     project = frozen["proposal"]["project"]
     return dict(**_summary(item), source=_encoded(project).decode(), sample=example.matches(project),
                 model=frozen["model"], sweep=frozen["proposal"]["sweep"], receipt=item["receipt"],
+                budget=frozen["proposal"]["budget"], ranges=_ranges(project),
                 without=frozen["proposal"]["without"], added=frozen["proposal"]["added"])
 
 
@@ -180,9 +197,7 @@ def get_run(key: str):
 
 @router.post("/freeze")
 def freeze(body=Depends(_body)):
-    _require(body, "project", "budget", "added", "choice", "sha256",
-             *(["parent"] if "parent" in body else []))
-    proposal = _plan(body)
+    proposal = _plan(body, "choice", "sha256")
     if body["sha256"] != proposal["sha256"]:
         raise HTTPException(409, "The inputs or results changed. Compare the rules again.")
     frozen = _call(experiment.freeze, proposal, body["choice"])
@@ -196,15 +211,19 @@ def freeze(body=Depends(_body)):
     return _view(item)
 
 
+def _rows(project, text):
+    task = project["task"]
+    sheet = _call(read_table, task["name"], project["unit"], text)
+    if (sheet["task"]["features"] != task["features"]
+            or set(sheet["task"]["labels"]) != set(task["labels"])):
+        raise HTTPException(422, "Use exactly the inputs and action columns from the frozen project.")
+    return sheet["cases"]
+
+
 def _batch(project, body):
     if "text" in body:
         _require(body, "text")
-        task = project["task"]
-        sheet = _call(read_table, task["name"], project["unit"], body["text"])
-        if (sheet["task"]["features"] != task["features"]
-                or set(sheet["task"]["labels"]) != set(task["labels"])):
-            raise HTTPException(422, "Use exactly the inputs and action columns from the frozen project.")
-        return sheet["cases"]
+        return _rows(project, body["text"])
     if "cases" in body:
         _require(body, "cases")
         return body["cases"]
@@ -237,7 +256,8 @@ def verify(key: str, body=Depends(_body)):
 def download(key: str, kind: str):
     item = _read(key)
     if kind == "python":
-        data = _call(export_python, item["frozen"]["model"]).encode()
+        frozen = item["frozen"]
+        data = _call(export_python, frozen["model"], key, frozen["proposal"]["project"]["unit"]).encode()
         filename, media = "decision.py", "text/plain"
     elif kind == "evidence":
         data = _encoded(dict(frozen=item["frozen"], receipt=item["receipt"]))
@@ -251,9 +271,21 @@ def download(key: str, kind: str):
 
 @router.post("/runs/{key}/observations")
 def observe(key: str, body=Depends(_body)):
-    _require(body, "text")
     frozen = _read(key)["frozen"]
-    result = _call(observations.ingest, frozen["proposal"]["project"], frozen["model"], body["text"])
+    project = frozen["proposal"]["project"]
+    if "table" in body:
+        _require(body, "table")
+        rows = _rows(project, body["table"])
+        if not rows or any(row["split"] != "train" for row in rows):
+            raise HTTPException(422, "Use train for each new training observation.")
+        expanded = dict(project, cases=project["cases"] + rows)
+        preview = _preview(expanded)
+        if check.overlaps(project["cases"], rows):
+            raise HTTPException(409, "Add new groups separate from earlier observations.")
+        return {**preview, "summary": dict(rows=len(rows), table=True,
+                                         complete=sum(None not in c["values"].values() for c in rows))}
+    _require(body, "text")
+    result = _call(observations.ingest, project, frozen["model"], body["text"], key)
     return {**_preview(result["project"]), "summary": result["summary"]}
 
 

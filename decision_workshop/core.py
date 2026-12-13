@@ -120,7 +120,14 @@ def decision_min_score(model, override):
     return override
 
 
-def train(task, rows, max_depth=5, min_leaf=2, *, balanced_ties=False, min_score=0.0):
+def numeric_ranges(task, rows):
+    """Use only numeric values known to the fit, including both endpoints."""
+    return {k: [min(row["state"][k] for row in rows), max(row["state"][k] for row in rows)]
+            for k, kind in task["features"].items() if kind == "number"}
+
+
+def train(task, rows, max_depth=5, min_leaf=2, *, balanced_ties=False, min_score=0.0,
+          limit_range=False):
     """Fit a tree to structured features from validated training records."""
     if not 0 <= max_depth <= 30 or min_leaf < 1:
         raise ValueError("max_depth must be 0..30 and min_leaf must be positive")
@@ -140,6 +147,14 @@ def train(task, rows, max_depth=5, min_leaf=2, *, balanced_ties=False, min_score
         warnings.warn(message, stacklevel=2)
     if balanced_ties:
         model["settings"]["balanced_ties"] = True
+    if type(limit_range) is not bool:
+        raise ValueError("limit_range must be true or false")
+    if limit_range:
+        limits = numeric_ranges(task, practice)
+        if not limits:
+            raise ValueError("Range limits require at least one numeric input.")
+        model["training"]["ranges"] = limits
+        model["settings"]["limit_range"] = True
     return {**model, "sha256": digest(model)}
 
 
@@ -190,6 +205,11 @@ def predict(model, state, candidates, *, min_score=None, tree_path=None):
         reasons.append("below_min_score")
     if unfamiliar:
         reasons.append("unseen_category")
+    ranges = model["training"].get("ranges", {})
+    outside = sorted(k for k, (low, high) in ranges.items() if not low <= state[k] <= high)
+    if outside:
+        reasons.append("outside_measured_range")
+        details["outside_features"] = outside
     if preferred is None:
         reasons.append("tied_preferences")
     if candidates is None:

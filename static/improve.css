@@ -160,3 +160,19 @@ footer button, footer a { padding: 0; font-size: 13px; }
   .actions { gap: 7px; }
   .bar { grid-template-columns: 78px minmax(0,1fr) 56px; }
 }
+
+.toolbar { flex-wrap: wrap; gap: 6px 16px; }
+.toolbar > button { margin-right: auto; }
+.range-choice { display: inline-flex; align-items: center; cursor: pointer; gap: 6px; color: var(--ink); }
+.range-choice input { width: 18px; margin: 0; accent-color: var(--green); }
+.range-note { margin-bottom: 14px; font-size: 14px; }
+.caution { padding: 9px 12px; background: #fdf2dc; color: #794309; border-radius: 6px; font-size: 14px; }
+@media(max-width:740px) {
+  .toolbar { gap: 0 8px; margin-bottom: 8px; }
+  .range-choice { width: 100%; }
+  .comparison .pick { order: -1; }
+  .comparison .pick p, .comparison .pick button { margin-top: 8px; }
+  .comparison .pick .kicker { margin-top: 0; }
+}
+.more { margin-top: 16px; }
+.more .actions { margin: 12px 0 0; }

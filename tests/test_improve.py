@@ -262,3 +262,116 @@ def test_fresh_messages_exclude_raw_duplicates_even_with_new_ids():
 
     assert len({raw(row) for row in fresh}) == 32
     assert not set(map(raw, fresh)) & set(map(raw, prior + messages.project()["cases"]))
+
+
+def test_same_decision_with_new_input_cannot_reuse_earlier_checks(client):
+    body = prepare(client)
+    key = lock(client, body)["key"]
+    cases = messages.fresh("earlier")
+    assert post(client, f"runs/{key}/check", cases=cases).status_code == 200
+    changed = body["project"]
+    changed["task"]["features"]["is_note"] = "boolean"
+    changed["task"]["name"] = changed["task"]["name"].upper()
+    for case in changed["cases"] + cases:
+        case["state"]["is_note"] = True
+    other = lock(client, body)["key"]
+    assert post(client, f"runs/{other}/check", cases=cases).status_code == 409
+    changed["cases"].append(dict(cases[0], split="train"))
+    assert post(client, "open", project=changed).status_code == 409
+    assert post(client, "search", **body).status_code == 409
+
+
+def test_same_tree_different_units_do_not_mix(client, tmp_path):
+    body = prepare(client)
+    first = lock(client, body)
+    body["project"]["unit"] = "different score"
+    second = lock(client, body)
+    assert first["model"]["sha256"] == second["model"]["sha256"]
+    assert first["key"] != second["key"]
+    path = f"runs/{first['key']}"
+    (tmp_path / "rule.py").write_bytes(client.get("/api/improve/" + path + "/download/python").content)
+    code = """import json, runpy
+mod = runpy.run_path("rule.py")
+print(json.dumps(mod["observation"]("x", "x", {"bytes":90, "distinct_bytes":5},
+    ["plain","gzip"], "plain", {"plain":0,"gzip":5})))
+"""
+    line = subprocess.run([sys.executable, "-IS", "-c", code], cwd=tmp_path, text=True,
+                          check=True, capture_output=True).stdout
+    entry = json.loads(line)
+    assert entry["unit"] == "bytes saved" and entry["experiment"] == first["key"]
+    assert post(client, path + "/observations", text=line).status_code == 200
+    for altered in [entry, dict(entry, experiment=second["key"]), dict(entry, unit="different score")]:
+        result = post(client, f"runs/{second['key']}/observations", text=json.dumps(altered))
+        assert result.status_code == 422
+
+
+def test_range_limits_are_per_fold_travel_with_model_and_preserve_parent(client, tmp_path):
+    rows = ["id,group,split,current,number:items,value:scan,value:skip"]
+    rows += [f"r{i},g{i},train,scan,{i},0,5" for i in range(8)]
+    # These two extremes never determine a limit.
+    rows += ["missing,h,train,scan,90,0,", "held,j,dev,scan,-100,0,1"]
+    source = post(client, "open", name="List review", unit="points", text="\n".join(rows)).json()
+    body = dict(project=json.loads(source["source"]), budget=6, added={})
+    guarded = dict(body, limit_range=True)
+    assert post(client, "search", **dict(body, limit_range=1)).status_code == 422
+    normal = lock(client, body, "constant")
+    limited = lock(client, guarded, "constant")
+    assert limited["model"]["sha256"] != normal["model"]["sha256"]
+    assert limited["key"] != normal["key"]
+    assert limited["ranges"] == limited["model"]["training"]["ranges"] == {"items": [0, 7]}
+    # At least the two endpoints must be beyond every fold that holds them out.
+    assert all(row["fallbacks"] >= 2 for row in limited["sweep"]["trials"][1:])
+    path = f"runs/{limited['key']}"
+    test = [rows[0]] + [f"c{i},new{i},check,scan,{v},0,8" for i,v in enumerate((-1,0,7,8))]
+    report = post(client, path + "/check", text="\n".join(test)).json()["receipt"]["comparison"]
+    assert report["fallbacks"] == 2 and report["net"] == 16
+    artifact = client.get(f"/api/improve/{path}/download/evidence").json()
+    assert experiment.reproduce(artifact) == artifact
+    (tmp_path / "decision.py").write_bytes(client.get(f"/api/improve/{path}/download/python").content)
+    code = """import json, runpy
+mod = runpy.run_path("decision.py")
+assert mod["RANGES"] == {"items":[0,7]}
+print(json.dumps([mod["decide"]({"items":i}, ["scan","skip"], "scan") for i in (-1,0,7,8)]))
+"""
+    results = json.loads(subprocess.run([sys.executable, "-IS", "-c", code], cwd=tmp_path,
+                                        text=True, capture_output=True, check=True).stdout)
+    assert [r["action"] for r in results] == ["scan","skip","skip","scan"]
+    for row, result in zip(report["cases"], results, strict=True):
+        assert result["action"] == row["action"] and result["reasons"] == row["reasons"]
+    assert results[-1]["reasons"] == ["outside_measured_range"]
+    expanded = measure.complete_case(body["project"], "missing", {"skip": 2})
+    follow = lock(client, dict(body, project=expanded, parent=limited["key"], added={"missing": ["skip"]}))
+    prior = client.get("/api/improve/runs/" + follow["key"] + "/download/evidence").json()
+    assert experiment.reproduce(prior)["frozen"]["proposal"]["parent"]["model"] == limited["model"]
+
+
+def test_spreadsheet_appends_to_original_choice_and_replays_offline(client, tmp_path):
+    body = prepare(client)
+    first = lock(client, body, choice="current")
+    key = first["key"]
+    fresh = post(client, f"runs/{key}/check", sample=True).json()
+    rows = ("id,group,split,current,number:bytes,number:distinct_bytes,value:plain,value:gzip\n"
+            "new,day-2,train,plain,8,4,0,-20\nother,day-2,train,plain,11,5,0,")
+    route = f"runs/{key}/observations"
+    initial = body["project"]["cases"][0]["group"]
+    checked = fresh["receipt"]["cases"][1]["group"]
+    for bad in (rows.replace("day-2", initial), rows.replace("day-2", checked),
+                rows.replace("train", "check"), rows.replace("bytes,", "other,")):
+        assert post(client, route, table=bad).status_code in (409, 422)
+    updated = post(client, route, table=rows).json()
+    assert updated["summary"] == dict(table=True, rows=2, complete=1)
+    candidate = lock(client, dict(project=json.loads(updated["source"]), parent=key, added={}, budget=4))
+    assert candidate["parent"] == key
+    receipt = post(client, f"runs/{candidate['key']}/check", cases=messages.fresh("final")).json()
+    report = receipt["receipt"]["comparison"]
+    assert report["net"] == report["vs_previous"]["net"]
+    file = tmp_path / "export.json"
+    file.write_bytes(client.get(f"/api/improve/runs/{candidate['key']}/download/evidence").content)
+    command = [sys.executable, "-BS", "-m", "decision_workshop.experiment", str(file)]
+    result = json.loads(subprocess.check_output(command))
+    assert result["reproduced"] and result["checked"] and result["key"] == candidate["key"]
+    data = json.loads(file.read_text())
+    data["receipt"]["comparison"]["net"] = 333333
+    file.write_text(json.dumps(data))
+    bad = subprocess.run(command, capture_output=True, text=True)
+    assert bad.returncode == 1 and "Could not reproduce" in bad.stderr

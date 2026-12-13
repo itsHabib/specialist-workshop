@@ -62,17 +62,30 @@ def _inference_data(model):
     counts = _validate_tree(model.get("tree"), features, categories, labels)
     if counts != training.get("label_counts") or sum(counts.values()) != training.get("rows"):
         raise ValueError("tree counts disagree with the training summary")
+    policy = {"categories": categories}
+    if model.get("settings", {}).get("limit_range") or "ranges" in training:
+        limits = training.get("ranges")
+        if model["settings"].get("limit_range") is not True or not limits:
+            raise ValueError("inconsistent numeric range settings")
+        contracts._fields(limits, [k for k, kind in features.items() if kind == "number"], "ranges")
+        for bounds in limits.values():
+            if not isinstance(bounds, list) or len(bounds) != 2:
+                raise ValueError("each range needs two endpoints")
+            if lab._number(bounds[0], "lower bound") > lab._number(bounds[1], "upper bound"):
+                raise ValueError("reversed numeric range")
+        policy["ranges"] = limits
     return {
         "sha256": checksum, "algorithm": core.ALGORITHM, "min_score": cutoff,
         "task": {"features": features, "labels": labels},
-        "training": {"categories": categories}, "tree": model["tree"],
+        "training": policy, "tree": model["tree"],
     }
 
 
 _HEADER = '''r"""Use this fitted tree to choose among the actions available now.
 
 Save as decision.py alongside your program. Inspect FEATURES for the required
-state fields and types and LABELS for the action names. In your program, use
+state fields and types and LABELS for the action names. UNIT and EXPERIMENT
+identify the score unit and frozen version for Workshop exports. To try it, use
 
     from decision import FEATURES, LABELS, decide
     print(FEATURES, LABELS)
@@ -111,6 +124,9 @@ validate_state = _check_state
 validate_candidates = _check_candidates
 FEATURES = dict(_MODEL["task"]["features"])
 LABELS = list(_MODEL["task"]["labels"])
+UNIT = _MODEL.get("unit")
+EXPERIMENT = _MODEL.get("experiment")
+RANGES = dict(_MODEL["training"].get("ranges", {}))
 
 
 def decide(state, candidates, incumbent):
@@ -133,13 +149,18 @@ def observation(case_id, group, state, candidates, incumbent, values):
             "state": dict(state), "candidates": list(candidates), "incumbent": incumbent,
             "values": {label: values.get(label) for label in candidates}}
     _validate_case(_MODEL["task"], case, set(), {})
-    return {"format": OBSERVATION_FORMAT, **decision, "case": case}
+    source = {"experiment": EXPERIMENT, "unit": UNIT} if EXPERIMENT else {}
+    return {"format": OBSERVATION_FORMAT, **source, **decision, "case": case}
 '''
 
 
-def export_python(model) -> str:
+def export_python(model, experiment=None, unit=None) -> str:
     """Build a deterministic stdlib module from local source and a checked model."""
     data = _inference_data(model)
+    if experiment is not None or unit is not None:
+        lab._name(unit, "unit")
+        lab._name(experiment, "experiment")
+        data.update(experiment=experiment, unit=unit)
     payload = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
     checksum = hashlib.sha256(payload.encode("ascii")).hexdigest()
     # Only a quoted JSON string crosses from the model into Python source.

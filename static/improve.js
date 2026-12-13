@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const view = $("view");
 let input, project, extra = Object.create(null), recent = [], plan, frozen, budget = 6;
 let dirty = false, busy = false, previousKey = null;
-let returned = null;
+let returned = null, limitRange = false, resumed = false, resumeChoice = null;
 
 function el(tag, cls, ...parts) {
   const node = document.createElement(tag);
@@ -113,20 +113,25 @@ function page(step, title, text) {
   window.scrollTo({top:0, behavior:"instant"});
 }
 
-function openStudy(result, updates = false, prior = null) {
+function openStudy(result, updates = false, prior = null, pending = null) {
   if (!updates && !mayLeave()) return;
   if (!updates) {
     extra = Object.create(null);
     recent = [];
     dirty = false;
-    budget = 6;
-    previousKey = prior;
+    resumed = !!pending;
+    resumeChoice = pending?.choice_id || null;
+    previousKey = pending?.parent || prior;
+    limitRange = pending?.limit_range ?? (prior ? frozen.limit_range : false);
+    budget = pending?.budget || (prior ? frozen.budget : 6);
+    if (pending) Object.assign(extra, pending.added);
     returned = result.summary || null;
     if (returned) dirty = true;
   }
   for (const row of result.observed) {
     extra[row.id] = [...(Object.hasOwn(extra, row.id) ? extra[row.id] : []), ...Object.keys(row.values)];
     recent.unshift(row);
+    resumeChoice = null;
     dirty = true;
   }
   frozen = plan = null;
@@ -327,7 +332,7 @@ function measurePage() {
     note(groups + " complete groups" + (changes() ? " · " + changes() + " cases updated" : "") +
       (project.cases.length > total ? " · " + (project.cases.length-total) + " development cases set aside" : "")));
   const useful = train.some(c => c.candidates.length > 1 && !Object.values(c.values).includes(null));
-  const needUpdate = previousKey && !returned && !changes();
+  const needUpdate = previousKey && !resumed && !returned && !changes();
   const hint = groups < 2 ? "Complete cases from two different groups to compare." :
     !useful ? "Measure at least two options on one training case." :
     needUpdate ? "Add a measurement before comparing with your saved rule." :
@@ -336,9 +341,10 @@ function measurePage() {
   go.disabled = groups < 2 || !useful || !!needUpdate;
   tally.append(note(hint),go);
   const next = nextMeasurement();
-  if (returned) view.append(div("last",bold("Replayed " + returned.rows + " new observations"),
-    note(returned.complete + " complete · " + returned.changed + " choices differed from the original · " +
-      returned.unknown + " unknown · " + n(returned.net,true) + " " + project.unit)));
+  if (returned) view.append(div("last",bold((returned.table ? "Added " : "Replayed ") + returned.rows + " new observations"),
+    note(returned.complete + " complete · " + (returned.table ? "From your spreadsheet" :
+      returned.changed + " choices differed from the original · " + returned.unknown + " unknown · " +
+      n(returned.net,true) + " " + project.unit))));
   if (recent.length) view.append(lastResult());
   view.append(div(recent.length || returned ? "split updated" : "split", next, tally));
   if (conflicts.length) view.append(conflictList(conflicts));
@@ -386,12 +392,26 @@ async function compareRules() {
   menu.onchange = () => run(async () => {
     const old = budget;
     budget = Number(menu.value);
+    resumeChoice = null;
     try { await compareRules(); }
     catch (err) { budget = old; menu.value = old; throw err; }
   });
   const controls = div("line toolbar",
     button("← Measurements", measurePage,""),
     el("label","", "Rules to try ",menu));
+  if (Object.keys(plan.ranges).length) {
+    const checkbox = el("input");
+    checkbox.type = "checkbox";
+    checkbox.checked = limitRange;
+    checkbox.onchange = () => run(async () => {
+      const old = limitRange;
+      limitRange = checkbox.checked;
+      resumeChoice = null;
+      try { await compareRules(); }
+      catch (error) { limitRange = old; checkbox.checked = old; throw error; }
+    });
+    controls.append(el("label","range-choice",checkbox,"Keep original outside measured ranges"));
+  }
   const candidates = div("card rules");
   const selected = div("card progress pick");
   function choose(row) {
@@ -412,20 +432,28 @@ async function compareRules() {
     note(sweep.groups + " groups · " + sweep.folds + " rounds · " + project.unit +
       (input.sample ? " compared with plain" : " compared with the original choices")),
     div("rule-row legend", el("span","","Rule"),el("span","","Net"),el("span","","Worst")));
-  const sorted = [...sweep.trials].sort((a,b) => b.net-a.net);
+  const sorted = [...sweep.trials].sort((a,b) => b.net-a.net ||
+    Number(b.id === sweep.selected)-Number(a.id === sweep.selected));
   for (const row of sorted) {
-    const opt = button("", () => choose(row), "rule-row");
+    const opt = button("", () => {
+      choose(row);
+      if (matchMedia("(max-width:740px)").matches) selected.scrollIntoView({block:"nearest"});
+    }, "rule-row");
     opt.dataset.id = row.id;
     opt.append(el("span","",row.name), score(row.net), score(row.worst));
     candidates.append(opt);
   }
-  view.append(controls,div("split",candidates,selected));
-  choose(sweep.trials.find(t => t.id === sweep.selected));
+  view.append(controls);
+  if (limitRange) view.append(div("range-note",bold("Use the original outside these limits"),
+    note(rangeText(plan.ranges)),
+    note("Each training round used its own ranges. The final rule uses the ranges above.")));
+  view.append(div("split comparison",candidates,selected));
+  choose(sweep.trials.find(t => t.id === (resumeChoice || sweep.selected)));
   if (previousKey) view.append(note("The fresh check will compare this choice with your exact previous version."));
   else if (plan.without) view.append(note("The fresh check will also test the rule chosen without this round’s new observations."));
 }
 function settings() {
-  return {budget, added:extra, ...(previousKey ? {parent:previousKey} : {})};
+  return {budget, added:extra, ...(previousKey ? {parent:previousKey} : {}),limit_range:limitRange};
 }
 
 async function freezeChoice(choice) {
@@ -443,6 +471,11 @@ function showSnapshot(snapshot) {
   history.replaceState(null, "", "/improve#" + snapshot.key);
   if (snapshot.checked) resultsPage();
   else checkPage();
+}
+
+function rangeText(ranges) {
+  return Object.entries(ranges).map(([key,[low,high]]) =>
+    label(key) + " " + low + " to " + high).join(" · ");
 }
 
 function treeView(model) {
@@ -463,7 +496,9 @@ function treeView(model) {
     }
   }
   visit(model.tree,[]);
-  return fold("What the rule checks",list,note("Counts show support in training. Ties, a low score, an unavailable choice or an unfamiliar category keep the original action."));
+  const limits = model.training.ranges;
+  return fold("What the rule checks",limits ? note("Keep the original outside " + rangeText(limits) + ".") : null,
+    list,note("Counts show support in training. Ties, a low score, an unavailable choice or an unfamiliar category keep the original action."));
 }
 
 function showRule() {
@@ -472,10 +507,18 @@ function showRule() {
   if (model) {
     const {max_depth,min_leaf} = model.settings;
     card.append(note("Depth limit " + max_depth + " · At least " + min_leaf + " per child · Cutoff " + model.min_score),
-      note("Model " + model.sha256.slice(0,12)),treeView(model));
+      note("Model " + model.sha256.slice(0,12)),
+      ...(model.training.ranges ? [note("Range limits on")] : []),treeView(model));
   } else card.append(el("p","","No tree was selected. Check the original behavior against the fixed alternatives."));
   card.append(link("Download evidence ↓","/api/improve/runs/" + key + "/download/evidence","on-dark"));
   return card;
+}
+
+function columns() {
+  const head = ["id","group","split","current",
+    ...Object.entries(project.task.features).map(([key,kind]) => kind + ":" + key),
+    ...project.task.labels.map(k => "value:" + k)];
+  return head.map(x => x.includes(",") || x.includes('"') ? '"' + x.replaceAll('"','""') + '"' : x).join(",");
 }
 
 function checkPage() {
@@ -487,10 +530,7 @@ function checkPage() {
       button("Run the fresh check →", () => verify({sample:true}),"primary"));
   } else {
     const [box,table] = field("New rows with headers","textarea");
-    const head = ["id","group","split","current",
-      ...Object.entries(project.task.features).map(([key,kind]) => kind + ":" + key),
-      ...project.task.labels.map(k => "value:" + k)];
-    const header = head.map(x => x.includes(",") || x.includes('"') ? '"' + x.replaceAll('"','""') + '"' : x).join(",");
+    const header = columns();
     table.placeholder = header;
     const form = el("form", "",el("h2","","Check your saved choice"),
       el("p","","Use new IDs and groups. Put check in the split column and leave unmeasured alternatives blank."),box,
@@ -506,6 +546,15 @@ async function verify(body) {
   showSnapshot(await request("runs/" + key + "/check",body));
 }
 
+function sensitivity(result) {
+  if (!(result.net > 0)) return null;
+  if (result.groups < 2) return note("Only one group contributed. Check more independent groups before switching.");
+  if (result.min_without_one_group <= 0) return el("p","caution",
+    "One group accounts for the gain. Without it, the difference is " +
+    n(result.min_without_one_group,true) + " " + project.unit + ". Keep both versions for now.");
+  return null;
+}
+
 function feedback(stats) {
   const box = div("card focus feedback",el("h2","",frozen.sample ? "Compared with plain messages" : "Against the original choices"),
     div("quantity",score(stats.net)," " + project.unit),
@@ -514,16 +563,27 @@ function feedback(stats) {
       stats.fallbacks + " kept the original as a fallback"));
   if (stats.vs_previous) {
     const prior = stats.vs_previous;
-    const title = frozen.parent ? "Did this version beat your last one?" : "Did the new measurements help?";
+    const manual = frozen.sweep.selected !== frozen.choice_id;
+    const title = frozen.parent ? "Compared with your previous version" :
+      manual ? "Compared with the earlier suggestion" : "With and without the new measurements";
     box.append(div("impact",bold(title),
       el("p","",score(prior.net), " " + project.unit + " on " + prior.scored + " shared cases."),
       frozen.parent ? button("Open previous version",async () => showSnapshot(await request("runs/" + frozen.parent)),"")
         : note("Compared with " + trialName(frozen.without,frozen.without.selected) +
-        ", chosen without the extra observations.")));
+        ", chosen without the extra observations." +
+        (manual ? " You changed the rule too, so this difference mixes both changes." : "")),
+      sensitivity(prior)));
   }
   if (stats.unknown) box.append(note(stats.unknown + " proposed outcomes are unknown. Other cases could change the conclusion."));
-  if (stats.net > 0 && (stats.vs_current.groups < 2 || stats.vs_current.min_without_one_group <= 0)) {
-    box.append(note("The gain depends on a single group. Check another batch before relying on it."));
+  if (stats.net > 0) box.append(sensitivity(stats.vs_current) || "");
+  const limits = Object.entries(frozen.ranges);
+  const outside = frozen.receipt.cases.filter(c =>
+    limits.some(([key,[lo,hi]]) => c.state[key] < lo || c.state[key] > hi));
+  if (outside.length && frozen.model) {
+    box.append(fold(outside.length + " outside the measured range",
+      note(rangeText(frozen.ranges)),note(frozen.limit_range ?
+        "The rule kept the original on these cases." :
+        "The rule could still make suggestions here. Keep these cases separate from training and measure new examples before relying on them.")));
   }
   return box;
 }
@@ -557,7 +617,7 @@ function resultsPage() {
     (worse ? "Using “"+worse.action+"” whenever available performed better on this batch." :
       stats.vs_previous?.net < 0 ? "The earlier rule did better on their shared cases." :
       "These results describe this batch only."));
-  const right = div("card progress pick",el("p","kicker","Local copy"),el("h2","",frozen.choice));
+  const right = div("card progress pick",el("p","kicker",frozen.limit_range ? "Local copy · Range limits on" : "Local copy"),el("h2","",frozen.choice));
   const url = "/api/improve/runs/" + frozen.key + "/";
   if (frozen.model) {
     right.append(el("p","","Use this rule in a standalone Python file. It needs no Workshop install."),treeView(frozen.model),
@@ -583,8 +643,11 @@ function resultsPage() {
   view.append(div("split",feedback(stats),right));
   if (frozen.model) view.append(probe(cases,stats));
   view.append(chart,laterCases(stats,cases));
+  const actions = div("actions",button("Add training rows", addRows));
   if (project.cases.some(c => c.split === "train" && Object.values(c.values).includes(null)))
-    view.append(button("Start another round",continueProject,""));
+    actions.append(button("Start another round",continueProject,""));
+  view.append(div("card more",el("h2","","Improve this version"),
+    note("Collect new examples. Keep the checked cases separate. Your saved result stays available."),actions));
 }
 
 function probe(cases,stats) {
@@ -670,7 +733,18 @@ function howToUse() {
 
 async function continueProject() {
   const prior = frozen.checked ? frozen.key : null;
-  openStudy(await request("open",'{"project":'+input.source+'}'), false, prior);
+  openStudy(await request("open",'{"project":'+input.source+'}'), false, prior, frozen.checked ? null : frozen);
+}
+function addRows() {
+  const [box,rows] = field("New training rows with headers","textarea");
+  rows.placeholder = columns();
+  const form = el("form","",note("Use train in every row, with new IDs and groups. Scores must use the same unit (" +
+    project.unit + "). Leave unknown alternatives blank."),box,fold("Expected columns",el("pre","tree",columns())));
+  submit(form,"Add to training",async () => {
+    const result = await request("runs/" + frozen.key + "/observations",{table:rows.value});
+    openStudy(result, false, frozen.key);
+  });
+  pop("Add training rows",form);
 }
 function observationDialog() {
   const [box,rows] = field("Observation lines from decision.py","textarea");
@@ -689,7 +763,7 @@ $("runs").onclick = () => run(async () => {
       .map((b,i) => {
         const item = items[i];
         b.append(bold(item.name),el("small","",item.choice + " · " + new Date(item.created_at).toLocaleString() +
-          (item.checked ? " · Checked" : " · Awaiting a check")));
+          (item.limit_range ? " · Range limits on" : "") + (item.checked ? " · Checked" : " · Awaiting a check")));
         return b;
       }));
 });

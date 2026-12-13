@@ -15,8 +15,10 @@ def _tree(key, name, depth, *, leaf=2, cutoff=0.0, balanced=False):
                          "min_score": cutoff, "balanced_ties": balanced}}
 
 
-def _choices():
-    return [
+def _choices(limit_range):
+    if type(limit_range) is not bool:
+        raise ValueError("limit_range must be true or false")
+    choices = [
         _tree("simple", "Simple tree", 1),
         _tree("deep", "Deeper tree", 5),
         _tree("constant", "Most common training label", 0),
@@ -26,6 +28,10 @@ def _choices():
         _tree("fine", "Deeper tree with smaller leaves", 5, leaf=1, balanced=True),
         _tree("supported", "Three levels with larger leaves", 3, leaf=4, balanced=True),
     ]
+    if limit_range:
+        for trial in choices:
+            trial["settings"]["limit_range"] = True
+    return choices
 
 
 def _training(project):
@@ -82,24 +88,24 @@ def _fit(task, complete, trial):
     return core.train(deepcopy(task), _labels(task, complete), **trial["settings"])
 
 
-def fit_trial(project, trial_id):
+def fit_trial(project, trial_id, *, limit_range=False):
     """Refit a named configuration on complete training cases, without selecting it."""
     complete = _training(project)
     if trial_id == "current":
         return None
-    for trial in _choices():
+    for trial in _choices(limit_range):
         if trial["id"] == trial_id:
             return _fit(project["task"], complete, trial)
     raise ValueError("Unknown trial ID")
 
 
-def search(project, budget=6):
+def search(project, budget=6, *, limit_range=False):
     """Select by total gain over current choices on the same out-of-fold cases.
 
     Fallbacks keep the current action and contribute zero. Worst is the largest
     single loss as a signed change, or zero when no case lost value.
     """
-    choices = _choices()
+    choices = _choices(limit_range)
     if type(budget) is not int or not 1 <= budget <= len(choices):
         raise ValueError(f"budget must be an integer between 1 and {len(choices)}")
     complete = _training(project)

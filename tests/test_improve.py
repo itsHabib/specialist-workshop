@@ -9,7 +9,7 @@ import sys
 from fastapi.testclient import TestClient
 import pytest
 
-from decision_workshop import check, experiment
+from decision_workshop import check, experiment, measure
 from workshop import message_example as messages, store
 from workshop.app import app
 
@@ -84,10 +84,14 @@ print(json.dumps([decide(row["state"], row["candidates"], row["incumbent"]) for 
         experiment.reproduce(artifact)
 
 
-def test_more_observations_can_hurt_and_the_report_says_so(client):
+def test_more_observations_can_hurt_and_the_report_says_so():
     # Reproduce a real regression identified during the first exploratory run.
-    body = prepare(client, n=4)
-    proposal = experiment.plan(**body)
+    ids = ["message-10", "message-11", "message-15", "message-09"]
+    project = messages.project()
+    for key in ids:
+        result = messages.replay(key)
+        project = measure.complete_case(project, key, {"gzip": result["saved"]})
+    proposal = experiment.plan(project, 6, {k: ["gzip"] for k in ids})
     frozen = experiment.freeze(proposal, proposal["sweep"]["selected"])
     comparison = experiment.grade(frozen, messages.fresh("batch-check"))["comparison"]
     assert comparison["net"] > 0

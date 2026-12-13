@@ -58,6 +58,28 @@ class MeasurementTests(unittest.TestCase):
         second, = inspect_training(data, 1)["requests"]
         self.assertEqual(second["id"], "b")
 
+    def test_match_underrepresented_inputs_even_when_there_is_a_remote_outlier(self):
+        # Four positives at the high end, an isolated low value and a whole
+        # cluster below the measured range. A farthest-point rule picks 0.
+        data = project(*(case(f"seen-{i}", 1, words=80+i) for i in range(4)),
+                       *(case(f"small-{i}", words=10+i) for i in range(8)),
+                       case("outlier", words=0), case("large", words=84))
+        rows = data["cases"]
+        measured = [r["state"]["words"] for r in rows if r["values"]["brief"] is not None]
+        pool = [r["state"]["words"] for r in rows]
+
+        def discrepancy(sample):
+            # Evaluate all pairs directly, independently of the queue's formula.
+            across = sum(abs(a-b) for a in sample for b in pool)
+            within = sum(abs(a-b) for a in sample for b in sample)
+            return 2 * len(sample) * across - len(pool) * within
+
+        request, = inspect_training(data, 1)["requests"]
+        chosen = next(c["state"]["words"] for c in rows if c["id"] == request["id"])
+        self.assertTrue(request["id"].startswith("small-"))
+        self.assertEqual(discrepancy(measured + [chosen]),
+                         min(discrepancy(measured + [x]) for x in pool if x not in measured))
+
     def test_numeric_coverage_favors_shared_gaps_over_repeated_rows_in_one_group(self):
         data = project(case("known", -1, words=100),
                        *(case(f"copy-{i}", words=0, group="copies") for i in range(4)),

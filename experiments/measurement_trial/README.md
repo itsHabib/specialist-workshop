@@ -36,3 +36,43 @@ changing the method. Save detailed JSON outside the repository.
 python3 -BS -m experiments.measurement_trial.run --output /tmp/measurement-trial.json
 python3 -BS -m experiments.measurement_trial.run --start 42000 --count 48 --output /tmp/measurement-next.json
 ```
+
+## What changed after the first run
+
+The first queue mostly followed its own predictions. On seeds 41000–41047,
+one big win accounted for its entire 874-byte advantage. With the longest
+messages measured first it lost 6,886 bytes to random sampling. A second
+queue favored gaps far from measured examples. On new seeds 42000–42127
+it improved both results relative to the original queue on the same seeds,
+but still lost 4,918 bytes to random sampling under the biased start.
+
+The current queue also accounts for how common an input is across groups.
+Among comparable requests it favors a point close to the full training
+distribution and far from what has already been measured. Numeric inputs
+use their training ranges. The first point is central. Each group shares
+one vote across its rows. Differences between rules and unseen categories
+retain priority. The method never sees future groups or missing values.
+
+### Confirmation on 256 new pools
+
+We fixed the selector and the range 43000–43255 before scoring. Same pools,
+training order, budgets, uniform draws, controls and 64 later groups for
+both selectors. The two conditions reuse those groups, so read each row
+separately. Python 3.14.6, zlib 1.2.12, storage only.
+
+| Initial eight | Queue saved | Uniform saved | Extra bytes | Wins / losses / ties | Median gap | Worst gap | Gap without best pool |
+| --- | ---: | ---: | ---: | --- | ---: | ---: | ---: |
+| Shuffled | 803,236 | 777,202 | +26,034 | 121 / 68 / 67 | 0 | −2,254 | +22,745 |
+| Longest | 777,162 | 761,620 | +15,542 | 142 / 87 / 27 | +21.5 | −467 | +14,817 |
+
+Relative to the second queue, total gains were 16,276 and 39,972 bytes
+respectively. Both positive gaps over uniform survive dropping the single
+best pool in each row. The median shuffled pool tied. The worst losses
+were on seeds 43253 and 43252, respectively. No guarantee extends to
+another distribution or to a particular batch.
+
+To reproduce this comparison with uniform sampling, choose a new path.
+
+```sh
+python3 -BS -m experiments.measurement_trial.run --start 43000 --count 256 --output /tmp/measurement-confirmation.json
+```

@@ -9,8 +9,8 @@ from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from decision_workshop import check, experiment, measure
-from decision_workshop.core import digest
+from decision_workshop import check, contracts, experiment, lab, measure, observations
+from decision_workshop.core import digest, predict
 from decision_workshop.portable import export_python
 from decision_workshop.table import read_table
 from workshop import message_example as example, store
@@ -135,12 +135,16 @@ def _plan(body):
     project = body["project"]
     _call(measure.inspect_training, project, 0)
     _separate(project, project["cases"])
-    return _call(experiment.plan, project, body["budget"], body["added"])
+    ref = None
+    if "parent" in body:
+        parent = _read(body["parent"])["frozen"]
+        ref = _call(experiment.reference, parent, project)
+    return _call(experiment.plan, project, body["budget"], body["added"], ref)
 
 
 @router.post("/search")
 def search(body=Depends(_body)):
-    _require(body, "project", "budget", "added")
+    _require(body, "project", "budget", "added", *(["parent"] if "parent" in body else []))
     proposal = _plan(body)
     return dict(sha256=proposal["sha256"], sweep=proposal["sweep"], without=proposal["without"])
 
@@ -149,7 +153,9 @@ def _summary(item):
     frozen = item["frozen"]
     proposal = frozen["proposal"]
     choice = next(t for t in proposal["sweep"]["trials"] if t["id"] == frozen["choice"])
-    return dict(key=frozen["sha256"], created_at=item["created_at"],
+    ref = proposal["parent"]["reference"] if "parent" in proposal else None
+    return dict(key=frozen["sha256"], parent=ref["key"] if ref else None,
+                created_at=item["created_at"],
                 name=proposal["project"]["task"]["name"], choice=choice["name"],
                 checked=item["receipt"] is not None)
 
@@ -174,7 +180,8 @@ def get_run(key: str):
 
 @router.post("/freeze")
 def freeze(body=Depends(_body)):
-    _require(body, "project", "budget", "added", "choice", "sha256")
+    _require(body, "project", "budget", "added", "choice", "sha256",
+             *(["parent"] if "parent" in body else []))
     proposal = _plan(body)
     if body["sha256"] != proposal["sha256"]:
         raise HTTPException(409, "The inputs or results changed. Compare the rules again.")
@@ -204,7 +211,10 @@ def _batch(project, body):
     _require(body, "sample")
     if body["sample"] is not True or not example.matches(project):
         raise HTTPException(422, "This project needs a new batch from you.")
-    return example.fresh("batch-" + secrets.token_hex(8))
+    earlier = (row for item in _runs() if item["receipt"]
+               and item["frozen"]["proposal"]["project"]["task"] == project["task"]
+               for row in item["receipt"]["cases"])
+    return _call(example.new_batch, secrets.token_hex, earlier)
 
 
 @router.post("/runs/{key}/check")
@@ -237,3 +247,39 @@ def download(key: str, kind: str):
     return Response(data, media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store",
     })
+
+
+@router.post("/runs/{key}/observations")
+def observe(key: str, body=Depends(_body)):
+    _require(body, "text")
+    frozen = _read(key)["frozen"]
+    result = _call(observations.ingest, frozen["proposal"]["project"], frozen["model"], body["text"])
+    return {**_preview(result["project"]), "summary": result["summary"]}
+
+
+def _try(model, body, sample):
+    """A separate scratchpad. No changes to the frozen model, history or score."""
+    if model is None:
+        raise ValueError("There is no trained rule for the original choices.")
+    measurement = None
+    if sample and set(body) == {"text"}:
+        state, measurement = example.typed(body["text"])
+        candidates, current = ["plain", "gzip"], "plain"
+    else:
+        _require(body, "state", "candidates", "incumbent")
+        state, candidates, current = body["state"], body["candidates"], body["incumbent"]
+        lab._validate_features(model["task"], state)
+        contracts.validate_candidates(model["task"], candidates)
+        if current not in candidates:
+            raise ValueError("Include the original choice among the available actions.")
+    path = []
+    result = predict(model, state, candidates, tree_path=path)
+    action = result["action"] if result["action"] is not None else current
+    return dict(state=state, action=action, proposed=result["action"], path=path,
+                reasons=result["reasons"], measurement=measurement, model_sha256=model["sha256"])
+
+
+@router.post("/runs/{key}/try")
+def try_rule(key: str, body=Depends(_body)):
+    frozen = _read(key)["frozen"]
+    return _call(_try, frozen["model"], body, example.matches(frozen["proposal"]["project"]))

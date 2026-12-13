@@ -88,3 +88,32 @@ def replay(key):
 
 def fresh(batch):
     return [_case(batch, i, True) for i in range(32)]
+
+
+def typed(text):
+    """Measure exactly the UTF-8 message supplied by the owner without saving it."""
+    if not isinstance(text, str) or not 1 <= len(text) <= 4096:
+        raise ValueError("Enter 1 to 4,096 characters for this local comparison.")
+    payload = text.encode("utf-8")
+    return {"bytes": len(payload), "distinct_bytes": len(set(payload))}, _observe(payload)
+
+
+def new_batch(token, earlier):
+    """Exclude byte-for-byte repeats, including short messages with different IDs."""
+    seen = {_message("message", i) for i in range(32)}
+    for row in earlier:
+        batch, _, number = row["id"].rpartition("-")
+        if batch.startswith("batch-") and len(number) == 2 and number.isascii() and number.isdigit():
+            seen.add(_message(batch, int(number) - 1))
+    cases = []
+    for i in range(32):
+        for _ in range(64):
+            batch = "batch-" + token(8)
+            payload = _message(batch, i)
+            if payload not in seen:
+                seen.add(payload)
+                cases.append(_case(batch, i, True))
+                break
+        else:
+            raise ValueError("Could not find a new message. Use a different project.")
+    return cases

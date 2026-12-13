@@ -167,3 +167,98 @@ def test_group_sensitivity_and_missing_fixed_values():
     assert result["fixed"][1]["paired"] == dict(scored=2, groups=2, net=-8, min_without_one_group=-10)
     cases[1]["group"] = cases[0]["group"]
     assert check.compare(project, cases, None)["fixed"][1]["paired"]["min_without_one_group"] is None
+
+
+def test_export_return_and_compare_to_owner_selected_rule(client, tmp_path):
+    # Deliberately choose a different configuration than the automatic winner.
+    body = prepare(client)
+    model = lock(client, body, choice="constant")
+    key = model["key"]
+    path = f"runs/{key}"
+    frozen = post(client, path + "/check", sample=True).json()
+    prefix = "/api/improve/" + path
+    program = client.get(prefix + "/download/python").content
+    (tmp_path / "decision.py").write_bytes(program)
+    code = """import json, runpy
+record = runpy.run_path("decision.py")["observation"]
+for i in range(3):
+    payload = {"plain": 0, "gzip": 12 if i == 0 else None}
+    print(json.dumps(record("later-" + str(i), "later-day", {"bytes": 60, "distinct_bytes": 9},
+                            ["plain", "gzip"], "plain", payload)))
+"""
+    lines = subprocess.run([sys.executable, "-IS", "-c", code], cwd=tmp_path, check=True,
+                           capture_output=True, text=True).stdout
+    response = post(client, path + "/observations", text=lines)
+    assert response.status_code == 200, response.text
+    batch = response.json()
+    assert batch["summary"]["rows"] == 3 and batch["summary"]["complete"] == 1
+    wrong = lines.replace(model["model"]["sha256"], "0"*64)
+    assert post(client, path + "/observations", text=wrong).status_code == 422
+    group = frozen["receipt"]["cases"][0]["group"]
+    assert post(client, path + "/observations", text=lines.replace("later-day", group)).status_code == 409
+    with pytest.raises(ValueError, match="new observations"):
+        experiment.plan(body["project"], 6, {}, experiment.reference(
+            client.get(prefix + "/download/evidence").json()["frozen"], body["project"]))
+    # New observations and a filled original measurement must both be reversible.
+    project = json.loads(batch["source"])
+    old = next(r for r in project["cases"][:32] if r["values"]["gzip"] is None)
+    project = measure.complete_case(project, old["id"], {"gzip": messages.replay(old["id"])["saved"]})
+    data = dict(project=project, budget=2, added={old["id"]: ["gzip"]}, parent=key)
+    expanded = lock(client, data)
+    assert expanded["parent"] == key
+    assert expanded["without"] is None
+    second = f"runs/{expanded['key']}"
+    cases = messages.fresh("another-batch")
+    checked = post(client, second + "/check", cases=cases).json()
+    compare = checked["receipt"]["comparison"]
+    first_again = check.compare(body["project"], cases, frozen["model"])
+    assert compare["previous"]["cases"] == first_again["cases"]
+    assert compare["vs_previous"]["net"] == compare["net"] - first_again["net"]
+    evidence = client.get("/api/improve/" + second + "/download/evidence").json()
+    assert experiment.reproduce(evidence) == evidence
+    assert client.get(prefix).json() == frozen
+    project["cases"][0]["values"]["gzip"] += 1
+    assert post(client, "search", **data).status_code == 422
+    evidence["frozen"]["proposal"]["parent"]["reference"]["choice"] = "current"
+    with pytest.raises(ValueError, match="previous rule"):
+        experiment.reproduce(evidence)
+
+
+def test_scratchpad_uses_frozen_tree_and_never_changes_the_record(client):
+    body = prepare(client)
+    key = lock(client, body)["key"]
+    route = f"runs/{key}"
+    original = post(client, route + "/check", sample=True).json()
+    files = {p: p.read_bytes() for p in (store.STATE / "experiments").iterdir()}
+    text = "héllo 📀 " * 25
+    probe = post(client, route + "/try", text=text).json()
+    assert probe["state"] == {"bytes": len(text.encode()), "distinct_bytes": len(set(text.encode()))}
+    assert probe["measurement"]["saved"] == len(text.encode()) - len(gzip.compress(
+        text.encode(), compresslevel=6, mtime=0))
+    assert probe["measurement"]["round_trip"]
+    assert probe["model_sha256"] == original["model"]["sha256"]
+    results = []
+    for row in original["receipt"]["cases"]:
+        payload = {k: row[k] for k in ("state", "incumbent", "candidates")}
+        response = post(client, route + "/try", **payload).json()
+        results.append(response["action"])
+    assert results == [r["action"] for r in original["receipt"]["comparison"]["cases"]]
+    restricted = dict(state=probe["state"], candidates=["plain"], incumbent="plain")
+    assert post(client, route + "/try", **restricted).json()["action"] == "plain"
+    for bad in ({"text": ""}, {"text": "x"*4097}, dict(restricted, incumbent="gzip")):
+        assert post(client, route + "/try", **bad).status_code == 422
+    assert client.get("/api/improve/" + route).json() == original
+    assert files == {p: p.read_bytes() for p in (store.STATE / "experiments").iterdir()}
+
+
+def test_fresh_messages_exclude_raw_duplicates_even_with_new_ids():
+    tokens = iter(["earlier", "earlier"] + [str(n) for n in range(80)])
+    prior = messages.fresh("batch-earlier")
+    fresh = messages.new_batch(lambda _: next(tokens), prior)
+
+    def raw(row):
+        batch, n = row["id"].rsplit("-", 1)
+        return messages._message(batch, int(n)-1)
+
+    assert len({raw(row) for row in fresh}) == 32
+    assert not set(map(raw, fresh)) & set(map(raw, prior + messages.project()["cases"]))

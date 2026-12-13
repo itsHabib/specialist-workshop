@@ -24,14 +24,51 @@ def _without(project, added):
     return before
 
 
-def plan(project, budget, added):
-    """Fit the recommended tree with and without this round's measurements."""
+def reference(frozen, project):
+    """Describe how to recover the exact earlier inputs from an expanded project.
+
+    Carry one direct predecessor, without nesting reports or copying its check data.
+    A round can fill blanks or append new observations, never rewrite earlier data.
+    """
+    prior = frozen["proposal"]
+    original = prior["project"]
+    hidden = {}
+    for old, new in zip(original["cases"], project["cases"]):
+        labels = [key for key, value in old["values"].items()
+                  if value is None and new["values"].get(key) is not None]
+        if labels:
+            hidden[old["id"]] = labels
+    return dict(key=frozen["sha256"], count=len(original["cases"]), hidden=hidden,
+                input_sha256=core.digest(original), choice=frozen["choice"],
+                model_sha256=frozen["model"]["sha256"] if frozen["model"] else None)
+
+
+def _previous(project, ref):
+    count = ref["count"]
+    if type(count) is not int or not 0 < count <= len(project["cases"]):
+        raise ValueError("Keep every earlier observation in the new project.")
+    if count == len(project["cases"]) and not ref["hidden"]:
+        raise ValueError("Add new observations before comparing with this version.")
+    before = _without(dict(project, cases=project["cases"][:count]), ref["hidden"])
+    if core.digest(before) != ref["input_sha256"]:
+        raise ValueError("Keep the previous inputs, choices and measured values unchanged.")
+    model = fit_trial(before, ref["choice"])
+    if (model["sha256"] if model else None) != ref["model_sha256"]:
+        raise ValueError("The previous rule could not be reproduced.")
+    return model
+
+
+def plan(project, budget, added, parent=None):
+    """Fit a candidate and recover its comparison from training data alone."""
     sweep = search(project, budget)
     if not sweep["folds"]:
         raise ValueError(sweep["reason"])
-    previous = search(_without(project, added), budget) if added else None
+    before = _without(project, added)
+    previous = search(before, budget) if added and parent is None else None
     proposal = dict(format="decision-experiment/1", project=deepcopy(project), budget=budget,
                     added=deepcopy(added), sweep=sweep, without=previous)
+    if parent is not None:
+        proposal["parent"] = dict(reference=deepcopy(parent), model=_previous(project, parent))
     return {**proposal, "sha256": core.digest(proposal)}
 
 
@@ -48,7 +85,7 @@ def freeze(proposal, choice):
 def grade(frozen, cases):
     """A later batch can measure a frozen choice, never retrain it."""
     proposal = frozen["proposal"]
-    prior = proposal["without"]
+    prior = proposal.get("parent") or proposal["without"]
     comparison = check.compare(proposal["project"], cases, frozen["model"],
                                previous=prior["model"] if prior else None,
                                include_previous=prior is not None)
@@ -61,7 +98,8 @@ def reproduce(bundle):
     try:
         original = bundle["frozen"]
         source = original["proposal"]
-        proposal = plan(source["project"], source["budget"], source["added"])
+        ref = source["parent"]["reference"] if "parent" in source else None
+        proposal = plan(source["project"], source["budget"], source["added"], ref)
         locked = freeze(proposal, original["choice"])
         receipt = grade(locked, bundle["receipt"]["cases"]) if bundle["receipt"] is not None else None
     except (TypeError, KeyError) as exc:

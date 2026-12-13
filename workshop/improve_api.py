@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from decision_workshop import check, contracts, experiment, lab, measure, observations
 from decision_workshop.core import digest, numeric_ranges, predict
 from decision_workshop.portable import export_python
-from decision_workshop.table import add_inputs, read_table
+from decision_workshop.table import add_inputs, read_choices, read_table
 from workshop import message_example as example, store
 from workshop.lab_api import _body, _encoded, _require
 
@@ -176,11 +176,28 @@ def _summary(item):
                 checked=item["receipt"] is not None)
 
 
+def _comparisons(item):
+    """The original check stays readable even if an extra file becomes damaged."""
+    results = []
+    if item["receipt"]:
+        folder = _root() / "comparisons" / item["frozen"]["sha256"]
+        for path in sorted(folder.glob("*.json")):
+            try:
+                sheet = store.read_json(path)
+                if digest(sheet) != path.stem:
+                    raise ValueError("Bad comparison digest.")
+                results.append(dict(sheet=sheet, result=check.additional(item["receipt"], sheet)))
+            except (ValueError, TypeError, OSError):
+                results.append(dict(error=f"Could not read comparison {path.stem[:12]}."))
+    return results
+
+
 def _view(item):
     frozen = item["frozen"]
     project = frozen["proposal"]["project"]
     return dict(**_summary(item), source=_encoded(project).decode(), sample=example.matches(project),
                 model=frozen["model"], sweep=frozen["proposal"]["sweep"], receipt=item["receipt"],
+                comparisons=_comparisons(item),
                 budget=frozen["proposal"]["budget"], ranges=_ranges(project),
                 conflicts=measure.inspect_training(project, 0)["conflicts"],
                 without=frozen["proposal"]["without"], added=frozen["proposal"]["added"])
@@ -250,6 +267,30 @@ def verify(key: str, body=Depends(_body)):
         _separate(project, cases, testing=True)
         item["receipt"] = receipt
         store.atomic_json(_path(key), item)
+    return _view(item)
+
+
+@router.post("/runs/{key}/comparisons")
+def compare_strategy(key: str, body=Depends(_body)):
+    _require(body, "name", "text")
+    with _lock:
+        item = _read(key)
+        receipt = item["receipt"]
+        if not receipt:
+            raise HTTPException(409, "Finish the fresh check before comparing strategies.")
+        sheet = dict(name=body["name"], choices=_call(read_choices, body["text"]),
+                     receipt_sha256=receipt["sha256"])
+        _call(check.additional, receipt, sheet)
+        path = _root() / "comparisons" / key / (digest(sheet) + ".json")
+        name = lab._name(sheet["name"], "name")
+        for prior in _comparisons(item):
+            if "sheet" in prior and lab._name(prior["sheet"]["name"], "name") == name:
+                if sheet == prior["sheet"]:
+                    return _view(item)
+                raise HTTPException(409, "Use a distinct name for different choices.")
+        if path.exists():
+            raise HTTPException(409, "This saved comparison is damaged.")
+        store.atomic_json(path, sheet)
     return _view(item)
 
 

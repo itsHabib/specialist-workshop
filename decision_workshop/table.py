@@ -136,3 +136,20 @@ def add_inputs(project, text):
         raise ValueError(f"Missing inputs for case {next(iter(pending))!r}. Include every case once.")
     _training_cases(updated)
     return updated
+
+
+def read_choices(text):
+    """An outside strategy supplies actions only. Scores come from the saved check."""
+    rows = _rows(text)
+    if next(rows, []) != ["id", "choice"]:
+        raise ValueError("Use exactly two columns, id and choice.")
+    choices = {}
+    for n, row in enumerate(rows, 2):
+        if len(row) != 2 or not all(row):
+            raise ValueError(f"Row {n} needs a case ID and one choice.")
+        if row[0] in choices:
+            raise ValueError(f"Repeated ID on row {n}. Include each case once.")
+        if len(choices) >= 1000:
+            raise ValueError("Use at most 1000 cases.")
+        choices[row[0]] = row[1]
+    return choices

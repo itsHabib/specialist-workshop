@@ -411,3 +411,68 @@ def test_new_fact_replays_old_schema_and_preserves_all_existing_evidence(client)
     assert old["reference"]["new_inputs"] == ["urgent"]
     assert old["model"] == first["model"] and "urgent" not in old["model"]["task"]["features"]
     assert client.get("/api/improve/" + route).json() == before
+
+
+def test_owner_comparison_only_reuses_measured_results_and_preserves_first_check(client, tmp_path):
+    head = "id,group,split,current,number:words,value:short,value:long\n"
+    train = head + "a,one,train,long,30,5,3\nb,two,train,long,100,1,3"
+    project = json.loads(post(client, "open", name="Reading", unit="points", text=train).json()["source"])
+    frozen = lock(client, dict(project=project, added={}, budget=2), choice="current")
+    path = "runs/" + frozen["key"]
+    endpoint = path + "/comparisons"
+    name = "Use short first"
+    table = "id,choice\ny,long\nx,short"
+    assert post(client, endpoint, name=name, text=table).status_code == 409
+    cases = head + "x,three,check,long,10,6,1\ny,four,check,long,30,,1"
+    original = post(client, path + "/check", text=cases).json()
+    evidence = "/api/improve/" + path + "/download/evidence"
+    unchanged = client.get(evidence).content
+    for wrong in ("id,choice,value\nx,long,30\ny,long,50", "id,choice\nx,short",
+                  table + "\nx,short", table + "\nz,short", table.replace("x,", "X,"),
+                  table.replace("x,short", "x,other"), "id,choice\nx,short\ny,"):
+        assert post(client, endpoint, name=name, text=wrong).status_code == 422
+    assert post(client, endpoint, name=" ", text=table).status_code == 422
+    result = post(client, endpoint, name=name, text=table).json()
+    assert result["receipt"] == original["receipt"]
+    addition, = result["comparisons"]
+    paired = addition["result"]["paired"]
+    assert paired == dict(net=5, groups=2, min_without_one_group=0, scored=2)
+    assert addition["result"]["biggest"] == dict(id="x", choice="short", saved="long", gain=5)
+    sheet = addition["sheet"]
+    assert sheet["receipt_sha256"] == original["receipt"]["sha256"]
+    with pytest.raises(ValueError, match="different check"):
+        check.additional(original["receipt"], dict(sheet, receipt_sha256="different"))
+    assert post(client, endpoint, name=name, text="id,choice\nx,short\ny,long").json() == result
+    partial = table.replace("y,long", "y,short")
+    assert post(client, endpoint, name=name.upper(), text=partial).status_code == 409
+    revised = post(client, endpoint, name="Always short", text=partial).json()
+    trial, = [c["result"] for c in revised["comparisons"] if c["sheet"]["name"] == "Always short"]
+    assert (trial["paired"]["scored"], trial["wins"], trial["ties"], trial["losses"]) == (1, 1, 0, 0)
+    assert client.get("/api/improve/" + path).json() == revised
+    assert client.get(evidence).content == unchanged
+    assert post(client, path + "/check", text=cases).status_code == 409
+    bundle, choices = tmp_path / "bundle.json", tmp_path / "choices.json"
+    bundle.write_bytes(unchanged)
+    choices.write_text(json.dumps(sheet))
+    report = subprocess.run([sys.executable, "-BS", "-m", "decision_workshop.experiment", str(bundle),
+                             "--compare", str(choices)], text=True, capture_output=True, check=True)
+    assert json.loads(report.stdout)["additional"] == dict(name=name, **addition["result"])
+    folder = store.STATE / "experiments" / "comparisons" / frozen["key"]
+    next(folder.glob("*.json")).write_text("bad")
+    restored = client.get("/api/improve/" + path).json()
+    assert sum("error" in row for row in restored["comparisons"]) == 1
+    assert restored["receipt"] == original["receipt"]
+
+
+def test_extra_strategy_preserves_unknowns_and_offered_choices():
+    project = messages.project()
+    cases = messages.fresh("other")[:2]
+    cases[0].update(candidates=["plain"], values={"plain": 0})
+    cases[1]["values"]["gzip"] = None
+    receipt = dict(cases=cases, comparison=check.compare(project, cases, None), sha256="checked")
+    sheet = dict(name="Mix", receipt_sha256="checked", choices={r["id"]: "gzip" for r in cases})
+    with pytest.raises(ValueError, match="available"):
+        check.additional(receipt, sheet)
+    sheet["choices"][cases[0]["id"]] = "plain"
+    extra = check.additional(receipt, sheet)
+    assert extra["ties"] == 1 and extra["paired"]["scored"] == 1 and extra["biggest"] is None

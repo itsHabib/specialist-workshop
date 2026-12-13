@@ -135,9 +135,13 @@ def main():
 
     parser = argparse.ArgumentParser(description=main.__doc__)
     parser.add_argument("evidence", help="Path to the downloaded experiment JSON")
+    parser.add_argument("--compare", help="Optional saved strategy choices JSON for this exact check")
     args = parser.parse_args()
     try:
         rebuilt = reproduce(read_json(args.evidence))
+        if args.compare:
+            sheet = read_json(args.compare)
+            additional = check.additional(rebuilt["receipt"], sheet)
     except (ValueError, RecursionError) as exc:
         parser.exit(1, f"Could not reproduce the experiment. {exc}\n")
     frozen, receipt = rebuilt["frozen"], rebuilt["receipt"]
@@ -149,6 +153,8 @@ def main():
         result.update(total=report["total"], scored=report["scored"], net=report["net"],
                       groups=report["groups"], fixed=report["fixed"],
                       vs_previous=report.get("vs_previous"))
+    if args.compare:
+        result["additional"] = dict(name=sheet["name"], **additional)
     print(json.dumps(result, indent=2, allow_nan=False))
 
 

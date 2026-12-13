@@ -3,7 +3,7 @@
 from collections import defaultdict
 from fractions import Fraction
 
-from . import core, lab
+from . import contracts, core, lab
 from .outcomes import _report_number
 
 
@@ -95,11 +95,11 @@ def _paired(cases, first, baseline):
     by_group = defaultdict(Fraction)
     scored = 0
     for case, a, b in zip(cases, first["cases"], baseline["cases"], strict=True):
-        if a["delta"] is None or b["delta"] is None:
+        left, right = case["values"][a["action"]], case["values"][b["action"]]
+        if left is None or right is None:
             continue
         scored += 1
-        by_group[case["group"]] += (Fraction(case["values"][a["action"]])
-                                   - Fraction(case["values"][b["action"]]))
+        by_group[case["group"]] += Fraction(left) - Fraction(right)
     net = sum(by_group.values(), Fraction())
     # Leave one whole group out. A negative minimum flags a fragile positive total.
     return dict(scored=scored, groups=len(by_group), net=_number(net) if scored else None,
@@ -124,3 +124,40 @@ def compare(project, cases, model, *, previous=None, include_previous=False):
         result["vs_previous"] = _paired(cases, actual, earlier)
         result["previous"] = earlier
     return result
+
+
+def additional(receipt, sheet):
+    """Score an outside strategy over the frozen choice on the same checked rows."""
+    if receipt is None:
+        raise ValueError("Finish the fresh check before adding another comparison.")
+    contracts._fields(sheet, ("name", "receipt_sha256", "choices"), "comparison")
+    lab._name(sheet["name"], "Strategy name")
+    if sheet["receipt_sha256"] != receipt["sha256"]:
+        raise ValueError("These choices belong to a different check.")
+    choices = sheet["choices"]
+    contracts._object(choices, "choices")
+    cases, saved = receipt["cases"], receipt["comparison"]
+    if set(choices) != {c["id"] for c in cases}:
+        raise ValueError("Include every checked case ID exactly once, with no extra IDs.")
+    wins = losses = ties = 0
+    biggest = None
+    actions = []
+    for case, row in zip(cases, saved["cases"], strict=True):
+        choice = choices[case["id"]]
+        if choice not in case["candidates"]:
+            raise ValueError(f"Use an available choice for {case['id']!r}.")
+        values = case["values"]
+        current = row["action"]
+        known = values[choice] is not None and values[current] is not None
+        actions.append(dict(action=choice))
+        if known:
+            gain = Fraction(values[choice]) - Fraction(values[current])
+            wins += gain > 0
+            losses += gain < 0
+            ties += gain == 0
+            if gain and (biggest is None or abs(gain) > abs(biggest["gain"])):
+                biggest = dict(id=case["id"], choice=choice, saved=current, gain=gain)
+    if biggest:
+        biggest["gain"] = _number(biggest["gain"])
+    paired = _paired(cases, dict(cases=actions), saved)
+    return dict(paired=paired, wins=wins, losses=losses, ties=ties, biggest=biggest)

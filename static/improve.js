@@ -142,13 +142,14 @@ function openStudy(result, updates = false, prior = null, pending = null) {
   measurePage();
 }
 
-$("copy").onclick = () => {
-  const url = URL.createObjectURL(new Blob([input.source], {type:"application/json"}));
+function downloadJson(data, filename) {
+  const url = URL.createObjectURL(new Blob([data], {type:"application/json"}));
   const anchor = link("Input data", url);
-  anchor.download = "training-inputs.json";
+  anchor.download = filename;
   anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1500);
-};
+}
+$("copy").onclick = () => downloadJson(input.source,"training-inputs.json");
 $("demo").onclick = () => run(async () => openStudy(await request("example")));
 
 function submit(form, title, action) {
@@ -607,6 +608,41 @@ function laterCases(stats, cases) {
   return section;
 }
 
+function compareDialog() {
+  const [nameBox,name] = field("Strategy name");
+  const [tableBox,table] = field("Choices by case ID","textarea");
+  const first = frozen.receipt.cases[0];
+  table.placeholder = "id,choice\n" + first.id + "," + first.candidates[0] + "\n…";
+  const form = el("form","",note("What would another strategy have chosen? Paste id and choice for each of the " +
+    frozen.receipt.cases.length + " checked cases. Use only information available at decision time."),
+    nameBox,tableBox,note("This uses the same outcomes again. The original check stays unchanged. Confirm any new idea on fresh cases."));
+  submit(form,"Compare on the same cases",async () => {
+    showSnapshot(await request("runs/"+frozen.key+"/comparisons",{name:name.value.trim(),text:table.value}));
+  });
+  pop("Compare another strategy",form);
+}
+
+function strategyCard(item,total) {
+  if (item.error) return el("p","caution",item.error);
+  const {sheet, result} = item;
+  const {paired, biggest} = result;
+  const card = div("card strategy", el("p","kicker","Additional comparison · Same checked cases"),
+    div("line",el("h2","",sheet.name),button("Choices ↓",() =>
+      downloadJson(JSON.stringify(sheet),"choices-"+frozen.key.slice(0,12)+".json"),"")),
+    div("quantity",score(paired.net)," " + project.unit + " vs. saved choice"),
+    note(paired.scored + " of " + total + " scored · " + count(result.wins,"win") + " · " +
+      count(result.losses,"loss","losses") + " · " + count(result.ties,"tie")));
+  if (paired.scored !== total) card.append(note("Some results are unknown. This comparison only counts cases with both outcomes."));
+  else card.append(sensitivity(paired) || "");
+  if (biggest) {
+    const source = frozen.receipt.cases.find(c => c.id === biggest.id);
+    card.append(fold("Largest difference · " + n(biggest.gain,true),
+      note(biggest.id + " · Saved choice " + biggest.saved + " · " + sheet.name + " chose " + biggest.choice),
+      facts(source.state), values(source)));
+  }
+  return card;
+}
+
 function resultsPage() {
   const {comparison: stats, cases} = frozen.receipt;
   const worse = stats.fixed.filter(c => c.paired.scored === stats.total && c.paired.net < 0)
@@ -638,7 +674,13 @@ function resultsPage() {
       verdict = "Removing any one group still leaves a gain over the previous version.";
     }
   }
-  page(3,title, count(stats.total,"new case") + " across " + count(stats.groups,"group") + ". " + verdict);
+  const other = frozen.comparisons.filter(c => c.result?.paired.scored === stats.total && c.result.paired.net > 0)
+    .sort((a,b) => b.result.paired.net - a.result.paired.net)[0];
+  if (other) {
+    title = "Another strategy beat the saved choice.";
+    verdict = "“" + other.sheet.name + "” scored higher on the same cases. Try it on a fresh batch before switching.";
+  }
+  page(3,title, count(stats.total,other ? "checked case" : "new case") + " across " + count(stats.groups,"group") + ". " + verdict);
   const right = div("card progress pick",el("p","kicker",frozen.limit_range ? "Local copy · Range limits on" : "Local copy"),el("h2","",frozen.choice));
   const url = "/api/improve/runs/" + frozen.key + "/";
   if (frozen.model) {
@@ -662,6 +704,9 @@ function resultsPage() {
         "Your choice saved " + n(Math.abs(gzip.paired.net)) + (gzip.paired.net > 0 ? " more" : " fewer") +
         " bytes than always using gzip. This check excludes processing time."));
   }
+  const reports = other ? [other,...frozen.comparisons.filter(c => c !== other)] : frozen.comparisons;
+  for (const item of reports) view.append(strategyCard(item,stats.total));
+  chart.append(div("actions",button("Compare another strategy",compareDialog)));
   view.append(div("split",feedback(stats),right));
   if (frozen.model) view.append(probe(cases,stats));
   view.append(chart,laterCases(stats,cases));

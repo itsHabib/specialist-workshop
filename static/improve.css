@@ -176,3 +176,7 @@ footer button, footer a { padding: 0; font-size: 13px; }
 }
 .more { margin-top: 16px; }
 .more .actions { margin: 12px 0 0; }
+.strategy { margin-bottom: 16px; }
+.strategy button { flex-shrink: 0; }
+.strategy .quantity { margin-block: 5px; }
+.strategy .quantity strong { font-size: 36px; }

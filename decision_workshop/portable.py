@@ -4,7 +4,10 @@ import hashlib
 import inspect
 import json
 
-from . import contracts, core, tree
+from . import contracts, core, lab, tree
+
+
+OBSERVATION_FORMAT = "decision-observation-v1"
 
 
 def _validate_tree(node, features, categories, labels, depth=0):
@@ -66,7 +69,7 @@ def _inference_data(model):
     }
 
 
-_HEADER = '''"""Use this fitted tree to choose among the actions available now.
+_HEADER = '''r"""Use this fitted tree to choose among the actions available now.
 
 Save as decision.py alongside your program. Inspect FEATURES for the required
 state fields and types and LABELS for the action names. In your program, use
@@ -78,12 +81,27 @@ state fields and types and LABELS for the action names. In your program, use
 
 A missing (None) or empty candidate list keeps the current action. Otherwise
 include the current action in the list. A fallback has proposed=None.
-Keep this file private if the field names, categories or tree are sensitive.
+
+To bring new training data back to Decision Lab, use the same inputs and
+record only measured values, in the original units (larger is better).
+Supply a unique case ID, a new group shared by related cases, the actions
+actually offered and at least the current action's measured value.
+
+    import json
+    from decision import observation
+    row = observation(case_id, group, state, available_actions, current_action,
+                      {current_action: measured_value})
+    line = json.dumps(row, allow_nan=False) + "\\n"
+
+Save one line per observation in a private JSONL file if you want to import
+it. Omitted alternatives stay unknown. This module writes nothing. Keep
+check cases separate from training. The tree and observations may be sensitive.
 """
 
 import hashlib
 import json
 import math
+import unicodedata
 
 '''
 
@@ -103,6 +121,19 @@ def decide(state, candidates, incumbent):
     proposed = decision["action"]
     return {"action": proposed if proposed is not None else incumbent,
             "proposed": proposed, "reasons": decision["reasons"], "model_sha256": _MODEL["sha256"]}
+
+
+def observation(case_id, group, state, candidates, incumbent, values):
+    """Return a training record with a replayable decision and measured values."""
+    decision = decide(state, candidates, incumbent)
+    if not candidates:
+        raise ValueError("Record the actions actually offered, including the incumbent")
+    _fields(values, (incumbent,), "values", optional=candidates)
+    case = {"id": case_id, "group": group, "split": "train",
+            "state": dict(state), "candidates": list(candidates), "incumbent": incumbent,
+            "values": {label: values.get(label) for label in candidates}}
+    _validate_case(_MODEL["task"], case, set(), {})
+    return {"format": OBSERVATION_FORMAT, **decision, "case": case}
 '''
 
 
@@ -113,6 +144,9 @@ def export_python(model) -> str:
     checksum = hashlib.sha256(payload.encode("ascii")).hexdigest()
     # Only a quoted JSON string crosses from the model into Python source.
     setup = f'''ALGORITHM = {core.ALGORITHM!r}
+OBSERVATION_FORMAT = {OBSERVATION_FORMAT!r}
+_CASE_FIELDS = {lab._CASE_FIELDS!r}
+_MAX_NUMBER = {lab._MAX_NUMBER!r}
 _PAYLOAD = {payload!r}
 if hashlib.sha256(_PAYLOAD.encode("ascii")).hexdigest() != {checksum!r}:
     raise ValueError("exported tree digest mismatch")
@@ -123,6 +157,7 @@ _MODEL = json.loads(_PAYLOAD)
     functions = (
         contracts._object, contracts._fields, contracts._string, contracts._strings,
         contracts._check_state, contracts._check_candidates,
+        lab._number, lab._name, lab._text, lab._validate_features, lab._validate_case,
         tree._goes_left, tree.predict_counts, core.validate_min_score,
         core.decision_min_score, core.predict,
     )

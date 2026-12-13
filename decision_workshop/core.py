@@ -160,7 +160,7 @@ def load_model(path):
     return model
 
 
-def predict(model, state, candidates, *, min_score=None):
+def predict(model, state, candidates, *, min_score=None, tree_path=None):
     """Apply the supplied or saved cutoff and check the preference against the current candidates."""
     task = model["task"]
     validate_state(task, state)
@@ -169,7 +169,7 @@ def predict(model, state, candidates, *, min_score=None):
     min_score = decision_min_score(model, min_score)
     labels = task["labels"]
     if model["algorithm"] == ALGORITHM:
-        counts = predict_counts(model["tree"], state)
+        counts = predict_counts(model["tree"], state, path=tree_path)
         total = sum(counts.values())
         scores = {label: counts.get(label, 0) / total for label in labels}
         details = {"leaf_counts": counts}

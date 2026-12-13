@@ -58,6 +58,15 @@ def _validate_project(project):
         _text(description, "description")
 
 
+def _validate_features(task, state):
+    validate_state(task, state)
+    for feature, value in state.items():
+        if task["features"][feature] == "number":
+            _number(value, f"state.{feature}")
+        elif isinstance(value, str):
+            _text(value, f"state.{feature}")
+
+
 def _validate_case(task, case, ids, groups):
     _fields(case, _CASE_FIELDS, "case")
     key = _name(case["id"], "id")
@@ -73,12 +82,7 @@ def _validate_case(task, case, ids, groups):
     if previous[0] != case["group"]:
         raise ValueError(f"Use one spelling for group {previous[0]!r}")
 
-    validate_state(task, case["state"])
-    for feature, value in case["state"].items():
-        if task["features"][feature] == "number":
-            _number(value, f"state.{feature}")
-        elif isinstance(value, str):
-            _text(value, f"state.{feature}")
+    _validate_features(task, case["state"])
     validate_candidates(task, case["candidates"])
     _fields(case["values"], case["candidates"], "values")
     for label, value in case["values"].items():
@@ -94,7 +98,8 @@ def _report(model, dev, identifier, name):
     counts = Counter()
     net = Fraction()
     for case in dev:
-        decision = core.predict(model, case["state"], case["candidates"])
+        path = []
+        decision = core.predict(model, case["state"], case["candidates"], tree_path=path)
         proposed, current = decision["action"], case["incumbent"]
         values = case["values"]
         reasons = decision["reasons"]
@@ -110,16 +115,14 @@ def _report(model, dev, identifier, name):
             status = "win" if delta > 0 else "loss" if delta < 0 else "tie"
         counts[status] += 1
         cases.append({"id": case["id"], "current": current, "proposed": proposed,
-                      "status": status, "delta": delta, "reasons": reasons})
+                      "status": status, "delta": delta, "reasons": reasons, "path": path})
     return {"id": identifier, "name": name, "model": model, "cases": cases,
             "wins": counts["win"], "losses": counts["loss"], "ties": counts["tie"],
             "fallbacks": counts["fallback"], "unknown": counts["unknown"],
             "net": _number(_report_number(net, "net"), "net")}
 
 
-def evaluate(project):
-    """Use complete training outcomes only. Neither comparison selects a policy."""
-    _validate_project(project)
+def _partition(project):
     task = project["task"]
     ids, groups = set(), {}
     train, dev = [], []
@@ -139,9 +142,36 @@ def evaluate(project):
         raise ValueError("Add at least one train case with a known value for every candidate")
     if not dev:
         raise ValueError("Add at least one dev case in a separate group")
+    return train, dev, skipped
+
+
+def _fit(task, train):
     rows = outcome_labels(task, train)
-    reports = []
     for identifier, name, depth in (("simple", "Simple tree", 1), ("deep", "Deeper tree", 5)):
         model = core.train(task, rows, max_depth=depth, min_leaf=2)
-        reports.append(_report(model, dev, identifier, name))
-    return {"training": {"used": len(rows), "skipped": skipped}, "reports": reports}
+        yield identifier, name, model
+
+
+def evaluate(project):
+    """Use complete training outcomes only. Neither comparison selects a policy."""
+    _validate_project(project)
+    train, dev, skipped = _partition(project)
+    reports = [_report(model, dev, key, name) for key, name, model in _fit(project["task"], train)]
+    return {"training": {"used": len(train), "skipped": skipped}, "reports": reports}
+
+
+def try_decision(project, case_id, state):
+    """Change the visible facts of one dev case. No outcomes are inferred or recorded."""
+    _validate_project(project)
+    train, dev, _ = _partition(project)
+    case = next((row for row in dev if row["id"] == case_id), None)
+    if case is None:
+        raise ValueError("Choose a development case to try.")
+    _validate_features(project["task"], state)
+    answers = []
+    for key, name, model in _fit(project["task"], train):
+        path = []
+        prediction = core.predict(model, state, case["candidates"], tree_path=path)
+        answers.append(dict(id=key, name=name, path=path, proposed=prediction["action"],
+                            reasons=prediction["reasons"], model_sha256=model["sha256"]))
+    return answers

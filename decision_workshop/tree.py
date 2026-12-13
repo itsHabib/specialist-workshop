@@ -137,11 +137,13 @@ def feature_diagnostics(features, practice, tree):
     return {"split_features": sorted(used), "warnings": warnings}
 
 
-def predict_counts(tree: dict, state: dict) -> dict:
-    """Return the unsmoothed label counts at the leaf reached by state."""
+def predict_counts(tree: dict, state: dict, *, path=None) -> dict:
+    """Return leaf counts. Optionally record each branch taken in the supplied list."""
     node = tree
     while "counts" not in node:
         value = state[node["feature"]]
         branch = "left" if _goes_left(value, node["op"], node["value"]) else "right"
+        if path is not None:
+            path.append(branch)
         node = node[branch]
     return dict(node["counts"])

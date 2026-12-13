@@ -1,0 +1,49 @@
+{
+  "task": {
+    "name": "next_check",
+    "version": "1.0",
+    "question": "Can we skip the full check?",
+    "features": {
+      "change": "category",
+      "files": "number",
+      "recent_failure": "boolean"
+    },
+    "labels": [
+      "focused",
+      "full"
+    ],
+    "descriptions": {
+      "focused": "Run only the tests for changed files",
+      "full": "Run every test"
+    }
+  },
+  "unit": "minutes saved",
+  "cases": [
+    {"id": "train-01", "group": "run-train-01", "split": "train", "state": {"change": "logic", "files": 1, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 4, "full": 0}},
+    {"id": "train-02", "group": "run-train-02", "split": "train", "state": {"change": "logic", "files": 2, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 5, "full": 0}},
+    {"id": "train-03", "group": "run-train-03", "split": "train", "state": {"change": "style", "files": 3, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 3, "full": 0}},
+    {"id": "train-04", "group": "run-train-04", "split": "train", "state": {"change": "logic", "files": 4, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 5, "full": 0}},
+    {"id": "train-05", "group": "run-train-05", "split": "train", "state": {"change": "logic", "files": 5, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 4, "full": 0}},
+    {"id": "train-06", "group": "run-train-06", "split": "train", "state": {"change": "style", "files": 2, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 3, "full": 0}},
+    {"id": "train-07", "group": "run-train-07", "split": "train", "state": {"change": "logic", "files": 4, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 3, "full": 0}},
+    {"id": "train-08", "group": "run-train-08", "split": "train", "state": {"change": "logic", "files": 1, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -9, "full": 0}},
+    {"id": "train-09", "group": "run-train-09", "split": "train", "state": {"change": "style", "files": 3, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -7, "full": 0}},
+    {"id": "train-10", "group": "run-train-10", "split": "train", "state": {"change": "logic", "files": 5, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -5, "full": 0}},
+    {"id": "train-11", "group": "run-train-11", "split": "train", "state": {"change": "logic", "files": 6, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -7, "full": 0}},
+    {"id": "train-12", "group": "run-train-12", "split": "train", "state": {"change": "style", "files": 7, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -6, "full": 0}},
+    {"id": "train-13", "group": "run-train-13", "split": "train", "state": {"change": "logic", "files": 8, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -8, "full": 0}},
+    {"id": "train-14", "group": "run-train-14", "split": "train", "state": {"change": "logic", "files": 9, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -5, "full": 0}},
+    {"id": "train-15", "group": "run-train-15", "split": "train", "state": {"change": "style", "files": 8, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -5, "full": 0}},
+    {"id": "train-16", "group": "run-train-16", "split": "train", "state": {"change": "logic", "files": 10, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -9, "full": 0}},
+    {"id": "copy-edit", "group": "run-copy-edit", "split": "dev", "state": {"change": "style", "files": 1, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 4, "full": 0}},
+    {"id": "retry", "group": "run-retry", "split": "dev", "state": {"change": "logic", "files": 2, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -10, "full": 0}},
+    {"id": "layout", "group": "run-layout", "split": "dev", "state": {"change": "style", "files": 3, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 3, "full": 0}},
+    {"id": "rename", "group": "run-rename", "split": "dev", "state": {"change": "logic", "files": 4, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 4, "full": 0}},
+    {"id": "timeout", "group": "run-timeout", "split": "dev", "state": {"change": "logic", "files": 5, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -6, "full": 0}},
+    {"id": "rebuild", "group": "run-rebuild", "split": "dev", "state": {"change": "style", "files": 9, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -7, "full": 0}},
+    {"id": "update", "group": "run-update", "split": "dev", "state": {"change": "logic", "files": 3, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": null, "full": 0}},
+    {"id": "new-theme", "group": "run-new-theme", "split": "dev", "state": {"change": "theme", "files": 4, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 6, "full": 0}},
+    {"id": "links", "group": "run-links", "split": "dev", "state": {"change": "logic", "files": 2, "recent_failure": false}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": 5, "full": 0}},
+    {"id": "cleanup", "group": "run-cleanup", "split": "dev", "state": {"change": "style", "files": 7, "recent_failure": true}, "candidates": ["focused", "full"], "incumbent": "full", "values": {"focused": -4, "full": 0}}
+  ]
+}

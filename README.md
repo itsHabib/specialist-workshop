@@ -42,6 +42,7 @@ python3 -m venv .venv
 .venv/bin/uvicorn workshop.app:app --host 127.0.0.1 --port 8787
 ```
 
+- Open **[Decision lab](http://127.0.0.1:8787/lab)** to compare two trees against your current choices. [Inspect the losses, add an example, and take the result with you.](docs/DECISION-LAB.md)
 - Open **http://127.0.0.1:8787/cascade** for the interactive **3-Tier Cascade, Counterfactual Repair & `< 50 KB` Edge Compiler Workbench**.
 - Open **http://127.0.0.1:8787/packages** to import task packages (`examples/pcb-clearance-routing.package.json`, `examples/support-intake.package.json`, `examples/roxiq-planning.package.json`, `examples/ci-practice.package.json`), run baselines, inspect errors, and version immutable corrections.
 

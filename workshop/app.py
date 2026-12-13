@@ -18,6 +18,7 @@ from typing import Any
 
 from workshop.domain import Example, Skill, digest, input_key
 from workshop import store
+from workshop.lab_api import router as lab_router
 
 operation_lock = threading.Lock()
 data_lock = threading.Lock()
@@ -46,6 +47,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Specialist Workshop", version="0.1.0", lifespan=lifespan)
+app.include_router(lab_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
 
 

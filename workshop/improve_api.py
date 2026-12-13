@@ -12,7 +12,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 from decision_workshop import check, contracts, experiment, lab, measure, observations
 from decision_workshop.core import digest, numeric_ranges, predict
 from decision_workshop.portable import export_python
-from decision_workshop.table import read_table
+from decision_workshop.table import add_inputs, read_table
 from workshop import message_example as example, store
 from workshop.lab_api import _body, _encoded, _require
 
@@ -182,6 +182,7 @@ def _view(item):
     return dict(**_summary(item), source=_encoded(project).decode(), sample=example.matches(project),
                 model=frozen["model"], sweep=frozen["proposal"]["sweep"], receipt=item["receipt"],
                 budget=frozen["proposal"]["budget"], ranges=_ranges(project),
+                conflicts=measure.inspect_training(project, 0)["conflicts"],
                 without=frozen["proposal"]["without"], added=frozen["proposal"]["added"])
 
 
@@ -267,6 +268,15 @@ def download(key: str, kind: str):
     return Response(data, media_type=media, headers={
         "Content-Disposition": f'attachment; filename="{filename}"', "Cache-Control": "no-store",
     })
+
+
+@router.post("/runs/{key}/inputs")
+def extend_inputs(key: str, body=Depends(_body)):
+    _require(body, "text")
+    project = _read(key)["frozen"]["proposal"]["project"]
+    expanded = _call(add_inputs, project, body["text"])
+    names = sorted(expanded["task"]["features"].keys() - project["task"]["features"].keys())
+    return {**_preview(expanded), "summary": dict(inputs=names, rows=len(project["cases"]))}
 
 
 @router.post("/runs/{key}/observations")

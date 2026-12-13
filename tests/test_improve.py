@@ -375,3 +375,39 @@ def test_spreadsheet_appends_to_original_choice_and_replays_offline(client, tmp_
     file.write_text(json.dumps(data))
     bad = subprocess.run(command, capture_output=True, text=True)
     assert bad.returncode == 1 and "Could not reproduce" in bad.stderr
+
+
+def test_new_fact_replays_old_schema_and_preserves_all_existing_evidence(client):
+    source = ("id,group,split,current,number:items,value:brief,value:full\n" +
+              "\n".join(f"x{i},g{i},train,full,3,{4 if i%2 else -1},0" for i in range(12)))
+    project = json.loads(post(client, "open", text=source, unit="points", name="Summary").json()["source"])
+    first = lock(client, dict(project=project, budget=6, added={}, limit_range=True), "constant")
+    assert len(first["conflicts"]) == 1
+    original = first["key"]
+    route = f"runs/{original}"
+    checked = post(client, route + "/check", text=source.splitlines()[0]+"\nbase,h,check,full,3,-1,0")
+    assert checked.status_code == 200
+    inputs = "id,boolean:urgent\n" + "\n".join(f"x{i},{bool(i%2)}" for i in reversed(range(12)))
+    before = client.get("/api/improve/" + route).json()
+    for bad in (inputs.replace("x1,", "base,"), inputs.replace("urgent", "items"),
+                inputs.replace("boolean:urgent", "value:full")):
+        assert post(client, route + "/inputs", text=bad).status_code == 422
+    update = post(client, route + "/inputs", text=inputs).json()
+    assert update["summary"] == {"rows": 12, "inputs": ["urgent"]}
+    assert not update["info"]["conflicts"]
+    changed = json.loads(update["source"])
+    assert [r["values"] for r in project["cases"]] == [r["values"] for r in changed["cases"]]
+    result = lock(client, dict(project=changed, added={}, parent=original, budget=6, limit_range=True))
+    header = "id,group,split,current,number:items,boolean:urgent,value:brief,value:full\n"
+    fresh = header + "\n".join(f"y{i},later{i},check,full,3,{bool(i%2)},{4 if i%2 else -1},0"
+                                for i in range(6))
+    path = f"runs/{result['key']}"
+    assert post(client, path + "/check", text=header+"z,h,check,full,3,false,-1,0").status_code == 409
+    checked = post(client, path + "/check", text=fresh).json()
+    report = checked["receipt"]["comparison"]
+    assert report["net"] == 12 and report["previous"]["net"] == 9 and report["vs_previous"]["net"] == 3
+    evidence = client.get("/api/improve/" + path + "/download/evidence").json()
+    old = experiment.reproduce(evidence)["frozen"]["proposal"]["parent"]
+    assert old["reference"]["new_inputs"] == ["urgent"]
+    assert old["model"] == first["model"] and "urgent" not in old["model"]["task"]["features"]
+    assert client.get("/api/improve/" + route).json() == before

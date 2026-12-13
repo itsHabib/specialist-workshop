@@ -77,12 +77,16 @@ def _aggregate(cases, choices):
                 cases=rows)
 
 
-def _decisions(model, cases):
+def _decisions(model, cases, *, earlier=False):
     for case in cases:
         if model is None:
             yield case["incumbent"], []
         else:
-            prediction = core.predict(model, case["state"], case["candidates"])
+            state = case["state"]
+            if earlier:
+                # The old policy may predate a newly supplied feature.
+                state = {k: state[k] for k in model["task"]["features"]}
+            prediction = core.predict(model, state, case["candidates"])
             yield prediction["action"], prediction["reasons"]
 
 
@@ -116,7 +120,7 @@ def compare(project, cases, model, *, previous=None, include_previous=False):
     result = dict(total=len(cases), groups=len({c["group"] for c in cases}), **actual,
                   fixed=fixed, vs_current=_paired(cases, actual, original))
     if include_previous:
-        earlier = _aggregate(cases, _decisions(previous, cases))
+        earlier = _aggregate(cases, _decisions(previous, cases, earlier=True))
         result["vs_previous"] = _paired(cases, actual, earlier)
         result["previous"] = earlier
     return result

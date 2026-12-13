@@ -24,6 +24,7 @@ const n = (v, plus = false) => {
 const color = value => value > 0 ? "win" : value < 0 ? "loss" : "";
 const score = value => el("strong", color(value), n(value, true));
 const changes = () => Object.keys(extra).length;
+const count = (num, singular, plural=singular+"s") => n(num) + " " + (num === 1 ? singular : plural);
 function button(title, action, cls = "outline") {
   const node = el("button", cls, title);
   node.type = "button";
@@ -341,7 +342,9 @@ function measurePage() {
   go.disabled = groups < 2 || !useful || !!needUpdate;
   tally.append(note(hint),go);
   const next = nextMeasurement();
-  if (returned) view.append(div("last",bold((returned.table ? "Added " : "Replayed ") + returned.rows + " new observations"),
+  if (returned?.inputs) view.append(div("last",bold("Added " + returned.inputs.map(label).join(", ")),
+    note(returned.rows + " rows matched by ID. All previous measurements stayed the same.")));
+  else if (returned) view.append(div("last",bold((returned.table ? "Added " : "Replayed ") + returned.rows + " new observations"),
     note(returned.complete + " complete · " + (returned.table ? "From your spreadsheet" :
       returned.changed + " choices differed from the original · " + returned.unknown + " unknown · " +
       n(returned.net,true) + " " + project.unit))));
@@ -420,7 +423,8 @@ async function compareRules() {
     const hint = isBest ? sweep.reason : "Your choice differs from the highest-ranked result.";
     selected.replaceChildren(el("p","kicker", isBest ? "Suggested" : "Your choice"),
       el("h2","",row.name),div("quantity",bold(n(row.net,true)), " " + project.unit),
-      note(hint),el("p","",row.wins + " wins · " + row.losses + " losses · " + row.ties + " ties · " + row.fallbacks + " fallbacks"),
+      note(hint),el("p","",[count(row.wins,"win"),count(row.losses,"loss","losses"),
+        count(row.ties,"tie"),count(row.fallbacks,"fallback")].join(" · ")),
       ...(hasRule && row.worst < 0 ? [el("p","","Worst single change ",bold(n(row.worst)))] : []),
       button(hasRule ? "Freeze this rule →" : "Keep original choices →", () => freezeChoice(row.id), "primary"),
       note("Saves a local copy with its inputs. Nothing runs outside Workshop."));
@@ -558,9 +562,10 @@ function sensitivity(result) {
 function feedback(stats) {
   const box = div("card focus feedback",el("h2","",frozen.sample ? "Compared with plain messages" : "Against the original choices"),
     div("quantity",score(stats.net)," " + project.unit),
-    el("p","",stats.scored + " of " + stats.total + " scored · " + stats.wins + " wins · " + stats.losses + " losses"),
-    note(stats.positive_groups + " groups improved · " + stats.negative_groups + " groups lost · " +
-      stats.fallbacks + " kept the original as a fallback"));
+    el("p","",stats.scored + " of " + stats.total + " scored · " + count(stats.wins,"win") +
+      " · " + count(stats.losses,"loss","losses") + " · " + count(stats.ties,"tie")),
+    note(count(stats.positive_groups,"group") + " improved · " + count(stats.negative_groups,"group") +
+      " lost · " + count(stats.fallbacks,"fallback")));
   if (stats.vs_previous) {
     const prior = stats.vs_previous;
     const manual = frozen.sweep.selected !== frozen.choice_id;
@@ -612,11 +617,28 @@ function resultsPage() {
     worse ? "A fixed choice did better." :
     stats.net === 0 ? "No gain over the original." :
     "The rule saved " + n(stats.net) + " bytes.";
-  const title = !input.sample && stats.net > 0 && !worse && !stats.unknown ? "The rule improved on the original." : headline;
-  page(3,title, "One frozen comparison on " + stats.total + " new cases across " + stats.groups + " groups. " +
-    (worse ? "Using “"+worse.action+"” whenever available performed better on this batch." :
-      stats.vs_previous?.net < 0 ? "The earlier rule did better on their shared cases." :
-      "These results describe this batch only."));
+  let title = !input.sample && stats.net > 0 && !worse && !stats.unknown ? "The rule improved on the original." : headline;
+  let verdict = worse ? "Using “"+worse.action+"” whenever available performed better on this batch."
+    : "These results describe this batch only.";
+  const prior = stats.vs_previous;
+  if (frozen.parent && stats.net > 0 && !worse && !stats.unknown && prior?.scored === stats.total) {
+    if (prior.net === 0) {
+      title = "The two versions tied.";
+      const same = stats.cases.every((c,i) => c.action === stats.previous.cases[i].action);
+      verdict = same ? "Every choice matched. Keep the earlier version for now."
+        : "Some choices changed, but the total did not improve. Inspect the losses before switching.";
+    } else if (prior.net < 0) {
+      title = "The previous version did better.";
+      verdict = "Keep the previous version and inspect the new losses below.";
+    } else if (prior.groups < 2 || prior.min_without_one_group <= 0) {
+      title = "One group tipped the result.";
+      verdict = "The new version gained overall. Check more groups before switching.";
+    } else {
+      title = "The new version did better.";
+      verdict = "Removing any one group still leaves a gain over the previous version.";
+    }
+  }
+  page(3,title, count(stats.total,"new case") + " across " + count(stats.groups,"group") + ". " + verdict);
   const right = div("card progress pick",el("p","kicker",frozen.limit_range ? "Local copy · Range limits on" : "Local copy"),el("h2","",frozen.choice));
   const url = "/api/improve/runs/" + frozen.key + "/";
   if (frozen.model) {
@@ -646,8 +668,15 @@ function resultsPage() {
   const actions = div("actions",button("Add training rows", addRows));
   if (project.cases.some(c => c.split === "train" && Object.values(c.values).includes(null)))
     actions.append(button("Start another round",continueProject,""));
-  view.append(div("card more",el("h2","","Improve this version"),
-    note("Collect new examples. Keep the checked cases separate. Your saved result stays available."),actions));
+  const more = div("card more",el("h2","","Improve this version"),
+    note("Keep checked cases separate. Your saved result stays available."));
+  if (frozen.conflicts.length) {
+    more.append(note("Some training cases have the same inputs but different winners. An extra fact could help more than another round of training."),
+      conflictList(frozen.conflicts));
+  }
+  if (Object.keys(project.task.features).length < 24) actions.append(button("Add an input",inputDialog));
+  more.append(actions);
+  view.append(more);
 }
 
 function probe(cases,stats) {
@@ -735,6 +764,19 @@ async function continueProject() {
   const prior = frozen.checked ? frozen.key : null;
   openStudy(await request("open",'{"project":'+input.source+'}'), false, prior, frozen.checked ? null : frozen);
 }
+function inputDialog() {
+  const [box,rows] = field("Input columns with IDs","textarea");
+  rows.placeholder = "id,number:words\n" + project.cases[0].id + ",...";
+  const form = el("form","",note("Choose a fact you could know before deciding. Leave out results and any clues you only learned afterwards."),
+    note("Supply all " + project.cases.length + " input rows, including development rows. Use each original ID once. Leave check rows out."),box,
+    note("Start with id. Add a heading such as number:words, category:format or boolean:urgent. Keep the action and score columns out."));
+  submit(form,"Match by ID",async () => {
+    const result = await request("runs/" + frozen.key + "/inputs",{text:rows.value});
+    openStudy(result, false, frozen.key);
+  });
+  pop("Add an input",form);
+}
+
 function addRows() {
   const [box,rows] = field("New training rows with headers","textarea");
   rows.placeholder = columns();

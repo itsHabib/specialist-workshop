@@ -28,7 +28,8 @@ def reference(frozen, project):
     """Describe how to recover the exact earlier inputs from an expanded project.
 
     Carry one direct predecessor, without nesting reports or copying its check data.
-    A round can fill blanks or append new observations, never rewrite earlier data.
+    A round can fill blanks, append observations or supply new input fields.
+    Earlier data stays unchanged.
     """
     prior = frozen["proposal"]
     original = prior["project"]
@@ -38,19 +39,30 @@ def reference(frozen, project):
                   if value is None and new["values"].get(key) is not None]
         if labels:
             hidden[old["id"]] = labels
-    return dict(key=frozen["sha256"], count=len(original["cases"]), hidden=hidden,
-                limit_range=prior.get("limit_range", False),
-                input_sha256=core.digest(original), choice=frozen["choice"],
-                model_sha256=frozen["model"]["sha256"] if frozen["model"] else None)
+    ref = dict(key=frozen["sha256"], count=len(original["cases"]), hidden=hidden,
+               limit_range=prior.get("limit_range", False),
+               input_sha256=core.digest(original), choice=frozen["choice"],
+               model_sha256=frozen["model"]["sha256"] if frozen["model"] else None)
+    new_inputs = sorted(project["task"]["features"].keys() - original["task"]["features"].keys())
+    if new_inputs:
+        ref["new_inputs"] = new_inputs
+    return ref
 
 
 def _previous(project, ref):
     count = ref["count"]
     if type(count) is not int or not 0 < count <= len(project["cases"]):
         raise ValueError("Keep every earlier observation in the new project.")
-    if count == len(project["cases"]) and not ref["hidden"]:
-        raise ValueError("Add new observations before comparing with this version.")
+    inputs = ref.get("new_inputs", [])
+    if count == len(project["cases"]) and not ref["hidden"] and not inputs:
+        raise ValueError("Add new observations or inputs before comparing with this version.")
     before = _without(dict(project, cases=project["cases"][:count]), ref["hidden"])
+    # Reconstruct the previous schema as well as its observations. The earlier
+    # trainer never sees the newly added values, even in the label pooling step.
+    for key in inputs:
+        del before["task"]["features"][key]
+        for row in before["cases"]:
+            del row["state"][key]
     if core.digest(before) != ref["input_sha256"]:
         raise ValueError("Keep the previous inputs, choices and measured values unchanged.")
     model = fit_trial(before, ref["choice"], limit_range=ref.get("limit_range", False))

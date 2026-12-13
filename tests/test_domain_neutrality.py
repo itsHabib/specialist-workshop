@@ -83,6 +83,9 @@ _V6_STRICT_FILES = (
     "workshop/declarative_reconciler.py",
     "workshop/referential_rebind_verifier.py",
     "workshop/bidirectional_cache_guard.py",
+    "workshop/dominance_quotient.py",
+    "workshop/holdout_wear_budget.py",
+    "workshop/blind_consensus_arbiter.py",
     "tests/test_workshop_v6.py",
     "tests/test_workshop_v6_round5.py",
     "tests/test_workshop_v6_2.py",
@@ -90,6 +93,8 @@ _V6_STRICT_FILES = (
     "tests/test_workshop_v8_governance.py",
     "tests/test_workshop_v9_evaluation.py",
     "tests/test_workshop_v9_reconciliation.py",
+    "tests/test_workshop_v10_dominance.py",
+    "tests/test_workshop_v10_governance.py",
     "tests/test_domain_neutrality.py",
 )
 

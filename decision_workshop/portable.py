@@ -1,0 +1,129 @@
+"""Export a fitted classification tree and its decision rules as one Python file."""
+
+import hashlib
+import inspect
+import json
+
+from . import contracts, core, tree
+
+
+def _validate_tree(node, features, categories, labels, depth=0):
+    """Check both branches, including leaves a sample prediction might never visit."""
+    contracts._object(node, "tree node")
+    if "counts" in node:
+        contracts._fields(node, ("counts",), "leaf")
+        counts = node["counts"]
+        contracts._fields(counts, labels, "leaf counts")
+        if any(type(n) is not int or n < 0 for n in counts.values()) or not sum(counts.values()):
+            raise ValueError("leaf counts must be nonnegative integers with a positive total")
+        return counts
+
+    contracts._fields(node, ("feature", "op", "value", "left", "right"), "split")
+    feature, op, value = node["feature"], node["op"], node["value"]
+    contracts._string(feature, "split feature")
+    kind = features.get(feature)
+    if depth >= 30 or kind not in ("number", "boolean", "category"):
+        raise ValueError("invalid tree split")
+    contracts._check_state({"features": {feature: kind}}, {feature: value})
+    if op != ("<=" if kind == "number" else "=="):
+        raise ValueError("invalid split operator")
+    if kind == "category" and value not in categories[feature]:
+        raise ValueError("split uses an unknown category")
+    left = _validate_tree(node["left"], features, categories, labels, depth + 1)
+    right = _validate_tree(node["right"], features, categories, labels, depth + 1)
+    return {label: left[label] + right[label] for label in labels}
+
+
+def _inference_data(model):
+    if (not isinstance(model, dict) or model.get("format") != core.FORMAT
+            or model.get("algorithm") != core.ALGORITHM):
+        raise ValueError("select a supported classification tree to export")
+    try:
+        checksum = core.digest({key: value for key, value in model.items() if key != "sha256"})
+    except (TypeError, RecursionError) as exc:
+        raise ValueError("model must contain JSON data") from exc
+    if checksum != model.get("sha256"):
+        raise ValueError("model digest mismatch")
+    cutoff = core.decision_min_score(model, None)
+    task = model.get("task")
+    contracts.validate_task(task)
+    features, labels = task["features"], task["labels"]
+    training = model.get("training")
+    contracts._object(training, "training")
+    categories = training.get("categories")
+    contracts._fields(categories, [k for k, v in features.items() if v == "category"], "categories")
+    for values in categories.values():
+        contracts._strings(values, "seen categories")
+        if not values:
+            raise ValueError("missing training categories")
+    counts = _validate_tree(model.get("tree"), features, categories, labels)
+    if counts != training.get("label_counts") or sum(counts.values()) != training.get("rows"):
+        raise ValueError("tree counts disagree with the training summary")
+    return {
+        "sha256": checksum, "algorithm": core.ALGORITHM, "min_score": cutoff,
+        "task": {"features": features, "labels": labels},
+        "training": {"categories": categories}, "tree": model["tree"],
+    }
+
+
+_HEADER = '''"""Use this fitted tree to choose among the actions available now.
+
+Save as decision.py alongside your program. Inspect FEATURES for the required
+state fields and types and LABELS for the action names. In your program, use
+
+    from decision import FEATURES, LABELS, decide
+    print(FEATURES, LABELS)
+    result = decide(state, available_actions, current_action)
+    print(result["action"], result["reasons"])
+
+A missing (None) or empty candidate list keeps the current action. Otherwise
+include the current action in the list. A fallback has proposed=None.
+Keep this file private if the field names, categories or tree are sensitive.
+"""
+
+import hashlib
+import json
+import math
+
+'''
+
+_DECIDE = '''
+# The fixed task was validated on export. Check each new input against it.
+validate_state = _check_state
+validate_candidates = _check_candidates
+FEATURES = dict(_MODEL["task"]["features"])
+LABELS = list(_MODEL["task"]["labels"])
+
+
+def decide(state, candidates, incumbent):
+    """Return the eligible proposal, or retain the current action on review."""
+    decision = predict(_MODEL, state, candidates)
+    if incumbent not in _MODEL["task"]["labels"] or (candidates and incumbent not in candidates):
+        raise ValueError("incumbent must be a known action and available when candidates are supplied")
+    proposed = decision["action"]
+    return {"action": proposed if proposed is not None else incumbent,
+            "proposed": proposed, "reasons": decision["reasons"], "model_sha256": _MODEL["sha256"]}
+'''
+
+
+def export_python(model) -> str:
+    """Build a deterministic stdlib module from local source and a checked model."""
+    data = _inference_data(model)
+    payload = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
+    checksum = hashlib.sha256(payload.encode("ascii")).hexdigest()
+    # Only a quoted JSON string crosses from the model into Python source.
+    setup = f'''ALGORITHM = {core.ALGORITHM!r}
+_PAYLOAD = {payload!r}
+if hashlib.sha256(_PAYLOAD.encode("ascii")).hexdigest() != {checksum!r}:
+    raise ValueError("exported tree digest mismatch")
+_MODEL = json.loads(_PAYLOAD)
+
+'''
+    # Bundle the actual predictor so score rounding, cutoff and reason order stay identical.
+    functions = (
+        contracts._object, contracts._fields, contracts._string, contracts._strings,
+        contracts._check_state, contracts._check_candidates,
+        tree._goes_left, tree.predict_counts, core.validate_min_score,
+        core.decision_min_score, core.predict,
+    )
+    return _HEADER + setup + "\n\n".join(inspect.getsource(fn) for fn in functions) + "\n" + _DECIDE

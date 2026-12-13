@@ -6,7 +6,7 @@ Start with the number of ID comparisons. The two algorithms must return exactly 
 
 ## Run the experiment
 
-Use a fresh folder for downloads. Copy [bookmarks.py](bookmarks.py) there. Start [Workshop](../../docs/IMPROVE.md) separately. From your download folder, make the training data.
+Use a fresh folder for downloads. Copy [bookmarks.py](bookmarks.py) and [timing.py](timing.py) there. Start [Workshop](../../docs/IMPROVE.md) separately. From your download folder, make the training data.
 
 ```sh
 python3 -BIS bookmarks.py train > train.csv
@@ -87,4 +87,12 @@ def saved_articles(saved, requested):
     return hits
 ```
 
-For this use case, start there. Measure again on your own requests. The synthetic trial establishes neither production speed nor a general advantage for learning. It tests whether the owner can spot a better alternative, keep the earlier versions and take the evidence away.
+For this use case, start there. To repeat the speed comparison with your trusted version 3 export next to both scripts, choose a new directory for results.
+
+```sh
+python3 -BIS timing.py measurements
+```
+
+The script checks every answer against sorted set intersection before and after timing. It uses 384 ordinary and 384 longer requests, then runs 16 rounds per method with balanced order. Decision inputs, the rule itself and constructing the answer count toward time. Sorting, startup and preparing a saved index are excluded. Each lookup starts with just the two sorted lists and the source label. Inspect `measurements/summary.json`, `requests.csv` and `blocks.csv`. Exact times depend on your computer and other running processes.
+
+Measure again on your own requests. The synthetic trial establishes neither production speed nor a general advantage for learning. It tests whether the owner can spot a better alternative, keep the earlier versions and take the evidence away.

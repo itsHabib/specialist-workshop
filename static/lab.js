@@ -36,6 +36,7 @@ function modal(title, ...children) {
   $("problem").textContent = "";
   $("content").replaceChildren(...children);
   $("modal").showModal();
+  $("modal").scrollTop = 0;
 }
 $("close").onclick = () => $("modal").close();
 
@@ -47,7 +48,7 @@ async function request(path, body) {
     body: typeof body === "string" ? body : JSON.stringify(body),
   } : {cache: "no-store"});
   const result = await response.json().catch(() => null);
-  if (response.status === 409) {
+  if (response.status === 409 && result?.detail?.includes("newer version")) {
     throw new Error("A newer version was saved in another tab. Your changes are still here. Reload before saving again.");
   }
   if (!response.ok || !result) {
@@ -101,8 +102,11 @@ function openProject(result, {draft = false, extending = false, notice = "", ins
     ? "Testing only changed files can save time or cost a rerun. Compare two decision trees with running all tests on " + rows.length + " cases kept out of training."
     : "Compare two decision trees against the original choices on " + rows.length + " held-out " +
       (rows.length === 1 ? "case" : "cases") + ". Higher values are better.";
+  if (rows.some(row => (row.results[0].delta === null) !== (row.results[1].delta === null))) {
+    $("context").textContent += " These totals cover different cases. Inspect unknown outcomes before comparing.";
+  }
   $("reports").replaceChildren(...reports.map(score));
-  $("choice").value = result.choice;
+  if (!extending) $("choice").value = result.choice;
   updateChoice();
   const labels = {all: "All outcomes", loss: "Losses", win: "Wins", unknown: "Unknown", fallback: "Fallbacks", tie: "Ties"};
   $("filter").replaceChildren(...Object.entries(labels).map(([key, label]) => {
@@ -227,7 +231,9 @@ function showCase(index) {
       notes.push(el("p", "note", label + (status === "fallback" ? " kept the original. " : " · ") + why));
     }
   });
-  $("detail").replaceChildren(features, table, ...notes);
+  const explore = el("button", "outline explore", "Try different inputs");
+  explore.onclick = () => trial(item, results);
+  $("detail").replaceChildren(features, table, ...notes, explore);
 }
 $("filter").onchange = () => filterCases();
 $("previous").onclick = () => showCase(selected - 1);
@@ -329,16 +335,84 @@ function field(parent, title, type = "text", value = "") {
   return input;
 }
 
-$("add").onclick = () => {
-  const {task, unit, cases} = data.project;
+// Follow only the branches actually taken by the server, including on a fallback.
+function explain(model, result) {
+  let node = model.tree;
+  const trail = [];
+  for (const branch of result.path) {
+    const left = branch === "left";
+    let value = node.value;
+    let op = node.op === "<=" ? (left ? " ≤ " : " > ") : (left ? " = " : " ≠ ");
+    if (typeof value === "boolean") {
+      value = (left === value) ? "Yes" : "No";
+      op = " = ";
+    }
+    trail.push(readable(node.feature) + op + value);
+    node = node[branch];
+  }
+  const votes = Object.entries(node.counts).map(([label, n]) => readable(label) + " " + n);
+  return [trail.join(" → ") || "All training cases", "Training labels here · " + votes.join(" / ")];
+}
+
+function trial(item, results) {
+  const {project, reports} = data;
   const form = el("form");
-  const ids = el("div", "fields");
-  let n = 1;
-  while (cases.some(row => row.id === "case-" + n || row.group === "group-" + n)) n++;
-  const id = field(ids, "Case ID", "text", "case-" + n);
-  const group = field(ids, "Group", "text", "group-" + n);
   const context = el("div", "fields");
-  const features = Object.entries(task.features).map(([key, kind], i) => {
+  const features = featureFields(context, project);
+  for (const [key, , input] of features) input.value = String(item.state[key]);
+  const submit = el("button", "primary", "Compare choices");
+  const output = el("div", "trial-results");
+  output.setAttribute("aria-live", "polite");
+  const show = answers => {
+    output.replaceChildren();
+    for (const [i, answer] of answers.entries()) {
+      const {model, name} = reports[i];
+      if (answer.model_sha256 && answer.model_sha256 !== model.sha256) {
+        throw new Error("The trained tree changed. Reopen the comparison to try again.");
+      }
+      const choice = answer.proposed ?? item.incumbent;
+      const line = el("div");
+      line.append(el("b", "", name + " → " + readable(choice)));
+      for (const text of explain(model, answer)) line.append(el("small", "", text));
+      if (answer.proposed === null) {
+        line.append(el("small", "", "Kept original. " + answer.reasons.map(code => reasons[code] || readable(code)).join(" ")));
+      }
+      output.append(line);
+    }
+  };
+  form.append(el("p", "", "Start with “" + item.id + "”. Change a fact to see what each tree would choose. The original case stays intact. No outcome is assumed."), context, submit, output);
+  show(results);
+  form.oninput = () => output.replaceChildren();
+  form.onsubmit = event => {
+    event.preventDefault();
+    run(async () => {
+      const state = inputState(features);
+      const answers = await request("/try", {project, id: item.id, state});
+      if (JSON.stringify(state) === JSON.stringify(inputState(features))) show(answers);
+    });
+  };
+  modal("Try different inputs", form);
+}
+
+function changeSummary(next) {
+  const affected = new Set();
+  const summaries = next.reports.map((report, i) => {
+    const prior = data.reports[i];
+    const old = new Map(prior.cases.map(c => [c.id, c]));
+    for (const c of report.cases) {
+      if (c.proposed !== old.get(c.id).proposed) affected.add(c.id);
+    }
+    const total = r => r.unknown === r.cases.length ? "unknown" : number(r.net, true);
+    return report.name + " " + total(prior) + " → " + total(report);
+  });
+  const count = affected.size;
+  const intro = count ? "Choices changed on " + count + " held-out " + (count === 1 ? "case" : "cases") + "." :
+    "Neither tree changed its choices on the held-out cases.";
+  return {notice: intro + " " + summaries.join(" · ") + " " + next.project.unit + ".", inspect: [...affected][0]};
+}
+
+function featureFields(context, {task, cases}) {
+  return Object.entries(task.features).map(([key, kind], i) => {
     const type = kind === "boolean" ? [["false", "No"], ["true", "Yes"]] : kind === "number" ? "number" : "text";
     const input = field(context, readable(key), type);
     if (kind === "category") {
@@ -352,13 +426,29 @@ $("add").onclick = () => {
     }
     return [key, kind, input];
   });
+}
+
+function inputState(features) {
+  return Object.fromEntries(features.map(([key, kind, input]) => [key,
+        kind === "boolean" ? input.value === "true" : kind === "number" ? input.valueAsNumber : input.value]));
+}
+
+$("add").onclick = () => {
+  const {task, unit, cases} = data.project;
+  const form = el("form");
+  const ids = el("div", "fields");
+  let n = 1;
+  while (cases.some(row => row.id === "case-" + n || row.group === "group-" + n)) n++;
+  const id = field(ids, "Case ID", "text", "case-" + n);
+  const group = field(ids, "Group", "text", "group-" + n);
+  const context = el("div", "fields");
+  const features = featureFields(context, data.project);
   const actions = el("div", "fields");
   const incumbent = field(actions, "Original choice", task.labels.map(key => [key, readable(key)]));
   const outcomes = el("div", "fields");
   const values = task.labels.map(key => [key, field(outcomes, readable(key), "number")]);
   const submit = el("button", "primary", "Add and compare");
   form.append(el("p", "", "Both trees will retrain. Held-out cases stay separate and your last save stays intact."));
-  let sample = false;
   if (data.example) {
     const fill = el("button", "outline", "Try a theme change");
     fill.type = "button";
@@ -367,7 +457,6 @@ $("add").onclick = () => {
       for (const [key, , input] of features) input.value = String(example[key]);
       for (const [key, input] of values) input.value = key === "focused" ? "4" : "0";
       incumbent.value = "full";
-      sample = true;
       fill.textContent = "Example filled in · Edit any value";
     };
     form.append(fill);
@@ -377,8 +466,7 @@ $("add").onclick = () => {
   form.onsubmit = event => {
     event.preventDefault();
     run(async () => {
-      const state = Object.fromEntries(features.map(([key, kind, input]) => [key,
-        kind === "boolean" ? input.value === "true" : kind === "number" ? input.valueAsNumber : input.value]));
+      const state = inputState(features);
       const item = {
         id: id.value.trim(), group: group.value.trim(), split: "train", state,
         candidates: task.labels, incumbent: incumbent.value,
@@ -386,8 +474,9 @@ $("add").onclick = () => {
       };
       const project = {...data.project, cases: [...cases, item]};
       const result = await request("/compare", {project});
-      openProject(result, {draft: true, extending: true, inspect: sample ? "new-theme" : "",
-        notice: "Added " + item.id + " and retrained both trees. Review the new results before saving."});
+      const summary = changeSummary(result);
+      openProject(result, {draft: true, extending: true, ...summary});
+      $("message").scrollIntoView({block: "nearest"});
     });
   };
   modal("Add training case", form);

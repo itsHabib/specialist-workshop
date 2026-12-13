@@ -201,3 +201,7 @@ form .primary { width: 100%; margin-top: 22px; }
   .save-line { grid-template-columns: minmax(0, 1fr) auto; }
   .stats { gap: 3px 7px; }
 }
+
+.explore { margin-top: 14px; }
+.trial-results > div { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--rule); }
+.trial-results small { margin-top: 4px; }

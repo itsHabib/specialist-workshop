@@ -867,6 +867,11 @@ def analytics_page():
     return FileResponse(store.ROOT / "static/analytics.html")
 
 
+@app.get("/improve")
+def improve():
+    return FileResponse(store.ROOT / "static" / "improve.html")
+
+
 @app.get("/practice")
 def practice_page():
     return FileResponse(store.ROOT / "static" / "practice.html")

@@ -218,3 +218,7 @@ form .primary { width: 100%; margin-top: 22px; }
   width: 100%; min-height: 130px; padding: 10px; margin-top: 12px; resize: vertical;
   font: 14px/1.4 ui-monospace, monospace; color: var(--ink); border: 1px solid #c7d2c9; border-radius: 7px;
 }
+
+.next-lab { text-align: right; }
+.next-lab a { padding-inline: 0; min-height: 38px; font-size: 13px; }
+.next-lab + section .case-heading { margin-top: 4px; }

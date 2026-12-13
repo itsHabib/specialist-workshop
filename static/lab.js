@@ -282,6 +282,7 @@ function updateChoice() {
   $("state").textContent = changed() ? (dirty() ? "Unsaved changes" : "Unsaved preview") : "Saved locally";
   $("save").hidden = !changed();
   $("export").hidden = changed();
+  $("improve-link").hidden = changed();
   if (!changed()) $("export").href = exportUrl(data.revision);
 }
 const exportUrl = revision => "/api/lab/export/" + encodeURIComponent(revision);

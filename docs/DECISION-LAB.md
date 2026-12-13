@@ -14,6 +14,8 @@ Start [Workshop](../README.md#quick-start-zero-model-downloads-required) with on
 
 These numbers illustrate how to read the comparison. They make no claim about the performance of a real test suite.
 
+Once you save, choose **Try more rules on this save**. [Improve a decision](IMPROVE.md) lets you fill gaps, compare configurations, check a frozen version on new groups and download its Python rule. Its experiment history is separate. You can start there directly if your only data so far are the actions you took.
+
 ## Bring your own decision
 
 Choose **Import** → **Try sample rows** for a small editable table. Or paste your own rows from a spreadsheet, including the header. Use tabs or commas. Enter a decision name and the unit you want to maximize.

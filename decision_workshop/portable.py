@@ -126,17 +126,46 @@ FEATURES = dict(_MODEL["task"]["features"])
 LABELS = list(_MODEL["task"]["labels"])
 UNIT = _MODEL.get("unit")
 EXPERIMENT = _MODEL.get("experiment")
-RANGES = dict(_MODEL["training"].get("ranges", {}))
+RANGES = {key: list(v) for key, v in _MODEL["training"].get("ranges", {}).items()}
+
+
+def _prepare(node):
+    # The percentages at a leaf are fixed. Compute the same rounded scores once.
+    if "counts" in node:
+        counts = node["counts"]
+        total = sum(counts.values())
+        best, preferred = _preference({label: n / total for label, n in counts.items()})
+        return {**node, "vote": (best < _MODEL["min_score"], preferred)}
+    return {**node, "left": _prepare(node["left"]), "right": _prepare(node["right"])}
+
+
+_TREE = _prepare(_MODEL["tree"])
+_CATEGORIES = [(k, frozenset(v)) for k, v in _MODEL["training"]["categories"].items()]
+_LIMITS = list(_MODEL["training"].get("ranges", {}).items())
 
 
 def decide(state, candidates, incumbent):
     """Return the eligible proposal, or retain the current action on review."""
-    decision = predict(_MODEL, state, candidates)
-    if incumbent not in _MODEL["task"]["labels"] or (candidates and incumbent not in candidates):
+    task = _MODEL["task"]
+    validate_state(task, state)
+    if candidates is not None:
+        validate_candidates(task, candidates)
+    if incumbent not in task["labels"] or (candidates and incumbent not in candidates):
         raise ValueError("incumbent must be a known action and available when candidates are supplied")
-    proposed = decision["action"]
+    below, preferred = _leaf(_TREE, state)["vote"]
+    unfamiliar = outside = False
+    for key, values in _CATEGORIES:
+        if state[key] not in values:
+            unfamiliar = True
+            break
+    for key, (low, high) in _LIMITS:
+        if not low <= state[key] <= high:
+            outside = True
+            break
+    reasons = _reasons(below, unfamiliar, outside, preferred, candidates)
+    proposed = None if reasons else preferred
     return {"action": proposed if proposed is not None else incumbent,
-            "proposed": proposed, "reasons": decision["reasons"], "model_sha256": _MODEL["sha256"]}
+            "proposed": proposed, "reasons": reasons, "model_sha256": _MODEL["sha256"]}
 
 
 def observation(case_id, group, state, candidates, incumbent, values):
@@ -174,12 +203,11 @@ if hashlib.sha256(_PAYLOAD.encode("ascii")).hexdigest() != {checksum!r}:
 _MODEL = json.loads(_PAYLOAD)
 
 '''
-    # Bundle the actual predictor so score rounding, cutoff and reason order stay identical.
+    # Reuse the path, vote and fallback code while leaving out diagnostics.
     functions = (
         contracts._object, contracts._fields, contracts._string, contracts._strings,
         contracts._check_state, contracts._check_candidates,
         lab._number, lab._name, lab._text, lab._validate_features, lab._validate_case,
-        tree._goes_left, tree.predict_counts, core.validate_min_score,
-        core.decision_min_score, core.predict,
+        tree._goes_left, tree._leaf, core._preference, core._reasons,
     )
     return _HEADER + setup + "\n\n".join(inspect.getsource(fn) for fn in functions) + "\n" + _DECIDE

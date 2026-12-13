@@ -137,8 +137,8 @@ def feature_diagnostics(features, practice, tree):
     return {"split_features": sorted(used), "warnings": warnings}
 
 
-def predict_counts(tree: dict, state: dict, *, path=None) -> dict:
-    """Return leaf counts. Optionally record each branch taken in the supplied list."""
+def _leaf(tree: dict, state: dict, *, path=None) -> dict:
+    """Follow one path, optionally recording each branch taken."""
     node = tree
     while "counts" not in node:
         value = state[node["feature"]]
@@ -146,4 +146,9 @@ def predict_counts(tree: dict, state: dict, *, path=None) -> dict:
         if path is not None:
             path.append(branch)
         node = node[branch]
-    return dict(node["counts"])
+    return node
+
+
+def predict_counts(tree: dict, state: dict, *, path=None) -> dict:
+    """Return a copy so that callers cannot modify the tree."""
+    return dict(_leaf(tree, state, path=path)["counts"])

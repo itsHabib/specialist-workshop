@@ -103,6 +103,23 @@ class PortableTests(unittest.TestCase):
                         "tree_diagnostics", "label_counts"):
             self.assertNotIn(private, source)
 
+    def test_prepared_votes_keep_three_way_ties_ranges_and_candidate_checks(self):
+        task = {"name": "display", "version": "1", "labels": ["wide", "short", "list"],
+                "features": {"width": "number", "night": "boolean", "mode": "category"}}
+        labels = task["labels"]
+        rows = [dict(id=f"example-{i}", group=f"user-{i}", split="train", target=label,
+                     state={"width": (300, 500, 700)[i // 3], "night": i % 2 == 0, "mode": "light"},
+                     candidates=labels)
+                for i, label in enumerate(["short"] * 3 + labels + ["wide", "wide", "list"])]
+        requests = [({"width": w, "mode": mode, "night": night}, offered, "list")
+                    for w in [299, 300, 400, 400.01, 500, 600, 700, 701]
+                    for mode in ("light", "novel") for night in (True, False)
+                    for offered in [labels, ["list", "short"], ["wide", "list"], ["list"], None, []]]
+        for depth in (0, 1, 3):
+            model = core.train(task, rows, max_depth=depth, min_leaf=1, min_score=2/3,
+                               limit_range=True)
+            self.assert_parity(model, requests)
+
     def test_invalid_requests_raise_value_error(self):
         project = json.loads(_EXAMPLE.read_text())
         model = lab.evaluate(project)["reports"][0]["model"]

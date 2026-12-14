@@ -1,5 +1,7 @@
 # Specialist Workshop
 
+**[Improve a decision](docs/IMPROVE.md)** · Start with a choice you make repeatedly. Measure an alternative on one case, compare small rules, then check a frozen choice on new cases. Take the resulting Python function with you. When it gets something wrong, bring the observation back.
+
 **Find out whether you need a lookup table, a `0.05 ms` decision tree, a verifier-trained specialist, or a frontier LLM—then compile the winner into `< 50 KB` of zero-dependency code.**
 
 **[Agent Adoption Guide](docs/AGENT-ADOPTION.md)** · **[Portable Agent Skills](skills/)** · **[Hands-On Project Course (Free to Learn)](https://github.com/itsHabib/free-to-learn/tree/main/courses/specialist-cascade-lab)** · **[Decision Maker CLI](docs/DECISION-MAKER.md)** · **[Design](docs/DESIGN.md)**
@@ -42,6 +44,8 @@ python3 -m venv .venv
 .venv/bin/uvicorn workshop.app:app --host 127.0.0.1 --port 8787
 ```
 
+- Open **[Improve a decision](http://127.0.0.1:8787/improve)** to start from incomplete observations. [Run the example](docs/IMPROVE.md) or [try a second decision in a standalone program](experiments/bookmark_trial/README.md).
+- Open **[Decision lab](http://127.0.0.1:8787/lab)** to compare two trees against your current choices. [Inspect the losses, add an example, and take the result with you.](docs/DECISION-LAB.md)
 - Open **http://127.0.0.1:8787/cascade** for the interactive **3-Tier Cascade, Counterfactual Repair & `< 50 KB` Edge Compiler Workbench**.
 - Open **http://127.0.0.1:8787/packages** to import task packages (`examples/pcb-clearance-routing.package.json`, `examples/support-intake.package.json`, `examples/roxiq-planning.package.json`, `examples/ci-practice.package.json`), run baselines, inspect errors, and version immutable corrections.
 

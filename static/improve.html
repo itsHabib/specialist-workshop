@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Improve a decision · Specialist Workshop</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/lab.css">
+  <link rel="stylesheet" href="/static/improve.css">
+  <script defer src="/static/improve.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap line">
+      <a class="brand" href="/" aria-label="Specialist Workshop home">
+        <img src="/static/favicon.svg" width="27" height="27" alt="">Workshop
+      </a>
+      <nav aria-label="Experiments">
+        <button id="demo">Example</button>
+        <button id="load">Import</button>
+        <button id="runs">History</button>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <ol id="steps" aria-label="Progress">
+      <li>Measure</li><li>Compare</li><li>Check</li><li>Use</li>
+    </ol>
+    <div id="error" role="alert"></div>
+    <div id="book">
+      <div class="kicker" id="title"></div>
+      <h1 id="heading" tabindex="-1">Opening your experiment…</h1>
+      <p id="lead"></p>
+      <section id="view" aria-labelledby="heading"></section>
+    </div>
+    <footer><span>Local only · <a href="/lab">Decision lab</a></span><button id="copy" hidden>Download input data ↓</button></footer>
+    <noscript>Enable JavaScript for this local experiment.</noscript>
+  </main>
+  <dialog id="modal" aria-labelledby="dialog-name">
+    <div class="line"><h2 id="dialog-name"></h2><button id="close" aria-label="Close">✕</button></div>
+    <div id="content"></div>
+    <div id="problem" role="alert"></div>
+  </dialog>
+</body>
+</html>

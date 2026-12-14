@@ -1,0 +1,106 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Decision lab</title>
+  <link rel="icon" href="/static/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/lab.css">
+  <script defer src="/static/lab.js"></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap line">
+      <a class="brand" href="/" aria-label="Back to Workshop"><img src="/static/favicon.svg" alt="" width="27" height="27">Decision lab</a>
+      <nav aria-label="Projects">
+        <button id="example">Example</button>
+        <button id="import">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 13V2M6 6l4-4 4 4M3 12v5h14v-5"/></svg>Import
+        </button>
+        <input id="file" type="file" accept=".json,application/json" hidden>
+        <button id="history">
+          <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M2.5 3v5H7M3 7a7.5 7.5 0 1 1 .5 7M10 6v4l3 2"/></svg>History
+        </button>
+      </nav>
+    </div>
+  </header>
+  <main class="wrap">
+    <div id="message" role="status">Loading the local comparison…</div>
+    <div id="lab" hidden>
+      <section aria-labelledby="question">
+        <div class="intro line">
+          <div>
+            <div class="training">
+              <span id="source"></span>
+              <button id="add">＋ Add training case</button>
+            </div>
+            <h1 id="question"></h1>
+          </div>
+          <button id="investigate" class="outline" hidden></button>
+          <p id="context"></p>
+        </div>
+        <div class="panel comparison">
+          <div id="reports"></div>
+          <div class="save-line line">
+            <label for="choice">Keep</label>
+            <select id="choice">
+              <option value="current">Original choices</option>
+              <option value="simple">Simple tree</option>
+              <option value="deep">Deeper tree</option>
+            </select>
+            <span id="state" role="status"></span>
+            <button id="save" class="primary">Save locally</button>
+            <a id="export" class="primary" download hidden>
+              <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M10 2v11M6 9l4 4 4-4M3 12v5h14v-5"/></svg>Export
+            </a>
+          </div>
+        </div>
+      </section>
+
+      <p class="next-lab"><a href="/improve#saved" id="improve-link" hidden>Try more rules on this save →</a></p>
+
+      <section aria-labelledby="cases-title">
+        <div class="case-heading line">
+          <h2 id="cases-title">Held-out cases</h2>
+          <select id="filter" aria-label="Filter by outcome"></select>
+          <button id="guide">How scoring works</button>
+        </div>
+        <div class="panel cases">
+          <div class="index">
+            <div class="columns headings" aria-hidden="true">
+              <span>Case</span><span>Simple</span><span>Deeper</span>
+            </div>
+            <div id="list" role="group" aria-label="Change from original by case"></div>
+          </div>
+          <section class="inspect" aria-label="Case details">
+            <div class="line">
+              <h3 id="selected"></h3>
+              <div class="arrows">
+                <button id="previous" aria-label="Previous case">
+                  <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M12 4l-6 6 6 6"/></svg>
+                </button>
+                <button id="next" aria-label="Next case">
+                  <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M8 4l6 6-6 6"/></svg>
+                </button>
+              </div>
+            </div>
+            <div id="detail" aria-live="polite"></div>
+          </section>
+        </div>
+      </section>
+    </div>
+    <noscript>Enable JavaScript to run the comparison.</noscript>
+  </main>
+
+  <dialog id="modal" aria-labelledby="title">
+    <div class="line">
+      <h2 id="title"></h2>
+      <button aria-label="Close" id="close">
+        <svg aria-hidden="true" viewBox="0 0 20 20"><path d="M4 4l12 12M4 16 16 4"/></svg>
+      </button>
+    </div>
+    <div id="content"></div>
+    <div id="problem" role="alert"></div>
+  </dialog>
+</body>
+</html>

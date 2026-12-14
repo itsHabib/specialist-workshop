@@ -120,7 +120,14 @@ def decision_min_score(model, override):
     return override
 
 
-def train(task, rows, max_depth=5, min_leaf=2, *, balanced_ties=False, min_score=0.0):
+def numeric_ranges(task, rows):
+    """Use only numeric values known to the fit, including both endpoints."""
+    return {k: [min(row["state"][k] for row in rows), max(row["state"][k] for row in rows)]
+            for k, kind in task["features"].items() if kind == "number"}
+
+
+def train(task, rows, max_depth=5, min_leaf=2, *, balanced_ties=False, min_score=0.0,
+          limit_range=False):
     """Fit a tree to structured features from validated training records."""
     if not 0 <= max_depth <= 30 or min_leaf < 1:
         raise ValueError("max_depth must be 0..30 and min_leaf must be positive")
@@ -140,6 +147,14 @@ def train(task, rows, max_depth=5, min_leaf=2, *, balanced_ties=False, min_score
         warnings.warn(message, stacklevel=2)
     if balanced_ties:
         model["settings"]["balanced_ties"] = True
+    if type(limit_range) is not bool:
+        raise ValueError("limit_range must be true or false")
+    if limit_range:
+        limits = numeric_ranges(task, practice)
+        if not limits:
+            raise ValueError("Range limits require at least one numeric input.")
+        model["training"]["ranges"] = limits
+        model["settings"]["limit_range"] = True
     return {**model, "sha256": digest(model)}
 
 
@@ -160,7 +175,33 @@ def load_model(path):
     return model
 
 
-def predict(model, state, candidates, *, min_score=None):
+def _preference(scores):
+    best = max(scores.values())
+    winners = [label for label, score in scores.items() if score == best]
+    return best, winners[0] if len(winners) == 1 else None
+
+
+def _reasons(below_cutoff, unfamiliar, outside, preferred, candidates):
+    """Use the same fallback rules and reason order in the app and standalone file."""
+    reasons = []
+    if below_cutoff:
+        reasons.append("below_min_score")
+    if unfamiliar:
+        reasons.append("unseen_category")
+    if outside:
+        reasons.append("outside_measured_range")
+    if preferred is None:
+        reasons.append("tied_preferences")
+    if candidates is None:
+        reasons.append("candidates_unrecorded")
+    elif not candidates:
+        reasons.append("no_candidates")
+    elif preferred is not None and preferred not in candidates:
+        reasons.append("preferred_action_missing")
+    return reasons
+
+
+def predict(model, state, candidates, *, min_score=None, tree_path=None):
     """Apply the supplied or saved cutoff and check the preference against the current candidates."""
     task = model["task"]
     validate_state(task, state)
@@ -169,7 +210,7 @@ def predict(model, state, candidates, *, min_score=None):
     min_score = decision_min_score(model, min_score)
     labels = task["labels"]
     if model["algorithm"] == ALGORITHM:
-        counts = predict_counts(model["tree"], state)
+        counts = predict_counts(model["tree"], state, path=tree_path)
         total = sum(counts.values())
         scores = {label: counts.get(label, 0) / total for label in labels}
         details = {"leaf_counts": counts}
@@ -180,24 +221,14 @@ def predict(model, state, candidates, *, min_score=None):
         if set(scores) != set(labels) or not valid_scores or not normalized:
             raise ValueError("decision model returned an invalid distribution")
         details = {}
-    best = max(scores.values())
-    winners = [label for label in labels if scores[label] == best]
-    preferred = winners[0] if len(winners) == 1 else None
+    best, preferred = _preference(scores)
     training_categories = model["training"]["categories"]
     unfamiliar = sorted(key for key, values in training_categories.items() if state[key] not in values)
-    reasons = []
-    if best < min_score:
-        reasons.append("below_min_score")
-    if unfamiliar:
-        reasons.append("unseen_category")
-    if preferred is None:
-        reasons.append("tied_preferences")
-    if candidates is None:
-        reasons.append("candidates_unrecorded")
-    elif not candidates:
-        reasons.append("no_candidates")
-    elif preferred is not None and preferred not in candidates:
-        reasons.append("preferred_action_missing")
+    ranges = model["training"].get("ranges", {})
+    outside = sorted(k for k, (low, high) in ranges.items() if not low <= state[k] <= high)
+    if outside:
+        details["outside_features"] = outside
+    reasons = _reasons(best < min_score, unfamiliar, outside, preferred, candidates)
     return {
         "action": None if reasons else preferred, "preferred": preferred,
         "status": "review" if reasons else "suggest", "reasons": reasons,

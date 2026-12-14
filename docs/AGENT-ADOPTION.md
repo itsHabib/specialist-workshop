@@ -16,10 +16,14 @@ Try either synthetic example from the repository root with Python 3.12 or later.
 
 ```sh
 python3 skills/next-experiment/scripts/compare.py --demo
+python3 skills/next-experiment/scripts/blockers.py --demo
 python3 -m experiments.question_budget
+python3 -m experiments.intervention_budget
+python3 -m experiments.evaluator_audit
+python3 -m experiments.blocker_unlocks
 ```
 
-The first example has two changes that each rescue zero cases alone and rescue two together. The second starts with six identical drafts and different hidden preferences. An agent with hindsight could choose one question per request and finish four digests correctly. With identical visible inputs and the same question menu, the best single shared choice finishes two. The experiment tells you when to look for a missing clue before spending time tuning a selector.
+The first example has two changes that each rescue zero cases alone and rescue two together. The second shows how an individual task share of 38% can unlock almost no whole requests when a 14% keystone blocks nearly every request and cohorts disagree on what comes second. The question and intervention examples compare hindsight subsets against single-ask and multi-step adaptive bounds over visible inputs (plus pre-holdout disagreement observability under sparse item labels), telling you when to improve a selector versus look for a missing clue. The evaluator audit plants deliberate defects and calibrates 3-valued reference checks so missing evidence stays `None` instead of earning a silent pass.
 
 ## Applying the library to an existing system
 

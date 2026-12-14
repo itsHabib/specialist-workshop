@@ -63,6 +63,16 @@ _V6_EXTRA_ENCODED_WORDS = (
 )
 
 _V6_STRICT_FILES = (
+    "workshop/evaluator_audit.py",
+    "experiments/evaluator_audit.py",
+    "tests/test_evaluator_audit.py",
+    "workshop/blocker_unlocks.py",
+    "experiments/blocker_unlocks.py",
+    "skills/next-experiment/scripts/blockers.py",
+    "tests/test_blocker_unlocks.py",
+    "workshop/intervention_budget.py",
+    "experiments/intervention_budget.py",
+    "tests/test_intervention_budget.py",
     "workshop/question_budget.py",
     "experiments/question_budget.py",
     "tests/test_question_budget.py",

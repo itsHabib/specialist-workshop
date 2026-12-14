@@ -10,9 +10,15 @@ Inspect who disappeared at each join. If 80 of 100 cases can be graded and 60 pa
 
 See `workshop.suggester.conjunctive_unit_coverage` after checking that every expected case and requirement is represented. Treat a missing grade as unknown.
 
+## Which improvement would finish the most requests?
+
+List every remaining blocker per request. Suppose 30 requests lack both indexing and retrieval, and eight others lack only formatting. Perfect formatting could finish eight. Indexing alone would finish zero if everything else were fixed in place. The pair could finish 30. Count requests whose entire set of blockers a proposal would resolve, including pairs when every single proposal looks weak.
+
+Challenge the assumption that other blockers stay fixed. Temporarily supply a verified index on a development example and rerun the real retrieval stage. If retrieval now works, one failure caused two symptoms. If it still fails, supply a verified retrieval result too and check the final output. Use this to decide whether to build one capability or investigate a pair. Compare the recoveries with effort, regressions and remaining manual work.
+
 ## Did the evidence change or did the clock move?
 
-A digest takes the wrong route until its last message arrives. Replay successive prefixes from a clean state. Find the **first** change in the decision. At that boundary, if the contract allows it, vary separately whether the message is informative and whether the batch is marked complete. Use an irrelevant message of the same form as a placebo. Repeat at the same size in a different order.
+A digest takes the wrong route until its last message arrives. Replay the first message, then the first two, and so on in arrival order. Start each run from the same clean state. Find the **first** change in the decision. At that boundary, if the contract allows it, vary separately whether the message is informative and whether the batch is marked complete. Use an irrelevant message of the same form as a placebo. Repeat at the same size in a different order.
 
 - If an empty completion event alone changes the route, inspect the completeness rule.
 - If only content matters, find the smallest fact that changes it.
@@ -30,7 +36,7 @@ To test this prospectively, preserve a small authorized group that never sees su
 
 First, put a known acceptable choice through the real candidate generator and every guard. Distinguish absent, blocked, outranked, and selected but ineffective. Compare the options available in evaluation and in actual use with `workshop.suggester.audit_caller_candidate_parity`. Validate the judge on known acceptable and deliberately broken choices.
 
-If the problem is excessive suggestions, group records that look identical at decision time. A deterministic filter using only those fields must treat a group alike. Try `workshop.filter_bounds.bound_filter_rejections` at a fixed budget for lost positives. If even the upper bound misses the target, seek a new signal. An attainable sample target still needs testing on new groups. Never group by the outcome.
+If the problem is excessive suggestions, group records that look identical at decision time. A deterministic filter using only those fields must treat a group alike. Try `workshop.filter_bounds.bound_filter_rejections` with the maximum number of verified useful suggestions you can afford to lose. For example, set `max_positive_loss=2` to allow two losses among 100 verified useful suggestions, counting each suggestion once. If even the upper bound misses the target, seek a new signal. An attainable sample target still needs testing on new groups. Never group by the outcome.
 
 ## How many answers could finish a case?
 
@@ -51,7 +57,7 @@ Run `python3 -m experiments.question_budget` from a checkout. See `workshop.ques
 
 Run the four versions on a frozen cohort. Keep the evaluator independent. For saved observations, use the bundled `scripts/compare.py` relative to the skill directory. It reads whole-case outcomes and distinguishes joint rescues from hidden regressions. Report how many cases lack any outcome. Inspect those before generalizing from complete cases.
 
-When only the pair helps, run A then B and B then A. Capture the first intermediate state where the versions diverge. Pass that state directly to the second rule. If the effect follows the intermediate state, inspect what one rule supplies or removes. If both orders work, test whether they satisfy independent requirements. For callable rules, see `workshop.rule_interaction_matrix.audit_rule_interactions`.
+When only the pair helps, run A then B and B then A. Capture the first intermediate state where the versions diverge. Run B twice, once from the original state and once from the state after A. If its behavior changes, restore just the field A changed and repeat B. If this removes the effect, inspect who should supply that field. Mirror the comparison with A held fixed. If both orders work, test whether they satisfy independent requirements. For callable rules, see `workshop.rule_interaction_matrix.audit_rule_interactions`.
 
 ## Would anyone notice if we removed the action?
 

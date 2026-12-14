@@ -30,7 +30,7 @@ e,five,train,long,45,,2
 f,six,train,long,170,,4
 ```
 
-Each row is a decision. An ID identifies one case. A group keeps related cases together, such as several requests from the same reader. Use only information available **before** acting. Numbers, categories and booleans can split a tree. Text fields are ignored by the tree. The table offers every action on each row. Use [the project JSON format](DECISION-LAB.md#bring-your-own-decision) for different options on different rows.
+Each row is a decision. An ID identifies one case. A group keeps related cases together, such as several requests from the same reader. Use only information available **before** acting. Numbers, categories and booleans can split a tree. The tree cannot split on text, but the trainer combines outcomes only when all inputs, including text, and available actions match. A different comment on each row can change the choice it learns. Leave comments out of the inputs and use the ID column for case identifiers. The table offers every action on each row. Use [the project JSON format](DECISION-LAB.md#bring-your-own-decision) for different options on different rows.
 
 The current choice needs a known outcome. Leave unmeasured alternatives empty. Zero means a measured zero. **Enter measurement** fills blanks without replacing existing values. You can start with no measured alternatives. Comparing rules needs complete training cases from at least two groups and a case with multiple options. Development rows stay separate.
 

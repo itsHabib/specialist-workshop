@@ -95,6 +95,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "InterviewPair": ("workshop.pairwise_coldstart", "InterviewPair"),
     "LifecycleStageReport": ("workshop.plan_time_dropout", "LifecycleStageReport"),
     "LifecycleStageSpec": ("workshop.plan_time_dropout", "LifecycleStageSpec"),
+    "LifecycleTransitionReport": ("workshop.plan_time_dropout", "LifecycleTransitionReport"),
     "LiveEntity": ("workshop.declarative_reconciler", "LiveEntity"),
     "MAX_DOMINANCE_EDGE_BYTES": ("workshop.dominance_quotient", "MAX_DOMINANCE_EDGE_BYTES"),
     "MAX_HABIT_EDGE_BYTES": ("workshop.habit_tiebreaker", "MAX_HABIT_EDGE_BYTES"),

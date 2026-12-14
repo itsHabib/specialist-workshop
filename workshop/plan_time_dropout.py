@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import copy
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 import math
 from typing import Any, Callable, Mapping, Sequence
 
@@ -19,23 +19,26 @@ def _finite(value: Any, name: str) -> float:
 
 @dataclass(frozen=True)
 class LifecycleStageSpec:
-    """Projects a finished archive record back to an earlier causal workflow moment."""
+    """Project a record to a stage. A control must preserve the previous decision."""
 
     stage_id: str
     description: str
     projector: Callable[[Mapping[str, Any]], dict[str, Any]]
     is_archive_reference: bool = False
+    expect_unchanged: bool = False
 
     def __post_init__(self) -> None:
         if not isinstance(self.stage_id, str) or not self.stage_id:
             raise ValueError("stage_id must be a non-empty string")
         if not callable(self.projector):
             raise TypeError("projector must be callable")
+        if not isinstance(self.expect_unchanged, bool):
+            raise TypeError("expect_unchanged must be a boolean")
 
 
 @dataclass(frozen=True)
 class PolicyStageOutcome:
-    """Per-record graded result returned by a scorer at one workflow lifecycle stage."""
+    """Supply a canonical decision_key at every observation to track changes."""
 
     record_id: str
     correct: bool
@@ -43,12 +46,17 @@ class PolicyStageOutcome:
     expected_count: int
     false_veto: bool = False
     explicit_caveat: bool = False
+    decision_key: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.record_id, str) or not self.record_id:
             raise ValueError("record_id must be a non-empty string")
         if self.emitted_count < 0 or self.expected_count < 0:
             raise ValueError("emitted_count and expected_count must be >= 0")
+        if self.decision_key is not None and (
+            not isinstance(self.decision_key, str) or not self.decision_key.strip()
+        ):
+            raise ValueError("decision_key must be a non-empty string when supplied")
 
     @property
     def is_silent_suppression(self) -> bool:
@@ -85,6 +93,20 @@ class LifecycleStageReport:
 
 
 @dataclass(frozen=True)
+class LifecycleTransitionReport:
+    """Adjacent observations, with correctness changes counted among changed decisions."""
+
+    from_stage: str
+    to_stage: str
+    expect_unchanged: bool
+    record_count: int
+    changed: int
+    regressions: int
+    recoveries: int
+    reversals: int
+
+
+@dataclass(frozen=True)
 class CausalLifecycleReport:
     """Multi-stage causal evaluation comparing cold-start, partial, and archive states."""
 
@@ -94,9 +116,10 @@ class CausalLifecycleReport:
     max_silent_suppression_rate: float
     cold_start_safe: bool
     warnings: tuple[str, ...] = field(default_factory=tuple)
+    transitions: tuple[LifecycleTransitionReport, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        report = {
             "archive_stage_id": self.archive_stage_id,
             "stages": [s.to_dict() for s in self.stages],
             "worst_cold_start_drop": self.worst_cold_start_drop,
@@ -104,6 +127,50 @@ class CausalLifecycleReport:
             "cold_start_safe": self.cold_start_safe,
             "warnings": list(self.warnings),
         }
+        if self.transitions:
+            report["transitions"] = [asdict(t) for t in self.transitions]
+        return report
+
+
+def _paired_transitions(
+    stages: Sequence[LifecycleStageSpec],
+    outcomes: Mapping[str, list[PolicyStageOutcome]],
+) -> tuple[LifecycleTransitionReport, ...]:
+    """Reuse the scored observations without rerunning policies."""
+    if not any(s.expect_unchanged for s in stages) and not any(
+        row.decision_key is not None for rows in outcomes.values() for row in rows
+    ):
+        return ()
+
+    # The simulator visits the same input records in the same order at each stage.
+    ids = [row.record_id for row in outcomes[stages[0].stage_id]]
+    if len(set(ids)) != len(ids):
+        raise ValueError("duplicate record_id in paired observations")
+    for stage_id, rows in outcomes.items():
+        if [row.record_id for row in rows] != ids:
+            raise ValueError(f"stage {stage_id!r} changed record_id for a paired observation")
+        if any(row.decision_key is None for row in rows):
+            raise ValueError(f"stage {stage_id!r} requires a decision_key for every record")
+
+    previous_distinct: dict[str, str] = {}
+    reports = []
+    for before, after in zip(stages, stages[1:]):
+        changed = regressions = recoveries = reversals = 0
+        for old, new in zip(outcomes[before.stage_id], outcomes[after.stage_id], strict=True):
+            if old.decision_key == new.decision_key:
+                continue
+            changed += 1
+            regressions += int(old.correct and not new.correct)
+            recoveries += int(not old.correct and new.correct)
+            # A -> B -> B -> A counts once, on the return to A.
+            reversals += int(previous_distinct.get(old.record_id) == new.decision_key)
+            previous_distinct[old.record_id] = old.decision_key
+        reports.append(LifecycleTransitionReport(
+            from_stage=before.stage_id, to_stage=after.stage_id,
+            expect_unchanged=after.expect_unchanged, record_count=len(ids),
+            changed=changed, regressions=regressions, recoveries=recoveries, reversals=reversals,
+        ))
+    return tuple(reports)
 
 
 def drop_keys_projector(
@@ -185,6 +252,8 @@ class CausalPlanTimeStateSimulator:
             raise ValueError("records must not be empty")
         if not stages:
             raise ValueError("stages must not be empty")
+        if stages[0].expect_unchanged:
+            raise ValueError("the first stage has no previous decision to compare")
 
         stage_ids = [s.stage_id for s in stages]
         if len(set(stage_ids)) != len(stage_ids):
@@ -195,16 +264,16 @@ class CausalPlanTimeStateSimulator:
             archive_specs[0].stage_id if archive_specs else stages[-1].stage_id
         )
 
-        raw_metrics: dict[str, tuple[LifecycleStageSpec, list[PolicyStageOutcome]]] = {}
+        raw_metrics: dict[str, list[PolicyStageOutcome]] = {}
         for spec in stages:
             outcomes: list[PolicyStageOutcome] = []
             for rec in records:
                 projected = spec.projector(rec)
                 prediction = policy(projected)
                 outcomes.append(scorer(rec, prediction))
-            raw_metrics[spec.stage_id] = (spec, outcomes)
+            raw_metrics[spec.stage_id] = outcomes
 
-        archive_outcomes = raw_metrics[archive_id][1]
+        archive_outcomes = raw_metrics[archive_id]
         archive_acc = sum(1 for o in archive_outcomes if o.correct) / len(archive_outcomes)
 
         reports: list[LifecycleStageReport] = []
@@ -212,9 +281,17 @@ class CausalPlanTimeStateSimulator:
         worst_drop = 0.0
         max_silent = 0.0
         safe = True
+        transitions = _paired_transitions(stages, raw_metrics)
+        for transition in transitions:
+            if transition.expect_unchanged and transition.changed:
+                safe = False
+                warnings.append(
+                    f"stage {transition.to_stage!r} expected unchanged decisions after "
+                    f"{transition.from_stage!r}, but {transition.changed}/{transition.record_count} changed"
+                )
 
         for spec in stages:
-            outcomes = raw_metrics[spec.stage_id][1]
+            outcomes = raw_metrics[spec.stage_id]
             n = len(outcomes)
             acc = sum(1 for o in outcomes if o.correct) / n
             cov_denom = sum(1 for o in outcomes if o.expected_count > 0)
@@ -277,6 +354,7 @@ class CausalPlanTimeStateSimulator:
             max_silent_suppression_rate=max_silent,
             cold_start_safe=safe,
             warnings=tuple(warnings),
+            transitions=transitions,
         )
 
 

@@ -268,3 +268,71 @@ def test_causal_plan_time_simulator_catches_cold_start_silent_suppression() -> N
     assert guarded_report.cold_start_safe is True
     assert guarded_report.worst_cold_start_drop == pytest.approx(0.0)
     assert guarded_report.max_silent_suppression_rate == pytest.approx(0.0)
+    assert "transitions" not in guarded_report.to_dict()
+
+
+def test_reordering_reveals_switches_hidden_by_identical_stage_scores() -> None:
+    from experiments.decision_stability import compare
+
+    stable, sensitive = compare()
+    assert stable.stages == sensitive.stages
+    assert [s.accuracy_rate for s in stable.stages] == [0.9, 0.9, 1.0]
+    assert stable.cold_start_safe
+    assert [t.changed for t in stable.transitions] == [0, 10]
+    assert not sensitive.cold_start_safe
+    reorder, more_evidence = sensitive.transitions
+    assert (reorder.changed, reorder.regressions, reorder.recoveries) == (20, 10, 10)
+    assert (more_evidence.changed, more_evidence.reversals) == (10, 10)
+    assert len(sensitive.warnings) == 1
+    assert "reordered" in sensitive.warnings[0]
+    assert sensitive.to_dict()["transitions"][0]["expect_unchanged"] is True
+
+
+def _replay(rows, *, controlled=True):
+    stages = [
+        LifecycleStageSpec(str(i), "", lambda row, i=i: row[i],
+                           expect_unchanged=controlled and i == 1)
+        for i in range(len(rows[0]))
+    ]
+    return evaluate_causal_lifecycle(
+        rows, lambda observation: observation, stages,
+        lambda _, obs: PolicyStageOutcome(obs[0], obs[1] == "yes", 1, 1, decision_key=obs[1]),
+    )
+
+
+def test_revisions_are_descriptive_unless_the_update_is_declared_irrelevant() -> None:
+    rows = [[("a", "wait"), ("a", "no"), ("a", "other")]]
+    observed = _replay(rows, controlled=False)
+    assert observed.cold_start_safe
+    assert observed.transitions[0].changed == 1
+    assert observed.transitions[0].regressions == observed.transitions[0].recoveries == 0
+    assert observed.transitions[-1].reversals == 0
+    # A decision change can preserve correctness and still violate a declared control.
+    controlled = _replay(rows)
+    assert not controlled.cold_start_safe
+    assert any("unchanged" in w for w in controlled.warnings)
+
+
+def test_reversal_supports_repeated_observations() -> None:
+    report = _replay([[("a", k) for k in ("yes", "no", "no", "yes")]], controlled=False)
+    assert [t.reversals for t in report.transitions] == [0, 0, 1]
+
+
+@pytest.mark.parametrize(("rows", "reason"), [
+    ([[("a", "yes"), ("a", None)]], "decision_key"),
+    ([[("a", "yes"), ("a", " ")]], "decision_key"),
+    ([[("a", None), ("a", None)]], "decision_key"),
+    ([[("a", "yes"), ("b", "yes")]], "record_id"),
+    ([[("a", "yes"), ("a", "yes")]] * 2, "duplicate"),
+])
+def test_stability_requires_complete_paired_observations(rows, reason) -> None:
+    with pytest.raises(ValueError, match=reason):
+        _replay(rows)
+
+
+def test_a_control_needs_a_preceding_observation() -> None:
+    with pytest.raises(ValueError, match="first"):
+        evaluate_causal_lifecycle(
+            [{}], dict, [LifecycleStageSpec("first", "", dict, expect_unchanged=True)],
+            lambda *_: PolicyStageOutcome("a", True, 1, 1, decision_key="yes"),
+        )

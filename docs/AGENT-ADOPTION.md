@@ -19,6 +19,9 @@ python3 skills/next-experiment/scripts/compare.py --demo
 python3 skills/next-experiment/scripts/compare.py --totals 12 5 3 4 10
 python3 skills/next-experiment/scripts/blockers.py --demo
 python3 -m experiments.shared_plan
+python3 -m experiments.information_loss
+python3 -m experiments.sequence_visibility
+python3 -m experiments.batch_controls
 python3 -m experiments.prefix_replay
 python3 -m experiments.bounded_repair
 python3 -m experiments.question_budget

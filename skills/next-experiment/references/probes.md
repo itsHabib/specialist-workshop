@@ -52,7 +52,7 @@ Read `first_merge` beside `first_verified_loss`. A proven loss means even optimi
 
 The audit tests facts in increasing set size and breaks ties by name. `minimum_facts` restores the original verified win counts at **each** budget on this sample. An empty list means those counts already hold. A null result means no supplied combination recovered them. The search raises an error if it would exceed `max_subsets` (256 by default). Savings are worst-case question bounds for the supplied menu. Null savings mean the count was uncertain or outside the budget. Test the chosen facts again on independent cases before changing the caller.
 
-**Check the middle too.** Suppose a draft needs review only when X and Y are selected without Z. The empty set, each single choice and the full set all agree. Only testing the pair reveals the reversal. In `filter_superset_stable_releases`, keep the exhaustive default for small menus. The faster sample can miss this case. If order matters, replay sequences separately.
+**Check the middle too.** Suppose a draft needs review only when X and Y are selected without Z. The empty set, each single choice and the full set all agree. Only testing the pair reveals the reversal. In `filter_superset_stable_releases`, keep the exhaustive default for small menus. The faster sample can miss this case. If order matters, replay sequences separately (`python3 -m experiments.sequence_visibility`, `workshop.sequence_visibility.compress_consecutive_runs`, `audit_caller_history_visibility`) and keep possible options distinct from confirmed ones (`workshop.batch_controls.partition_possible_vs_confirmed`).
 
 ## Did our suggestion become its own evidence?
 
@@ -109,7 +109,7 @@ The last version changes the same number of settings through deliberately scramb
 
 **Can ordinary batching do just as well?** A group of five has an automatic advantage over editing one item at a time. Check prerequisites first. Use only links visible before asking. In replay and human review, compare the proposed group with a batch of the same size that starts with the same item. Choose the remaining members in a fixed order without using the proposed links. Match difficulty and eligibility for the action. If no credible match exists, report it and keep the request in the overall count.
 
-Give both batches the same preview, question, time budget and option to split or decline. Never infer agreement from a completed record. Keep all original members in the score after a split, without quietly replacing rejected ones. Count each independent decision and any work left for later. Introduce an exception in replay and check that it can be reopened. If ordinary batching ties on verified outcomes and effort, prefer the simpler version.
+Give both batches the same preview, question, time budget and option to split or decline. Never infer agreement from a completed record. Keep all original members in the score after a split, without quietly replacing rejected ones. Count each independent decision and any work left for later (`python3 -m experiments.batch_controls`, `workshop.batch_controls.evaluate_linked_vs_ordinary_batch`, and `bound_coupled_edit_rescue` when hard cases carry two categories of remaining edits). Introduce an exception in replay and check that it can be reopened. If ordinary batching ties on verified outcomes and effort, prefer the simpler version.
 
 ## Do two changes need each other?
 

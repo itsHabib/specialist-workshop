@@ -179,3 +179,53 @@ def test_invalid_options_and_callback_results():
         evaluate_question_budget(cases, lambda *_: True, lambda *_: "a")
     with pytest.raises(ValueError, match="replay"):
         evaluate_question_budget(cases, lambda *_: 1, first)
+
+
+def test_only_grader_can_distinguish_identical_drafts_without_answers():
+    cases = [QuestionCase(key, {}, {"a": answer}) for key, answer in (("x", True), ("y", False))]
+
+    def predict(public, evidence):
+        assert public == {}
+        return {"a": evidence.get("a", False)}
+
+    result = evaluate_question_budget(
+        cases, predict, first, grade=lambda key, prediction: prediction["a"] == (key == "x")
+    )
+    assert result["minimum_histogram"] == {"0": 1, "1": 1, "2": 0, "3": 0}
+    assert result["by_budget"][1]["selector"]["wins"] == 2
+    with pytest.raises(ValueError, match="grade"):
+        evaluate_question_budget(cases, predict, first, grade=lambda *_: 1)
+
+
+def test_synthetic_example_exposes_the_gap_between_hindsight_and_a_fixed_order():
+    from experiments.question_budget import run
+
+    result = run()
+    assert result["replays"] == 48
+    assert result["minimum_histogram"] == {"0": 1, "1": 3, "2": 1, "3": 1}
+    assert [row["hindsight"]["gains"] for row in result["by_budget"]] == [0, 3, 4, 5]
+    assert [row["selector"]["gains"] for row in result["by_budget"]] == [0, 1, 2, 5]
+    assert result["first_choice_bound"] == dict(groups=1, singleton_groups=0, lower_wins=2, upper_wins=2)
+
+
+def test_best_first_choice_counts_stop_unanswered_unknown_and_distinct_menus():
+    cases = [
+        QuestionCase("x", {"p": 1, "q": 2}, {"a": False, "b": True}),
+        QuestionCase("y", {"q": 2, "p": 1}, {"b": None, "a": True}),
+        QuestionCase("z", {"p": 1, "q": 2}, {"a": True}),
+        QuestionCase("stop", {}, {}),
+    ]
+    # x needs b, y might benefit from b but cannot answer, and can benefit
+    # from a. z's only answer breaks an existing success, so stopping wins.
+    def grade(key, answers):
+        if key == "x":
+            return True if "b" in answers else None if "a" in answers else False
+        if key == "y":
+            return "a" in answers
+        return not answers
+
+    result = evaluate_question_budget(cases, lambda v, a: a, first, grade=grade)
+    assert result["first_choice_bound"] == dict(groups=3, singleton_groups=2, lower_wins=3, upper_wins=4)
+    assert result["by_budget"][1]["hindsight"]["wins"] == 4
+    zero = evaluate_question_budget(cases, lambda v, a: a, first, grade=grade, max_questions=0)
+    assert zero["first_choice_bound"] is None

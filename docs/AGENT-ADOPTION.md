@@ -1,4 +1,27 @@
-# Agent Adoption Guide: Applying Specialist Workshop 5.0 to Any Host System
+# Agent Adoption Guide
+
+## Start with one question
+
+Two versions of a system can have identical scores while solving different cases. Before you spend another week improving one, give the lead agent the current project and one instruction.
+
+> Use $next-experiment on this project. What should we do next?
+
+Without installation, point the agent at [the skill file](../skills/next-experiment/SKILL.md) in your local checkout. For repeated use, copy just the `skills/next-experiment` directory into your agent's skills directory. To make this the default for a project, add this sentence to its local agent instructions.
+
+> When a result stalls or we need to choose the next experiment, use the next-experiment skill. Bring back one comparison that would change our decision.
+
+The agent should find a current result, challenge an assumption and explain how two possible outcomes lead to different work. Keep the project and its evidence local. Use the [probe guide](../skills/next-experiment/references/probes.md) to adapt the method without any library dependency.
+
+Try either synthetic example from the repository root with Python 3.12 or later.
+
+```sh
+python3 skills/next-experiment/scripts/compare.py --demo
+python3 -m experiments.question_budget
+```
+
+The first example has two changes that each rescue zero cases alone and rescue two together. The second starts with six identical drafts and different hidden preferences. An agent with hindsight could choose one question per request and finish four digests correctly. With identical visible inputs and the same question menu, the best single shared choice finishes two. The experiment tells you when to look for a missing clue before spending time tuning a selector.
+
+## Applying the library to an existing system
 
 This guide shows a coding agent how to apply **Specialist Workshop 5.0** (`workshop/preflight.py`, `workshop/scoped_objective.py`, `workshop/transient_guard.py`, `workshop/apply_repair_ledger.py`, `workshop/binary_stage.py`, `workshop/fast_hist_gbdt.py`, `workshop/conformal.py`, `workshop/listwise_gbdt.py`, `workshop/set_cover_search.py`, `workshop/off_policy.py`, `workshop/slice_finder.py`, `workshop/program_composer.py`, `workshop/twin_memory.py`, `workshop/residual_ranker.py`, `workshop/cascade.py`, and `workshop/edge_export.py`) to an existing deterministic planner, solver, scheduler, or control host.
 
@@ -6,12 +29,13 @@ This guide shows a coding agent how to apply **Specialist Workshop 5.0** (`works
 
 ## 1. Install the Companion Agent Skills
 
-Copy the four portable skills into `~/.claude/skills/` or `~/.codex/skills/` (or sync via `skill-sync`):
+Copy the five portable decision skills into `~/.claude/skills/` or `~/.codex/skills/` (or sync via `skill-sync`):
 
 ```sh
-cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
+cp -R skills/next-experiment skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
 ```
 
+- **`next-experiment`** helps choose an experiment before selecting a method.
 - **`first-slice`:** Scout existing host constraints -> define the 3-layer depth stack -> run sequential `Systems Builder -> Craft Finisher -> Blind Breaker` passes.
 - **`pairwise-coldstart-interview`:** Bootstrap cold-start ranking and decision hosts in 5 minutes via active 3-phase pairwise card comparisons (`workshop/pairwise_coldstart.py`) before historical logs exist.
 - **`counterfactual-data-engine`:** Instrument multi-step hosts to log leak-free candidate sets `(group_id, state_features, candidates[], admissible_flags, violation_codes, downstream_outcome, repair_traces)` and pass the Step-0 preflight gate.

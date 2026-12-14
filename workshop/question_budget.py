@@ -4,6 +4,7 @@ from collections.abc import Callable, Iterable, Mapping
 from copy import deepcopy
 from dataclasses import dataclass
 from itertools import combinations
+import json
 from math import comb, isfinite
 
 
@@ -50,7 +51,7 @@ def _prepare(cases, max_questions, max_replays):
             count += comb(len(known), size)
             if count > max_replays:
                 raise ValueError("truthful subsets exceed max_replays across cases")
-        prepared.append((_snapshot(case.visible), answers, known))
+        prepared.append((case.case_id, _snapshot(case.visible), answers, known))
     if not prepared:
         raise ValueError("provide at least one case")
     return prepared
@@ -70,11 +71,36 @@ def _ask(visible, answers, select, limit):
     return tuple(history)
 
 
+def _record_first_choice(groups, visible, answers, grades):
+    # Exactly the inputs the selector sees before its first ask. Preserve
+    # distinct JSON types and hide which questions have known answers.
+    menu = tuple(sorted(answers))
+    key = (json.dumps(visible, sort_keys=True), menu)
+    choices = groups.setdefault(key, {})
+    for question in (None, *menu):
+        evidence = (question,) if answers.get(question) is not None else ()
+        result = grades[evidence]
+        wins, possible, size = choices.get(question, (0, 0, 0))
+        choices[question] = (wins + (result is True), possible + (result is not False), size + 1)
+
+
+def _first_choice_bound(groups):
+    # Each group must take one common action, including the option to stop.
+    # Unknown grades count as failures below and successes above.
+    return dict(
+        groups=len(groups),
+        singleton_groups=sum(choices[None][2] == 1 for choices in groups.values()),
+        lower_wins=sum(max(v[0] for v in choices.values()) for choices in groups.values()),
+        upper_wins=sum(max(v[1] for v in choices.values()) for choices in groups.values()),
+    )
+
+
 def evaluate_question_budget(
     cases: Iterable[QuestionCase],
-    replay: Callable[[dict, dict[str, bool]], bool | None],
+    replay: Callable[[dict, dict[str, bool]], object],
     select: Callable[[dict, tuple[str, ...], dict[str, bool | None]], str | None],
     *,
+    grade: Callable[[str, object], bool | None] | None = None,
     max_questions: int = 3,
     max_replays: int = 10_000,
 ) -> dict:
@@ -83,13 +109,20 @@ def evaluate_question_budget(
     Use deterministic callbacks. Supply only information available at decision
     time in visible and the menu of names. Keep hidden data out of select,
     including its closure. A None answer costs one ask and appears in select's
-    history but adds no evidence to replay. A None grade means unmeasured.
+    history but adds no evidence to replay. Replay must depend only on the
+    visible input and an unordered set of revealed facts. If grade is given,
+    it receives the private case ID and replay output for independent scoring.
+    Otherwise replay returns the grade directly. A None grade means unmeasured.
 
     Hindsight can choose any subset within budget. The selector gets its actual
     prefix, even after a win. Gains and regressions compare measured outcomes
     with the empty subset. An exact minimum requires all smaller subsets to
     fail. Missing evidence that affects this conclusion is unresolved. Censored
     means all tested subsets failed within budget, with no claim beyond it.
+
+    first_choice_bound fits the best deterministic one-question policy on
+    this sample, including stopping. Identical visible JSON and menus require
+    the same choice. This diagnostic uses grades and cannot predict transfer.
     """
     if type(max_questions) is not int or max_questions < 0:
         raise ValueError("max_questions must be a nonnegative integer")
@@ -97,7 +130,7 @@ def evaluate_question_budget(
         raise ValueError("max_replays must be a positive integer")
     prepared = _prepare(cases, max_questions, max_replays)
     # Freeze all choices before grading even the first case.
-    paths = [_ask(v, a, select, max_questions) for v, a, _ in prepared]
+    paths = [_ask(v, a, select, max_questions) for _, v, a, _ in prepared]
     counts = dict(wins=0, losses=0, unknown=0, gains=0)
     rows = [
         dict(budget=k, hindsight=counts.copy(),
@@ -106,22 +139,26 @@ def evaluate_question_budget(
     ]
     histogram = {str(k): 0 for k in range(max_questions + 1)}
     censored = unresolved = replays = 0
+    groups = {}
     outcome = {True: "wins", False: "losses", None: "unknown"}
 
-    for (visible, answers, known), path in zip(prepared, paths):
+    for (case_id, visible, answers, known), path in zip(prepared, paths):
         grades = {}
         first_win = first_unknown = max_questions + 1
         for size in range(min(len(known), max_questions) + 1):
             for subset in combinations(known, size):
-                grade = replay(deepcopy(visible), {q: answers[q] for q in subset})
-                if grade is not None and type(grade) is not bool:
-                    raise ValueError("replay must return bool or None")
-                grades[subset] = grade
-                if grade is True:
+                prediction = replay(deepcopy(visible), {q: answers[q] for q in subset})
+                result = prediction if grade is None else grade(case_id, prediction)
+                if result is not None and type(result) is not bool:
+                    raise ValueError("grade or direct replay must return bool or None")
+                grades[subset] = result
+                if result is True:
                     first_win = min(first_win, size)
-                elif grade is None:
+                elif result is None:
                     first_unknown = min(first_unknown, size)
         replays += len(grades)
+        if max_questions:
+            _record_first_choice(groups, visible, answers, grades)
         if first_unknown < first_win:
             unresolved += 1
         elif first_win <= max_questions:
@@ -147,4 +184,5 @@ def evaluate_question_budget(
             selector["unanswered"] += len(asked) - len(revealed)
 
     return dict(cases=len(prepared), replays=replays, minimum_histogram=histogram,
+                first_choice_bound=_first_choice_bound(groups) if max_questions else None,
                 censored=censored, unresolved=unresolved, by_budget=rows)

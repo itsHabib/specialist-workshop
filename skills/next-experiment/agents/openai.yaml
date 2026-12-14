@@ -1,0 +1,4 @@
+interface:
+  display_name: "Next Experiment"
+  short_description: "Find a test that separates rival explanations"
+  default_prompt: "Use $next-experiment to find the cheapest test that could change our next decision."

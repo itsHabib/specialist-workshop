@@ -63,6 +63,14 @@ _V6_EXTRA_ENCODED_WORDS = (
 )
 
 _V6_STRICT_FILES = (
+    "workshop/question_budget.py",
+    "experiments/question_budget.py",
+    "tests/test_question_budget.py",
+    "tests/test_next_experiment.py",
+    "skills/next-experiment/SKILL.md",
+    "skills/next-experiment/references/probes.md",
+    "skills/next-experiment/scripts/compare.py",
+    "skills/next-experiment/agents/openai.yaml",
     "workshop/monotonic_metrics.py",
     "workshop/claim_dag.py",
     "workshop/coarse_fine_pair.py",

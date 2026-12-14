@@ -2,6 +2,7 @@
 
 Read README.md and docs/DESIGN.md. This is a local product POC, separate from Workbench's production tools.
 
+- For a stalled result or a request for the next experiment, follow [next-experiment](skills/next-experiment/SKILL.md). Start from local evidence and return one test that could change the decision.
 - Preserve real execution. Never replace model training or inference with fabricated scores, mocked predictions, or retrieval labeled as fine-tuning.
 - Keep external evaluation inputs out of training. Preserve snapshots, raw outputs, and exact model/checkpoint identities.
 - A valid quote is not a correct diagnosis. Historical labels and synthetic data are explicitly bounded evidence.

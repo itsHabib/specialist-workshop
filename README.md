@@ -1,5 +1,7 @@
 # Specialist Workshop
 
+**[What should we try next?](skills/next-experiment/SKILL.md)** Give an agent one line, `Use $next-experiment on this project.` It will look for competing explanations and propose the cheapest test that could change your decision. [Use it with or without installation](docs/AGENT-ADOPTION.md#start-with-one-question).
+
 **[Improve a decision](docs/IMPROVE.md)** · Start with a choice you make repeatedly. Measure an alternative on one case, compare small rules, then check a frozen choice on new cases. Take the resulting Python function with you. When it gets something wrong, bring the observation back.
 
 **Find out whether you need a lookup table, a `0.05 ms` decision tree, a verifier-trained specialist, or a frontier LLM—then compile the winner into `< 50 KB` of zero-dependency code.**
@@ -170,12 +172,13 @@ When zero historical counterfactual logs exist yet, bootstrap Day-1 guards, pers
 
 ## For coding agents: Applying this to an existing host system
 
-Point your coding agent at **[docs/AGENT-ADOPTION.md](docs/AGENT-ADOPTION.md)** and install the four portable skills under `skills/` (via [skill-sync](https://github.com/itsHabib/skill-sync) or `cp`):
+Point your coding agent at **[docs/AGENT-ADOPTION.md](docs/AGENT-ADOPTION.md)** and install the five portable decision skills under `skills/` (via [skill-sync](https://github.com/itsHabib/skill-sync) or `cp`):
 
 ```sh
-cp -R skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
+cp -R skills/next-experiment skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
 ```
 
+- **[`next-experiment`](skills/next-experiment/SKILL.md)** starts from a stalled result. [Try a synthetic comparison](skills/next-experiment/references/probes.md) or run `python3 -m experiments.question_budget` to see what one answer could solve.
 - **[`first-slice`](skills/first-slice/SKILL.md):** Backward-from-vision 3-layer depth planning and multi-pass `Systems Builder -> Craft Finisher -> Blind Breaker` execution.
 - **[`pairwise-coldstart-interview`](skills/pairwise-coldstart-interview/SKILL.md):** Bootstrap cold-start decision systems in 5 minutes via active pairwise card comparisons (`Pick A / Pick B / Tie / Pass Both` + 1-tap reason tags) before live traffic exists.
 - **[`counterfactual-data-engine`](skills/counterfactual-data-engine/SKILL.md):** Reconstruct leak-free counterfactual candidate sets (including offline replay over final-only snapshots), repair pairs, state-aliasing reports, and disjoint `group_id` splits.

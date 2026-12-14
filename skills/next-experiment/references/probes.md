@@ -1,0 +1,64 @@
+# Experiments that separate causes
+
+Pick the section closest to the evidence. Write down what would make the proposed explanation lose before looking at another case. The optional Python modules live in a Specialist Workshop checkout. Each comparison also works by hand.
+
+## Can the score improve by doing less?
+
+A summarizer gets more accurate after dropping difficult messages. Freeze the source inbox, including messages nobody attempted. Remove a required summary on purpose. If the score rises or stays perfect, inspect the denominator. Cross-check with an unchanged inbox in a different order. For independent requirements, count the requests that pass every requirement and report extra actions separately.
+
+Inspect who disappeared at each join. If 80 of 100 cases can be graded and 60 pass, whole-population success could be anywhere from 60% to 80%. Recover a sample from the missing 20 before extrapolating. Check matches in both directions and compare revisions or cohorts. A matched identifier alone need not imply unchanged content.
+
+See `workshop.suggester.conjunctive_unit_coverage` after checking that every expected case and requirement is represented. Treat a missing grade as unknown.
+
+## Did the evidence change or did the clock move?
+
+A digest takes the wrong route until its last message arrives. Replay successive prefixes from a clean state. Find the **first** change in the decision. At that boundary, if the contract allows it, vary separately whether the message is informative and whether the batch is marked complete. Use an irrelevant message of the same form as a placebo. Repeat at the same size in a different order.
+
+- If an empty completion event alone changes the route, inspect the completeness rule.
+- If only content matters, find the smallest fact that changes it.
+- If it follows order, compare two equivalent histories ending with the same visible facts. Check whether order carries genuine meaning before calling it a defect.
+
+With a checkout, run `python3 -m experiments.decision_stability`. For within-stage prefixes, slice the event stream explicitly. The phase projector in `workshop.plan_time_dropout` retains whole stages.
+
+## Did our suggestion become its own evidence?
+
+On the same saved state, add the previous suggestion with its origin preserved. Separately vary whether that suggestion is visible as a preference and whether its result remains an available option. Keep explicit human corrections fixed. If the decision moves only with preference visibility, inspect evidence attribution. If removing the option drives the change, inspect availability. A repeat without any added suggestion checks ordinary instability.
+
+To test this prospectively, preserve a small authorized group that never sees suggestions. Log eligibility, exposure and edits. Accepted defaults alone cannot tell you what people would have chosen independently.
+
+## Is the best possible policy already too weak?
+
+First, put a known acceptable choice through the real candidate generator and every guard. Distinguish absent, blocked, outranked, and selected but ineffective. Compare the options available in evaluation and in actual use with `workshop.suggester.audit_caller_candidate_parity`. Validate the judge on known acceptable and deliberately broken choices.
+
+If the problem is excessive suggestions, group records that look identical at decision time. A deterministic filter using only those fields must treat a group alike. Try `workshop.filter_bounds.bound_filter_rejections` at a fixed budget for lost positives. If even the upper bound misses the target, seek a new signal. An attainable sample target still needs testing on new groups. Never group by the outcome.
+
+## How many answers could finish a case?
+
+Suppose a message needs the right audience, timing and format. A user can confirm one binary fact at a time. Define the allowable questions before seeing the outcome. Never make “supply the correct output” one question.
+
+1. Freeze the starting state and the independent completion check. For every case, replay all subsets of known answers through size three from that same state. Rerun the downstream decision each time. Two facts can help together even when neither helps alone.
+2. Record the smallest successful subset per case. A smaller ungraded subset leaves the minimum unresolved. Failure through the budget says nothing about larger budgets or answers you could not obtain.
+3. On the same cases, let a policy ask using only visible inputs, known question names and answers so far. Charge for unanswered questions. The policy may stop. Keep the evaluator, hidden answers, row IDs and future events out of its inputs.
+4. For each budget report whole successes, newly solved cases, newly broken cases, unknowns and actual asks. The best subset per case in hindsight is an optimistic benchmark among tested answers. A real policy can get worse as it asks more. Compare its next gain with the time and effort of asking.
+
+**Can the selector ever catch up?** Take two indistinguishable requests. One needs an audience correction and the other needs a timing correction. Each can be rescued by one question, but no single first question rescues both. Group cases with identical visible input and question menu. Within each group count successes for each possible first question and for stopping. Sum the best count from each group.
+
+The report's `first_choice_bound` does this for one ask. It gives a range by scoring ungraded outcomes as failures and then successes. Unavailable answers consume an ask and leave the draft unchanged. If the upper end falls below measured hindsight wins, a different selector alone cannot close that gap on this sample. Look for a new observable clue or change the question menu. If most groups contain one case, the bound mainly reflects memorization. Exclude arbitrary identifiers. Combining merely similar inputs tests a more restricted policy.
+
+Run `python3 -m experiments.question_budget` from a checkout. See `workshop.question_budget.evaluate_question_budget`. It treats answers as unordered facts. If asking changes state, measure ordered sequences separately. Fix the question menu and selector before using fresh evaluation data.
+
+## Do two changes need each other?
+
+Run the four versions on a frozen cohort. Keep the evaluator independent. For saved observations, use the bundled `scripts/compare.py` relative to the skill directory. It reads whole-case outcomes and distinguishes joint rescues from hidden regressions. Report how many cases lack any outcome. Inspect those before generalizing from complete cases.
+
+When only the pair helps, run A then B and B then A. Capture the first intermediate state where the versions diverge. Pass that state directly to the second rule. If the effect follows the intermediate state, inspect what one rule supplies or removes. If both orders work, test whether they satisfy independent requirements. For callable rules, see `workshop.rule_interaction_matrix.audit_rule_interactions`.
+
+## Would anyone notice if we removed the action?
+
+A status says success. From one checkpoint run the reference twice to estimate variation, then omit one action and then substitute a known effective action. Compare the immediate state and the final state independently.
+
+- No immediate difference even for the substitute suggests a broken observer or an invalid test.
+- An immediate difference that vanishes downstream suggests redundancy or a later overwrite. Stop after each subsequent action to locate it.
+- A durable difference could be beneficial or harmful. Compare against the intended outcome before counting a win.
+
+See `workshop.apply_repair_ledger.audit_vacuous_pass` for recorded evidence of empty results. Missing effect measurements stay unknown.

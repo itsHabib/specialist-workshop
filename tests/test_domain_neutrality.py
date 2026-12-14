@@ -81,6 +81,8 @@ _V6_STRICT_FILES = (
     "workshop/rule_interaction_matrix.py",
     "workshop/plan_time_dropout.py",
     "experiments/decision_stability.py",
+    "workshop/filter_bounds.py",
+    "tests/test_filter_bounds.py",
     "workshop/declarative_reconciler.py",
     "workshop/referential_rebind_verifier.py",
     "workshop/bidirectional_cache_guard.py",

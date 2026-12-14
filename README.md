@@ -112,6 +112,23 @@ python -m workshop.edge_export --cascade path/to/cascade.json --target py --out 
 - **Regime-asymmetric binary stage gate (`workshop/binary_stage.py`):** `AsymmetricBinaryGateCascade` combines `must_include` / `must_skip` guards with false-omission-calibrated `include` / `skip` scoring and regime-conditioned action mapping (`fast_internal` permits `auto_skip`; `high_assurance` maps predicted skip to `flagged_review`) and `< 50 KB` `.py` / `.mjs` / C99 `.h` export.
 - **Column-major `uint8` HistGBDT & `SHA-256` group folds (`workshop/fast_hist_gbdt.py`):** `deterministic_group_folds` assigns cross-language `SHA-256` folds immune to `PYTHONHASHSEED`; `ColumnMajorHistGBDT` uses `O(bins)` sibling histogram subtraction (`parent_hist - smaller_child_hist`) with cross-language golden vectors in `examples/fast-hist-gbdt-golden-vectors.json`.
 
+#### Can a filter meet its target with these inputs?
+
+Suppose you want to remove at least 12 negatives while losing at most three positives. Each distinct input gets one deterministic keep or reject decision. Put positive and negative counts in that order. Here a second observation splits group `a` without adding any records.
+
+```python
+from workshop import bound_filter_rejections
+
+for groups in ({"a": (3, 9), "b": (3, 9)},
+               {"a0": (0, 8), "a1": (3, 1), "b": (3, 9)}):
+    bounds = bound_filter_rejections(groups, max_positive_loss=3)
+    print(bounds.lower, bounds.upper, bounds.verdict(12))
+# 9 9 impossible
+# 17 17 attainable_in_sample
+```
+
+The [calculation](workshop/filter_bounds.py) uses whole groups to establish an attainable count and fractional groups for an optimistic upper bound. A target between those results is `unresolved`. Use integer counts or fixed integer weights. Include every observation available to the filter in the grouping key. The verdict applies only to these groups and labels. Check a learned rule on separate data, especially when most inputs occur just once.
+
 ### 7. Pairwise Cold-Start Speed Interview (`workshop/pairwise_coldstart.py`)
 
 When zero historical counterfactual logs exist yet, bootstrap Day-1 guards, personal anchors, and listwise rankers in `25–30` side-by-side comparisons instead of hand-writing brittle blank-page rules:
@@ -137,7 +154,7 @@ When zero historical counterfactual logs exist yet, bootstrap Day-1 guards, pers
 - **Causal plan-time lifecycle simulator (`workshop/plan_time_dropout.py`):** `CausalPlanTimeStateSimulator` replays policies across progressive causal workflow stages (`t0_cold_start`, `t1_partial_upstream`, `t2_archive`) using `drop_keys_projector` and `prefix_phase_projector`, catching silent cold-start suppression when upstream context has not yet been created live.
 - **Decision stability.** Would your policy change its answer if the same signals arrived in a different order? Run `python3 -m experiments.decision_stability` from the repository root. [Two synthetic policies](experiments/decision_stability.py) both score 90%, 90%, then 100%. Reordering the signals changes 20 of 100 decisions for one policy. Ten corrections cancel ten regressions in the average. Both policies can still revise their answers when a third signal arrives.
   - To track your own decisions, return a canonical `decision_key` string in every `PolicyStageOutcome`. Use the same key for equivalent answers and a distinct key for deferral. Each case needs a unique `record_id` that stays fixed throughout the replay.
-  - Mark a `LifecycleStageSpec` with `expect_unchanged=True` only when you know the update should preserve every preceding decision. Any change on that step sets `cold_start_safe=False`. Keep randomness fixed for this comparison. Ordinary updates only report changes and remain subject to the existing accuracy and coverage checks.
+  - Mark a `LifecycleStageSpec` with `expect_unchanged=True` only when you know the update should preserve each decision from the preceding stage. Any change on that step sets `cold_start_safe=False`. Keep randomness fixed for this comparison. Ordinary updates report changes and remain subject to the existing checks for accuracy loss, silent suppression and false vetoes.
   - Read `report.transitions` in stage order. Regressions and recoveries count changed decisions that went from correct to incorrect or vice versa. A reversal returns to the previous distinct answer, so A → B → B → A counts once. Omitting both options keeps the original serialized report.
 - **Four-state ownership reconciler (`workshop/declarative_reconciler.py`):** `FourStateOwnershipReconciler` classifies every entity into disjoint ownership states (`OWNED_CLEAN`, `HUMAN_TAKEN_OVER_FREEZE`, `FOREIGN_LINEAGE_ABORT`, `UNMANAGED_IGNORE`, `MISSING_CREATE`), enforces all-or-abort protection on foreign lineages, freezes human-edited entities via `last_applied_hash != live_hash`, and confirms Pass-2 idempotence via $O(K)$ dirty-scope readback.
 - **Composite referential rebind guard (`workshop/referential_rebind_verifier.py`):** `ReferentialRebindGuard` keys dependent children by `CompositeChildKey(scope_id, item_id)` (detecting naive `item_id` collisions), verifies atomic rebinding across both in-place and rotated-UUID parent mutations, and flags silent precomputed artifact invalidations.

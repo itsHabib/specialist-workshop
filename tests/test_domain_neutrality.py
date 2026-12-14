@@ -63,6 +63,9 @@ _V6_EXTRA_ENCODED_WORDS = (
 )
 
 _V6_STRICT_FILES = (
+    "workshop/information_loss.py",
+    "experiments/information_loss.py",
+    "tests/test_information_loss.py",
     "workshop/shared_plan.py",
     "experiments/shared_plan.py",
     "tests/test_shared_plan.py",

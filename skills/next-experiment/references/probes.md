@@ -36,6 +36,24 @@ A digest takes the wrong route until its last message arrives. Replay the first 
 
 With a checkout, run `python3 -m experiments.decision_stability` and `python3 -m experiments.prefix_replay`. For cold-start replays, project state with a strict allowlist (`workshop.prefix_replay.allowlist_projector`), perturb hidden future archive fields to check candidate, score and choice invariance (`audit_future_invariance`), release held items early only when their decision is invariant across unconfirmed option supersets (`filter_superset_stable_releases`), and separate candidate generation, upstream execution and completion flags via `cross_root_factors`.
 
+## Did the caller forget something the user already told us?
+
+Notify the last editor of a shared note. The histories **A → B → A** and **A → A → B** have identical editor counts. A caller that sends only counts makes the two requests look the same, yet the correct recipients differ.
+
+1. Compare the inputs the receiving system actually gets. If it already knows the last editor, try a shared “notify last editor” action and verify delivery in both histories.
+2. Otherwise, pass the last editor from the existing event log. Ask the user only if the distinction matters and cannot be recovered. A missing delivery receipt leaves the result unknown.
+3. Try an intervening change. A possible recipient can keep the notification pending without authorizing delivery. Test what happens if the user returns to an earlier choice.
+
+Run `python3 -m experiments.information_loss` from a Workshop checkout. Add `--json` for the full trace. The synthetic example includes **B → A → A** too. Summarizing the edits makes two requests look identical while preserving a correct choice for both. Sending counts alone loses a correct answer. Retaining the last editor restores it. In the control, the receiving service can already resolve the last editor, so retaining anything extra would be wasted work.
+
+To audit your own flow, pass `SharedPlanCase` records to `workshop.audit_information_loss`. Put only the initial visible data in `visible`. Give each case its available choices with `True`, `False` or `None` for verified, rejected or untested. Put possible questions and their answers in `answers`. Keep the menus fixed through the steps. Pass ordered `stages` that each receive only the preceding state and named `facts` that each read one scalar from the initial data. Exclude identifiers, future events and grades from these functions.
+
+Read `first_merge` beside `first_verified_loss`. A proven loss means even optimistic results after the merge fall below verified wins before it on the affected rows. Inspect `trace` for unknowns. Check `loss_by_budget` starting at zero. A lost team preference might leave the initial score unchanged while turning one follow-up into two.
+
+The audit tests facts in increasing set size and breaks ties by name. `minimum_facts` restores the original verified win counts at **each** budget on this sample. An empty list means those counts already hold. A null result means no supplied combination recovered them. The search raises an error if it would exceed `max_subsets` (256 by default). Savings are worst-case question bounds for the supplied menu. Null savings mean the count was uncertain or outside the budget. Test the chosen facts again on independent cases before changing the caller.
+
+**Check the middle too.** Suppose a draft needs review only when X and Y are selected without Z. The empty set, each single choice and the full set all agree. Only testing the pair reveals the reversal. In `filter_superset_stable_releases`, keep the exhaustive default for small menus. The faster sample can miss this case. If order matters, replay sequences separately.
+
 ## Did our suggestion become its own evidence?
 
 On the same saved state, add the previous suggestion with its origin preserved. Separately vary whether that suggestion is visible as a preference and whether its result remains an available option. Keep explicit human corrections fixed. If the decision moves only with preference visibility, inspect evidence attribution. If removing the option drives the change, inspect availability. A repeat without any added suggestion checks ordinary instability.

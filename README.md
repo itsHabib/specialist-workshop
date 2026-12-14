@@ -51,6 +51,10 @@ python3 -m venv .venv
 - Open **http://127.0.0.1:8787/cascade** for the interactive **3-Tier Cascade, Counterfactual Repair & `< 50 KB` Edge Compiler Workbench**.
 - Open **http://127.0.0.1:8787/packages** to import task packages (`examples/pcb-clearance-routing.package.json`, `examples/support-intake.package.json`, `examples/roxiq-planning.package.json`, `examples/ci-practice.package.json`), run baselines, inspect errors, and version immutable corrections.
 
+### Where did the system lose information?
+
+Run `python3 -m experiments.information_loss` with no extra dependencies. Follow three synthetic edit histories through a notification service. The audit finds the first step that loses a correct choice, tests which facts could recover it, and estimates how many questions that could save. A second run shows when a common action already works. [Adapt the audit to your own steps](skills/next-experiment/references/probes.md#did-the-caller-forget-something-the-user-already-told-us).
+
 ---
 
 ## Architecture: Preflight gates, 5-stage program synthesis, cascades & edge export

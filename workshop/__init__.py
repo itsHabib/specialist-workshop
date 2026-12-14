@@ -186,6 +186,7 @@ _LAZY_EXPORTS: dict[str, tuple[str, str]] = {
     "audit_disagreement_observability": ("workshop.intervention_budget", "audit_disagreement_observability"),
     "audit_entity_namespace_join": ("workshop.namespace_join_auditor", "audit_entity_namespace_join"),
     "audit_future_invariance": ("workshop.prefix_replay", "audit_future_invariance"),
+    "audit_information_loss": ("workshop.information_loss", "audit_information_loss"),
     "audit_objective_scope_leakage": ("workshop.scoped_objective", "audit_objective_scope_leakage"),
     "audit_planted_defects": ("workshop.evaluator_audit", "audit_planted_defects"),
     "audit_rule_interactions": ("workshop.rule_interaction_matrix", "audit_rule_interactions"),

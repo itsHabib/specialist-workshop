@@ -150,6 +150,32 @@ def _solve_group_dp(
     return [dp(root_idxs, k) for k in range(max_questions + 1)]
 
 
+def _shared_bounds(plan_menu, question_menu, group_acc, group_ans, max_questions):
+    """Verified and optimistic wins at each budget for one indistinguishable group."""
+    shared_lower = _solve_group_dp(
+        question_menu,
+        group_ans,
+        lambda idxs, pm=plan_menu, ga=group_acc: max(
+            sum(ga[i][p] is True for i in idxs) for p in pm
+        ),
+        max_questions,
+    )
+    shared_upper = _solve_group_dp(
+        question_menu,
+        group_ans,
+        lambda idxs, pm=plan_menu, ga=group_acc: max(
+            sum(ga[i][p] is not False for i in idxs) for p in pm
+        ),
+        max_questions,
+    )
+    return shared_lower, shared_upper
+
+
+def _observation_key(visible, acceptable, answers):
+    """Two requests can be distinguished by the available menus, never their grades."""
+    return json.dumps(visible, sort_keys=True), tuple(sorted(acceptable)), tuple(sorted(answers))
+
+
 def synthesize_shared_plan(
     cases: Iterable[SharedPlanCase],
     *,
@@ -172,9 +198,7 @@ def synthesize_shared_plan(
         tuple[list[dict[str, bool | None]], list[dict[str, AnswerScalar]], list[str | None]],
     ] = {}
     for _, visible_snap, acceptable, answers, hist in prepared:
-        plan_menu = tuple(sorted(acceptable))
-        question_menu = tuple(sorted(answers))
-        equiv_key = (json.dumps(visible_snap, sort_keys=True), plan_menu, question_menu)
+        equiv_key = _observation_key(visible_snap, acceptable, answers)
         group_acc, group_ans, group_hist = equiv_groups.setdefault(equiv_key, ([], [], []))
         group_acc.append(acceptable)
         group_ans.append(answers)
@@ -219,21 +243,8 @@ def synthesize_shared_plan(
                 }
             )
 
-        shared_lower = _solve_group_dp(
-            question_menu,
-            group_ans,
-            lambda idxs, pm=plan_menu, ga=group_acc: max(
-                sum(ga[i][p] is True for i in idxs) for p in pm
-            ),
-            max_questions,
-        )
-        shared_upper = _solve_group_dp(
-            question_menu,
-            group_ans,
-            lambda idxs, pm=plan_menu, ga=group_acc: max(
-                sum(ga[i][p] is not False for i in idxs) for p in pm
-            ),
-            max_questions,
+        shared_lower, shared_upper = _shared_bounds(
+            plan_menu, question_menu, group_acc, group_ans, max_questions
         )
         mimicry_lower = _solve_group_dp(
             question_menu,

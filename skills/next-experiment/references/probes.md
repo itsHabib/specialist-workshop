@@ -10,6 +10,14 @@ Inspect who disappeared at each join. If 80 of 100 cases can be graded and 60 pa
 
 See `workshop.suggester.conjunctive_unit_coverage` after checking that every expected case and requirement is represented. Treat a missing grade as unknown. To stress-test the scorecard itself, plant deliberate defects (empty draft, half-dropped items, invalid option, wrong-sized valid option) with `workshop.evaluator_audit.audit_planted_defects`, and calibrate reference-free checks on accepted examples first (`workshop.evaluator_audit.calibrate_reference_checks`, `python3 -m experiments.evaluator_audit`) so inapplicable checks return `None` instead of inflating pass rates.
 
+## Did the problem disappear or did the check stop running?
+
+An inbox assistant sends every long message to a new summarizer. The original summarizer’s error count drops to zero. The new route has no reviewer yet. How many summaries improved?
+
+Freeze the original message list and one requirement that applies to both routes, such as preserving each due date. Follow every earlier failure. Count verified repairs, continuing failures and unknowns, including anything moved or dropped without a comparable check. Look for new failures among former successes too. A required summary missing from the final inbox is a failure when you can observe the omission. Missing evidence about delivery leaves it unknown.
+
+Try a negative control. Change only the route label on a known bad summary and keep its text identical. If its grade improves, fix the evaluator before changing the assistant. Then restore the missing date and check that the grade responds.
+
 ## Which improvement would finish the most requests?
 
 List every remaining blocker per request. Suppose 30 requests lack both indexing and retrieval, and eight others lack only formatting. Perfect formatting could finish eight. Indexing alone would finish zero if everything else were fixed in place. The pair could finish 30. Count requests whose entire set of blockers a proposal would resolve, including pairs when every single proposal looks weak.
@@ -26,7 +34,7 @@ A digest takes the wrong route until its last message arrives. Replay the first 
 - If only content matters, find the smallest fact that changes it.
 - If it follows order, compare two equivalent histories ending with the same visible facts. Check whether order carries genuine meaning before calling it a defect.
 
-With a checkout, run `python3 -m experiments.decision_stability`. For within-stage prefixes, slice the event stream explicitly. The phase projector in `workshop.plan_time_dropout` retains whole stages.
+With a checkout, run `python3 -m experiments.decision_stability` and `python3 -m experiments.prefix_replay`. For cold-start replays, project state with a strict allowlist (`workshop.prefix_replay.allowlist_projector`), perturb hidden future archive fields to check candidate, score and choice invariance (`audit_future_invariance`), release held items early only when their decision is invariant across unconfirmed option supersets (`filter_superset_stable_releases`), and separate candidate generation, upstream execution and completion flags via `cross_root_factors`.
 
 ## Did our suggestion become its own evidence?
 
@@ -39,6 +47,12 @@ To test this prospectively, preserve a small authorized group that never sees su
 First, put a known acceptable choice through the real candidate generator and every guard. Distinguish absent, blocked, outranked, and selected but ineffective. Compare the options available in evaluation and in actual use with `workshop.suggester.audit_caller_candidate_parity`. Validate the judge on known acceptable and deliberately broken choices.
 
 If the problem is excessive suggestions, group records that look identical at decision time. A deterministic filter using only those fields must treat a group alike. Try `workshop.filter_bounds.bound_filter_rejections` with the maximum number of verified useful suggestions you can afford to lose. For example, set `max_positive_loss=2` to allow two losses among 100 verified useful suggestions, counting each suggestion once. If even the upper bound misses the target, seek a new signal. An attainable sample target still needs testing on new groups. Never group by the outcome.
+
+## Do we even need to ask a question?
+
+Two visibly identical requests carry different archived human choices: one team picked `plan_a` (though `plan_a` and `plan_b` both succeed) and another picked `plan_c` (though `plan_b` and `plan_c` both succeed). Scoring against single historical picks falsely demands a question (`plan_a` versus `plan_c`), whereas intersecting verified-acceptable plans (`{plan_a, plan_b} ∩ {plan_b, plan_c} = {plan_b}`) solves both requests with **zero questions**.
+
+Run `python3 -m experiments.shared_plan` (`workshop.shared_plan.synthesize_shared_plan`) to measure how many apparent conflicts vanish at budget `0` when you choose from the acceptable intersection, and solve the minimum worst-case adaptive question tree only when that intersection is empty.
 
 ## How many answers could finish a case?
 
@@ -61,11 +75,41 @@ Suppose a conservative rule changes 280 items and a wide variant changes 750 ite
 
 Before reading the holdout, run `workshop.intervention_budget.audit_disagreement_observability` on open-set item decisions (`variant_a`, `variant_b`, `reference`). Check `disagreement_observability_rate`, `unlabelled_expansion_share`, and `projected_holdout_labelled_disagreements`. When `holdout_can_arbitrate` is `False`, inspect or label a small open sample of the disputed items with an independent check and freeze one variant before touching the holdout.
 
+### Can one answer settle several choices?
+
+A digest contains two messages from Blue and two from Gold. All four start short. Ask whether Blue’s first message should be detailed, then ask the same for Gold. Keep these questions fixed and change only which messages use the answers.
+
+Try all four possible pairs of yes/no replies. First assume each sender’s two messages need the same format. Count a digest only when all four messages are right.
+
+| Where each answer goes | Correct digests |
+|---|---:|
+| Only the first message for that sender | 1 of 4 |
+| Both messages for that sender | 4 of 4 |
+| The first message and the other sender’s second message | 2 of 4 |
+
+The last version changes the same number of settings through deliberately scrambled links. It still wins whenever both answers agree. On a second run, make Blue’s second message always require the opposite format from its first. The shared rule now gets zero right. This synthetic example tests the comparison, with no claim about how often preferences coincide.
+
+**Can ordinary batching do just as well?** A group of five has an automatic advantage over editing one item at a time. Check prerequisites first. Use only links visible before asking. In replay and human review, compare the proposed group with a batch of the same size that starts with the same item. Choose the remaining members in a fixed order without using the proposed links. Match difficulty and eligibility for the action. If no credible match exists, report it and keep the request in the overall count.
+
+Give both batches the same preview, question, time budget and option to split or decline. Never infer agreement from a completed record. Keep all original members in the score after a split, without quietly replacing rejected ones. Count each independent decision and any work left for later. Introduce an exception in replay and check that it can be reopened. If ordinary batching ties on verified outcomes and effort, prefer the simpler version.
+
 ## Do two changes need each other?
 
 Run the four versions on a frozen cohort. Keep the evaluator independent. For saved observations, use the bundled `scripts/compare.py` relative to the skill directory. It reads whole-case outcomes and distinguishes joint rescues from hidden regressions. Report how many cases lack any outcome. Inspect those before generalizing from complete cases.
 
 When only the pair helps, run A then B and B then A. Capture the first intermediate state where the versions diverge. Run B twice, once from the original state and once from the state after A. If its behavior changes, restore just the field A changed and repeat B. If this removes the effect, inspect who should supply that field. Mirror the comparison with A held fixed. If both orders work, test whether they satisfy independent requirements. For callable rules, see `workshop.rule_interaction_matrix.audit_rule_interactions`.
+
+### When you have only totals
+
+Twelve requests have complete yes/no grades on every version. The baseline passes five. A passes three, B passes four and the pair passes ten. Did any request need both changes?
+
+```sh
+python3 scripts/compare.py --totals 12 5 3 4 10
+```
+
+Run this from the skill directory. The arguments are cohort size followed by passes for baseline, A, B and both. The pair succeeds where each single fails on **3 to 8** requests. Even with no overlap the singles cover at most seven. Yet the baseline could already pass all three. The pair could therefore be the sole success on **0 to 7** requests and the sole failure on **0 to 2**. These are separate possible ranges. Their extremes need not occur together.
+
+For a target set of size T and alternatives with sizes S, the count unique to the target lies between `max(0, T − sum(S))` and `min(T, N − max(S))`. Apply the same reasoning to failures for new breaks. Recover the case rows when the range crosses your decision threshold. If membership changed or outcomes are missing, use the paired input with explicit unknowns instead.
 
 ## Would anyone notice if we removed the action?
 
@@ -75,4 +119,4 @@ A status says success. From one checkpoint run the reference twice to estimate v
 - An immediate difference that vanishes downstream suggests redundancy or a later overwrite. Stop after each subsequent action to locate it.
 - A durable difference could be beneficial or harmful. Compare against the intended outcome before counting a win.
 
-See `workshop.apply_repair_ledger.audit_vacuous_pass` for recorded evidence of empty results. Missing effect measurements stay unknown.
+See `workshop.apply_repair_ledger.audit_vacuous_pass` for recorded evidence of empty results or passed statuses carrying diagnostic errors (`DIAGNOSTIC_MASKED_FAILURE`). Missing verification evidence stays ineligible for training (`MISSING_VERIFICATION_EVIDENCE`). When isolating bad items inside a batch (`python3 -m experiments.bounded_repair`, `workshop.bounded_repair.isolate_and_verify_obligations`), freeze the full obligation list up front (`expected_unit_stages` in `conjunctive_unit_coverage`), reset to a clean snapshot before every probe, check for pairwise conflicts where two passing subsets fail together, verify the recombined batch before committing, and charge set-aside items as manual work.

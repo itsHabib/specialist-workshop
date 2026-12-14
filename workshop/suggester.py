@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections import Counter, defaultdict
+from collections.abc import Iterable
 import math
 from typing import Any, Mapping, Sequence
 
@@ -462,31 +463,100 @@ def split_derived_vs_chosen_fields(
     return out
 
 
-def conjunctive_unit_coverage(unit_stages: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+def _normalize_expected_unit_stages(
+    expected_unit_stages: Mapping[str, Sequence[str]] | Sequence[tuple[str, str]],
+) -> list[tuple[str, str]]:
+    expected_pairs: list[tuple[str, str]] = []
+    seen_expected: set[tuple[str, str]] = set()
+
+    if isinstance(expected_unit_stages, Mapping):
+        for uid, stages in expected_unit_stages.items():
+            if type(uid) is not str or not uid.strip():
+                raise ValueError("expected_unit_stages unit_id must be a non-empty string")
+            if isinstance(stages, (str, bytes, Mapping)) or not isinstance(stages, Iterable):
+                raise ValueError(f"expected_unit_stages[{uid!r}] must be an iterable of stage_id strings")
+            stage_list = sorted(stages) if isinstance(stages, (set, frozenset)) else list(stages)
+            if not stage_list:
+                raise ValueError(f"expected_unit_stages[{uid!r}] must contain at least one stage_id")
+            for sid in stage_list:
+                if type(sid) is not str or not sid.strip():
+                    raise ValueError(
+                        f"expected_unit_stages[{uid!r}] stage_id must be a non-empty string"
+                    )
+                pair = (uid, sid)
+                if pair not in seen_expected:
+                    seen_expected.add(pair)
+                    expected_pairs.append(pair)
+        return expected_pairs
+
+    if isinstance(expected_unit_stages, (str, bytes)) or not isinstance(expected_unit_stages, Iterable):
+        raise ValueError(
+            "expected_unit_stages must be a Mapping or Iterable of (unit_id, stage_id) pairs"
+        )
+
+    for idx, pair in enumerate(expected_unit_stages):
+        if (
+            isinstance(pair, (str, bytes, Mapping))
+            or not isinstance(pair, Sequence)
+            or len(pair) != 2
+        ):
+            raise ValueError(f"expected_unit_stages[{idx}] must be a (unit_id, stage_id) pair")
+        uid, sid = pair[0], pair[1]
+        if type(uid) is not str or not uid.strip() or type(sid) is not str or not sid.strip():
+            raise ValueError(
+                f"expected_unit_stages[{idx}] requires non-empty string unit_id and stage_id"
+            )
+        norm_pair = (uid, sid)
+        if norm_pair not in seen_expected:
+            seen_expected.add(norm_pair)
+            expected_pairs.append(norm_pair)
+    return expected_pairs
+
+
+def conjunctive_unit_coverage(
+    unit_stages: Sequence[Mapping[str, Any]],
+    *,
+    expected_unit_stages: Mapping[str, Sequence[str]] | Sequence[tuple[str, str]] | None = None,
+) -> dict[str, Any]:
     """Compute stage vs strict conjunctive unit coverage and rank blockers by units unlocked."""
-    if not unit_stages:
-        return {
-            "total_units": 0,
-            "covered_units": 0,
-            "total_stages": 0,
-            "covered_stages": 0,
-            "stage_coverage_rate": 1.0,
-            "unit_coverage_rate": 1.0,
-            "stage_overstatement_gap": 0.0,
-            "blocking_reasons": [],
-        }
+    expected_pairs = (
+        None
+        if expected_unit_stages is None
+        else _normalize_expected_unit_stages(expected_unit_stages)
+    )
+
+    if isinstance(unit_stages, (str, bytes, Mapping)) or not isinstance(unit_stages, Iterable):
+        raise ValueError("unit_stages must be an iterable of row mappings")
+
+    empty_out: dict[str, Any] = {
+        "total_units": 0,
+        "covered_units": 0,
+        "total_stages": 0,
+        "covered_stages": 0,
+        "stage_coverage_rate": 1.0,
+        "unit_coverage_rate": 1.0,
+        "stage_overstatement_gap": 0.0,
+        "blocking_reasons": [],
+    }
+    if expected_unit_stages is not None:
+        empty_out["omitted_obligations"] = 0
 
     units_map: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    present_pairs: set[tuple[str, str]] = set()
     total_stages = 0
     covered_stages = 0
 
     for idx, row in enumerate(unit_stages):
         if not isinstance(row, Mapping):
             raise TypeError(f"unit_stages[{idx}] must be a Mapping")
-        uid = str(row.get("unit_id") or "")
-        sid = str(row.get("stage_id") or "")
-        if not uid or not sid:
+        raw_uid = row.get("unit_id")
+        raw_sid = row.get("stage_id")
+        uid = "" if raw_uid is None else str(raw_uid)
+        sid = "" if raw_sid is None else str(raw_sid)
+        if not uid.strip() or not sid.strip():
             raise ValueError(f"unit_stages[{idx}] requires non-empty unit_id and stage_id")
+        if (uid, sid) in present_pairs:
+            raise ValueError(f"duplicate (unit_id, stage_id) in unit_stages: {(uid, sid)!r}")
         cov = row.get("covered")
         if not isinstance(cov, bool):
             raise ValueError(f"unit_stages[{idx}].covered must be a bool, got {cov!r}")
@@ -499,9 +569,29 @@ def conjunctive_unit_coverage(unit_stages: Sequence[Mapping[str, Any]]) -> dict[
             "missing_asset": missing_asset,
         }
         units_map[uid].append(entry)
+        present_pairs.add((uid, sid))
         total_stages += 1
         if cov:
             covered_stages += 1
+
+    omitted_obligations_count = 0
+    if expected_pairs is not None:
+        for uid, sid in expected_pairs:
+            if (uid, sid) not in present_pairs:
+                units_map[uid].append(
+                    {
+                        "unit_id": uid,
+                        "stage_id": sid,
+                        "covered": False,
+                        "missing_asset": "OMITTED_OBLIGATION",
+                    }
+                )
+                present_pairs.add((uid, sid))
+                total_stages += 1
+                omitted_obligations_count += 1
+
+    if total_stages == 0:
+        return empty_out
 
     total_units = len(units_map)
     covered_units = 0
@@ -541,7 +631,7 @@ def conjunctive_unit_coverage(unit_stages: Sequence[Mapping[str, Any]]) -> dict[
         key=lambda item: (-item["units_unlocked"], -item["stages_unlocked"], item["missing_asset"])
     )
 
-    return {
+    out: dict[str, Any] = {
         "total_units": total_units,
         "covered_units": covered_units,
         "total_stages": total_stages,
@@ -551,6 +641,9 @@ def conjunctive_unit_coverage(unit_stages: Sequence[Mapping[str, Any]]) -> dict[
         "stage_overstatement_gap": float(gap),
         "blocking_reasons": blocking_reasons,
     }
+    if expected_unit_stages is not None:
+        out["omitted_obligations"] = omitted_obligations_count
+    return out
 
 
 def audit_caller_candidate_parity(eval_records: Sequence[Mapping[str, Any]]) -> dict[str, Any]:

@@ -16,14 +16,18 @@ Try either synthetic example from the repository root with Python 3.12 or later.
 
 ```sh
 python3 skills/next-experiment/scripts/compare.py --demo
+python3 skills/next-experiment/scripts/compare.py --totals 12 5 3 4 10
 python3 skills/next-experiment/scripts/blockers.py --demo
+python3 -m experiments.shared_plan
+python3 -m experiments.prefix_replay
+python3 -m experiments.bounded_repair
 python3 -m experiments.question_budget
 python3 -m experiments.intervention_budget
 python3 -m experiments.evaluator_audit
 python3 -m experiments.blocker_unlocks
 ```
 
-The first example has two changes that each rescue zero cases alone and rescue two together. The second shows how an individual task share of 38% can unlock almost no whole requests when a 14% keystone blocks nearly every request and cohorts disagree on what comes second. The question and intervention examples compare hindsight subsets against single-ask and multi-step adaptive bounds over visible inputs (plus pre-holdout disagreement observability under sparse item labels), telling you when to improve a selector versus look for a missing clue. The evaluator audit plants deliberate defects and calibrates 3-valued reference checks so missing evidence stays `None` instead of earning a silent pass.
+The comparison script distinguishes joint rescues from hidden regressions (or bounds them from cohort totals alone). `blockers.py` contrasts task share against whole-request conjunctive unlocks and cohort splits. `shared_plan` intersects verified-acceptable plans across visibly identical requests so habit disagreements (`{a,b}` vs `{b,c}`) resolve in zero questions (`{b}`). `prefix_replay` enforces decision-time allowlists, future-perturbation invariance across candidates/scores/choices, superset-stable early release, and `2×2×2` root factor deconfounding. `bounded_repair` isolates diagnostic-masked poisons and non-monotone pairwise batch conflicts from clean snapshot resets against a frozen obligation denominator. The question, intervention, and evaluator modules compare hindsight against multi-step adaptive bounds, audit disagreement label coverage before spending a holdout, and stress-test scorecards with planted defects.
 
 ## Applying the library to an existing system
 

@@ -1,4 +1,4 @@
-"""Compare four saved outcomes per case using only the Python standard library."""
+"""Compare four outcomes per case or bound how many cases changed from totals."""
 
 import argparse
 import csv
@@ -23,7 +23,7 @@ def compare(stream):
         raise ValueError("expected header case,base,a,b,both")
     arms = {name: dict(paired=0, gains=0, regressions=0) for name in HEADER[2:]}
     seen = set()
-    complete = joint_rescues = joint_breaks = cancelled = 0
+    complete = beats_singles = joint_rescues = joint_breaks = cancelled = 0
     for row in rows:
         if len(row) != 5 or not row[0].strip() or any(x not in ("1", "0", "?") for x in row[1:]):
             raise ValueError(f"line {rows.line_num} needs a case and four values from 1, 0, ?")
@@ -40,7 +40,9 @@ def compare(stream):
         if "?" in row[1:]:
             continue
         complete += 1
-        joint_rescues += base == a == b == "0" and both == "1"
+        if a == b == "0" and both == "1":
+            beats_singles += 1
+            joint_rescues += base == "0"
         joint_breaks += base == a == b == "1" and both == "0"
         cancelled += base == both == "0" and "1" in (a, b)
     if not seen:
@@ -64,8 +66,23 @@ def compare(stream):
         probe = ("Introduce one known success and one deliberate omission. If the evaluator "
                  "distinguishes them, inspect the first unchanged decision in a failed case.")
     return dict(cases=len(seen), complete=complete, incomplete=len(seen) - complete,
-                arms=arms, joint_rescues=joint_rescues, joint_breaks=joint_breaks,
+                arms=arms, beats_singles=beats_singles, joint_rescues=joint_rescues,
+                joint_breaks=joint_breaks,
                 cancelled_rescues=cancelled, next_test=probe)
+
+
+def bounds(n, base, a, b, both):
+    """Exact possible counts for one common cohort with complete binary grades."""
+    if n < 1 or any(count < 0 or count > n for count in (base, a, b, both)):
+        raise ValueError("need N > 0 and pass counts from 0 through N")
+
+    def exclusive(target, *others):
+        # Disjoint alternatives cover the most cases. Nested ones cover the fewest.
+        return [max(0, target - sum(others)), min(target, n - max(others))]
+
+    return dict(cases=n, beats_singles=exclusive(both, a, b),
+                joint_rescues=exclusive(both, base, a, b),
+                joint_breaks=exclusive(n - both, n - base, n - a, n - b))
 
 
 def main():
@@ -73,9 +90,26 @@ def main():
     parser.add_argument("csv", nargs="?", help="case,base,a,b,both with 1, 0 or ? (use - for stdin)")
     parser.add_argument("--demo", action="store_true")
     parser.add_argument("--json", action="store_true")
+    parser.add_argument("--totals", type=int, nargs=5, metavar=("N", "BASE", "A", "B", "BOTH"),
+                        help="pass counts for the same N fully graded cases in every version")
     args = parser.parse_args()
-    if args.demo == (args.csv is not None):
-        parser.error("supply either --demo or a CSV file")
+    if sum([args.demo, args.csv is not None, args.totals is not None]) != 1:
+        parser.error("supply exactly one of --demo, --totals or a CSV file")
+    if args.totals:
+        try:
+            report = bounds(*args.totals)
+        except ValueError as error:
+            parser.error(str(error))
+        if args.json:
+            print(json.dumps(dict(mode="bounds", **report), indent=2))
+            return
+        print(f"Possible counts assuming the same {report['cases']} fully graded cases.")
+        for key, title in (("beats_singles", "Combined version passes where both single changes fail"),
+                           ("joint_rescues", "Of those, baseline also fails"),
+                           ("joint_breaks", "Only the combined version fails")):
+            low, high = report[key]
+            print(f"{low} to {high}  {title}")
+        return
     try:
         if args.demo:
             result = compare(io.StringIO(DEMO))
@@ -96,7 +130,8 @@ def main():
     for arm, counts in result["arms"].items():
         print(f"{arm:4}  {counts['paired']} paired, {counts['gains']} gained, "
               f"{counts['regressions']} regressed")
-    print(f"Among complete cases, {result['joint_rescues']} rescued only together, "
+    print(f"Among complete cases, the combined version beats both singles on {result['beats_singles']}.")
+    print(f"{result['joint_rescues']} rescued only together, "
           f"{result['joint_breaks']} broken only together, "
           f"{result['cancelled_rescues']} individual rescues lost together.")
     print(result["next_test"])

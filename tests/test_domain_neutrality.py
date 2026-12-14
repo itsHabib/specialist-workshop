@@ -63,6 +63,16 @@ _V6_EXTRA_ENCODED_WORDS = (
 )
 
 _V6_STRICT_FILES = (
+    "workshop/shared_plan.py",
+    "experiments/shared_plan.py",
+    "tests/test_shared_plan.py",
+    "workshop/prefix_replay.py",
+    "experiments/prefix_replay.py",
+    "tests/test_prefix_replay.py",
+    "workshop/bounded_repair.py",
+    "experiments/bounded_repair.py",
+    "tests/test_bounded_repair.py",
+    "workshop/apply_repair_ledger.py",
     "workshop/evaluator_audit.py",
     "experiments/evaluator_audit.py",
     "tests/test_evaluator_audit.py",
@@ -162,7 +172,7 @@ def _tracked_files() -> list[Path]:
         files = [p for p in REPO_ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
 
     seen = {p.resolve() for p in files}
-    for sub in ("workshop", "tests"):
+    for sub in ("workshop", "tests", "experiments", "skills"):
         sub_dir = REPO_ROOT / sub
         if sub_dir.is_dir():
             for p in sub_dir.rglob("*"):

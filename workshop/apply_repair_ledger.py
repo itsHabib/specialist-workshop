@@ -3,9 +3,26 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Mapping
 import inspect
 import math
 from typing import Any, Callable, Sequence
+
+
+def _has_diagnostic_errors(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return not math.isfinite(float(value)) or float(value) > 0.0
+    if isinstance(value, (str, bytes)):
+        return bool(value.strip())
+    if isinstance(value, Mapping):
+        return any(_has_diagnostic_errors(v) for v in value.values())
+    if isinstance(value, (Sequence, set, frozenset)):
+        return any(_has_diagnostic_errors(item) for item in value)
+    return False
 
 
 def audit_vacuous_pass(
@@ -13,33 +30,42 @@ def audit_vacuous_pass(
     *,
     min_effect_coverage: float = 1e-6,
 ) -> dict[str, Any]:
-    """Catch verification passes that achieved zero real state change or emitted zero operations."""
+    """Catch verification passes that achieved zero real state change or masked diagnostic errors."""
     out = dict(verification_result)
     passed = bool(out.get("passed", False))
     if not passed:
         out.setdefault("vacuous_pass", False)
         return out
 
-    reasons: list[str] = []
+    zero_effect_reasons: list[str] = []
     effect_cov = out.get("effect_coverage")
     if effect_cov is not None:
         cov_val = float(effect_cov)
         if not math.isfinite(cov_val) or cov_val == 0.0 or cov_val < float(min_effect_coverage):
-            reasons.append(f"effect_coverage={cov_val} < {min_effect_coverage}")
+            zero_effect_reasons.append(f"effect_coverage={cov_val} < {min_effect_coverage}")
 
     nodes_total = out.get("target_nodes_total")
     nodes_affected = out.get("target_nodes_affected")
     if nodes_total is not None and int(nodes_total) > 0:
         if nodes_affected is not None and int(nodes_affected) <= 0:
-            reasons.append(f"target_nodes_affected={int(nodes_affected)} for target_nodes_total={int(nodes_total)}")
+            zero_effect_reasons.append(
+                f"target_nodes_affected={int(nodes_affected)} for target_nodes_total={int(nodes_total)}"
+            )
 
     ops_emitted = out.get("operations_emitted")
     if ops_emitted is not None and int(ops_emitted) <= 0:
-        reasons.append(f"operations_emitted={int(ops_emitted)}")
+        zero_effect_reasons.append(f"operations_emitted={int(ops_emitted)}")
+
+    has_diag = _has_diagnostic_errors(out.get("diagnostic_errors")) or _has_diagnostic_errors(
+        out.get("error_diagnostics")
+    )
+    reasons = list(zero_effect_reasons)
+    if has_diag:
+        reasons.append("diagnostic_errors present on passed status")
 
     if reasons:
         out["passed"] = False
-        out["code"] = "VACUOUS_PASS_ZERO_EFFECT"
+        out["code"] = "VACUOUS_PASS_ZERO_EFFECT" if zero_effect_reasons else "DIAGNOSTIC_MASKED_FAILURE"
         out["vacuous_pass"] = True
         out["vacuous_reasons"] = reasons
         return out
@@ -57,29 +83,44 @@ class ExecutionFidelityClassifier:
     @staticmethod
     def _extract_verification(episode: dict[str, Any]) -> dict[str, Any]:
         raw = episode.get("verification_result")
-        if isinstance(raw, dict):
-            return dict(raw)
-        ver: dict[str, Any] = {}
-        for key in (
-            "passed",
+        metric_keys = (
             "target_nodes_total",
             "target_nodes_affected",
             "operations_emitted",
             "effect_coverage",
+            "diagnostic_errors",
+            "error_diagnostics",
             "code",
-        ):
-            if key in episode:
-                ver[key] = episode[key]
-        if "passed" not in ver:
-            if "verification_passed" in episode:
-                ver["passed"] = bool(episode["verification_passed"])
+        )
+        if isinstance(raw, Mapping):
+            ver: dict[str, Any] = dict(raw)
+            for key in metric_keys:
+                if key not in ver and key in episode:
+                    ver[key] = episode[key]
+        else:
+            ver = {}
+            for key in ("passed", *metric_keys):
+                if key in episode:
+                    ver[key] = episode[key]
+
+        if "passed" not in ver or ver["passed"] is None:
+            if "passed" in ver and ver["passed"] is None:
+                ver["missing_evidence"] = True
+                ver["passed"] = None
+            elif "verification_passed" in episode:
+                if episode["verification_passed"] is None:
+                    ver["missing_evidence"] = True
+                    ver["passed"] = None
+                else:
+                    ver["passed"] = bool(episode["verification_passed"])
             elif (
                 episode.get("planned_choice") is not None
                 and episode.get("verified_target_choice") is not None
             ):
                 ver["passed"] = str(episode["planned_choice"]) == str(episode["verified_target_choice"])
             else:
-                ver["passed"] = True
+                ver["missing_evidence"] = True
+                ver["passed"] = None
         return ver
 
     def classify_episode(self, episode: dict[str, Any]) -> dict[str, Any]:
@@ -141,8 +182,20 @@ class ExecutionFidelityClassifier:
                 "reason": reason,
             }
 
-        # 3. Vacuous verifier defect
+        # 3. Missing verification evidence vs vacuous verifier defect
         raw_ver = self._extract_verification(episode)
+        if raw_ver.get("missing_evidence") is True:
+            return {
+                "case_id": case_id,
+                "group_id": group_id,
+                "stage": stage,
+                "category": "MISSING_VERIFICATION_EVIDENCE",
+                "train_eligible": False,
+                "label_excluded": True,
+                "defect_signature": None,
+                "reason": "no verification outcome or verified target supplied",
+            }
+
         audited_ver = audit_vacuous_pass(raw_ver, min_effect_coverage=self.min_effect_coverage)
         if audited_ver.get("vacuous_pass") is True:
             return {
@@ -159,8 +212,8 @@ class ExecutionFidelityClassifier:
 
         # 4. Model ranking miss vs 5. Clean verified match
         verified_target = episode.get("verified_target_choice")
-        ver_passed = bool(audited_ver.get("passed", True))
-        alt_succeeded = bool(episode.get("alternative_succeeded", True))
+        ver_passed = bool(audited_ver.get("passed", False))
+        alt_succeeded = bool(episode.get("alternative_succeeded", False))
 
         is_mismatch = (
             planned is not None

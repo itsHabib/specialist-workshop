@@ -169,6 +169,58 @@ def test_reference_outcome_diff_scorer_cancellation_noise_filter_and_sha256_dete
     assert digests[0] == digests[1]
 
 
+def test_reference_outcome_diff_scorer_rejects_omitted_items_and_missing_residuals():
+    scorer = ReferenceOutcomeDiffScorer(min_cluster_weight=0.0, epsilon=1e-9, bootstrap_samples=40)
+    ref = [
+        {"item_id": "job-01", "cluster_id": "batch_a", "residual": 2.0, "weight": 1.0},
+        {"item_id": "job-02", "cluster_id": "batch_b", "residual": 5.0, "weight": 1.0},
+    ]
+
+    # Omitting a failing reference item from candidate_outcomes must never earn a 0.0 residual improvement.
+    cand_missing_failing_item = [
+        {"item_id": "job-01", "cluster_id": "batch_a", "residual": 2.0, "weight": 1.0},
+    ]
+    with pytest.raises(ValueError, match="missing from candidate_outcomes"):
+        scorer.score(cand_missing_failing_item, ref, case_id="case-omit-cand")
+
+    with pytest.raises(ValueError, match="missing from candidate_outcomes"):
+        scorer.score([], ref, case_id="case-empty-cand")
+
+    # Omitting an item from reference_outcomes must also fail closed.
+    with pytest.raises(ValueError, match="missing from reference_outcomes"):
+        scorer.score(ref, cand_missing_failing_item, case_id="case-omit-ref")
+
+    # Omitting the 'residual' field (or setting it to None) must fail closed rather than default to 0.0.
+    cand_missing_residual_key = [
+        {"item_id": "job-01", "cluster_id": "batch_a", "residual": 2.0, "weight": 1.0},
+        {"item_id": "job-02", "cluster_id": "batch_b", "weight": 1.0},
+    ]
+    with pytest.raises(ValueError, match="missing required 'residual'"):
+        scorer.score(cand_missing_residual_key, ref, case_id="case-no-cand-res")
+
+    ref_missing_residual_key = [
+        {"item_id": "job-01", "cluster_id": "batch_a", "residual": 2.0, "weight": 1.0},
+        {"item_id": "job-02", "cluster_id": "batch_b", "weight": 1.0},
+    ]
+    with pytest.raises(ValueError, match="missing required 'residual'"):
+        scorer.score(ref, ref_missing_residual_key, case_id="case-no-ref-res")
+
+    cand_null_residual = [
+        {"item_id": "job-01", "cluster_id": "batch_a", "residual": 2.0, "weight": 1.0},
+        {"item_id": "job-02", "cluster_id": "batch_b", "residual": None, "weight": 1.0},
+    ]
+    with pytest.raises(ValueError, match="residual"):
+        scorer.score(cand_null_residual, ref, case_id="case-null-cand-res")
+
+    for bad_res in (False, True, float("nan"), float("inf"), -0.25):
+        cand_bad_residual = [
+            {"item_id": "job-01", "cluster_id": "batch_a", "residual": 2.0, "weight": 1.0},
+            {"item_id": "job-02", "cluster_id": "batch_b", "residual": bad_res, "weight": 1.0},
+        ]
+        with pytest.raises((TypeError, ValueError), match="residual"):
+            scorer.score(cand_bad_residual, ref, case_id="case-bad-cand-res")
+
+
 def test_step0_reference_sanity_gate_and_conformal_envelope():
     good_runs = [{"case_id": f"r-{i}", "passed": i < 9} for i in range(10)]
     ok = Step0ReferenceSanityGate.assert_reference_pass_rate(

@@ -419,10 +419,22 @@ class ReferenceOutcomeDiffScorer:
         regression_count = 0
 
         for iid in all_ids:
-            c_row = cand_map.get(iid, {})
-            r_row = ref_map.get(iid, {})
-            c_res = _non_negative_finite(c_row.get("residual", 0.0), f"candidate[{iid!r}].residual")
-            r_res = _non_negative_finite(r_row.get("residual", 0.0), f"reference[{iid!r}].residual")
+            if iid not in cand_map:
+                raise ValueError(
+                    f"item_id {iid!r} present in reference_outcomes is missing from candidate_outcomes"
+                )
+            if iid not in ref_map:
+                raise ValueError(
+                    f"item_id {iid!r} present in candidate_outcomes is missing from reference_outcomes"
+                )
+            c_row = cand_map[iid]
+            r_row = ref_map[iid]
+            if "residual" not in c_row:
+                raise ValueError(f"candidate[{iid!r}] is missing required 'residual' field")
+            if "residual" not in r_row:
+                raise ValueError(f"reference[{iid!r}] is missing required 'residual' field")
+            c_res = _non_negative_finite(c_row["residual"], f"candidate[{iid!r}].residual")
+            r_res = _non_negative_finite(r_row["residual"], f"reference[{iid!r}].residual")
             raw_delta = c_res - r_res
             delta = 0.0 if abs(raw_delta) <= eps else raw_delta
             item_deltas[iid] = delta

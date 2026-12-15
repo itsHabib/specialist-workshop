@@ -528,3 +528,181 @@ def test_bounded_repair_experiment_entrypoint() -> None:
     assert iso["manual_work_charged"] == 2
     assert iso["verified_completion_rate"] == pytest.approx(14 / 16)
     json.dumps(report)
+
+
+def test_audit_vacuous_pass_and_classifier_error_codes_and_output_flags() -> None:
+    clf = ExecutionFidelityClassifier()
+
+    # Non-zero numeric or non-benign string error codes on passed=True must fail closed
+    for err_payload in (
+        {"passed": True, "code": 409},
+        {"passed": True, "code": -1},
+        {"passed": True, "code": 10**400},
+        {"passed": True, "code": float("nan")},
+        {"passed": True, "code": True},
+        {"passed": True, "error_code": 409},
+        {"passed": True, "error_code": "ERR_CONFLICT"},
+    ):
+        audited = audit_vacuous_pass(err_payload)
+        assert audited["passed"] is False
+        assert audited["vacuous_pass"] is True
+        assert audited["code"] == "DIAGNOSTIC_MASKED_FAILURE"
+        if "code" in err_payload:
+            expected_orig = err_payload["code"]
+            if isinstance(expected_orig, float) and expected_orig != expected_orig:
+                assert isinstance(audited["original_code"], float) and audited["original_code"] != audited["original_code"]
+            else:
+                assert audited["original_code"] == expected_orig
+        # Re-running audit_vacuous_pass on already-failed result is idempotent
+        assert audit_vacuous_pass(audited) == audited
+
+        ep_res = clf.classify_episode(
+            {
+                "case_id": "ep-err-code",
+                "group_id": "grp-err",
+                "stage": "summary_dispatch",
+                "pre_stage_remaining_work": 4.0,
+                "planned_choice": "PLAN_A",
+                "applied_choice": "PLAN_A",
+                "verification_result": dict(err_payload),
+            }
+        )
+        assert ep_res["category"] == "VACUOUS_VERIFIER_DEFECT"
+        assert ep_res["code"] == "DIAGNOSTIC_MASKED_FAILURE"
+        assert ep_res["train_eligible"] is False
+        assert ep_res["label_excluded"] is True
+
+    # output_present=False and fresh_output=False must trigger VACUOUS_PASS_ZERO_EFFECT
+    for flag_key in ("output_present", "fresh_output"):
+        audited_flag = audit_vacuous_pass({"passed": True, flag_key: False, "effect_coverage": 1.0})
+        assert audited_flag["passed"] is False
+        assert audited_flag["vacuous_pass"] is True
+        assert audited_flag["code"] == "VACUOUS_PASS_ZERO_EFFECT"
+        assert f"{flag_key}=False" in audited_flag["vacuous_reasons"]
+        assert audit_vacuous_pass(audited_flag) == audited_flag
+
+        # Top-level episode extraction also forwards output_present / fresh_output / error_code
+        top_ep = clf.classify_episode(
+            {
+                "case_id": f"ep-{flag_key}",
+                "group_id": "grp-flag",
+                "stage": "audit_archival",
+                "pre_stage_remaining_work": 3.0,
+                "planned_choice": "PLAN_A",
+                "applied_choice": "PLAN_A",
+                "verification_passed": True,
+                flag_key: False,
+            }
+        )
+        assert top_ep["category"] == "VACUOUS_VERIFIER_DEFECT"
+        assert top_ep["code"] == "VACUOUS_PASS_ZERO_EFFECT"
+        assert top_ep["train_eligible"] is False
+
+    top_err_code_ep = clf.classify_episode(
+        {
+            "case_id": "ep-top-err",
+            "group_id": "grp-flag",
+            "stage": "audit_archival",
+            "pre_stage_remaining_work": 3.0,
+            "planned_choice": "PLAN_A",
+            "applied_choice": "PLAN_A",
+            "verification_passed": True,
+            "error_code": "ERR_CONFLICT",
+        }
+    )
+    assert top_err_code_ep["category"] == "VACUOUS_VERIFIER_DEFECT"
+    assert top_err_code_ep["code"] == "DIAGNOSTIC_MASKED_FAILURE"
+    assert top_err_code_ep["train_eligible"] is False
+
+    # Already-failed dict remains idempotent with vacuous_pass=False
+    failed_raw = {"passed": False, "code": 409}
+    failed_once = audit_vacuous_pass(failed_raw)
+    assert failed_once == {"passed": False, "code": 409, "vacuous_pass": False}
+    assert audit_vacuous_pass(failed_once) == failed_once
+
+    # Benign pass sentinels remain clean and train_eligible
+    for benign_code in (0, 0.0, False, "0", "OK", "ok", "Pass", "PASSED", "clean", "CLEAN_VERIFIED_MATCH", "succeeded", "SUCCESS", ""):
+        clean_ver = audit_vacuous_pass(
+            {
+                "passed": True,
+                "code": benign_code,
+                "error_code": 0,
+                "output_present": True,
+                "fresh_output": True,
+                "effect_coverage": 1.0,
+            }
+        )
+        assert clean_ver["passed"] is True
+        assert clean_ver["vacuous_pass"] is False
+
+        clean_ep = clf.classify_episode(
+            {
+                "case_id": "ep-benign",
+                "group_id": "grp-ok",
+                "stage": "intake_prep",
+                "pre_stage_remaining_work": 2.0,
+                "planned_choice": "PLAN_A",
+                "applied_choice": "PLAN_A",
+                "verified_target_choice": "PLAN_A",
+                "verification_result": {
+                    "passed": True,
+                    "code": benign_code,
+                    "output_present": True,
+                    "fresh_output": True,
+                    "effect_coverage": 1.0,
+                },
+            }
+        )
+        assert clean_ep["category"] == "CLEAN_VERIFIED_MATCH"
+        assert clean_ep["train_eligible"] is True
+
+
+def test_final_precommit_gate_forces_fresh_reprobe_after_intervening_dirty_probe() -> None:
+    obligations = ("ob_left_1", "ob_left_2", "ob_taint_3", "ob_fail_4")
+    external_state = {"non_resettable_taint": False}
+    reset_calls = 0
+
+    def reset_fn() -> None:
+        nonlocal reset_calls
+        reset_calls += 1
+
+    def stateful_probe(subset: tuple[str, ...]) -> ProbeVerdict:
+        # Probing ob_taint_3 contaminates external state that reset_snapshot fails to clear.
+        if "ob_taint_3" in subset and len(subset) < len(obligations):
+            external_state["non_resettable_taint"] = True
+            return ProbeVerdict(passed=False, diagnostics=("ERR_TAINT_3",))
+        if "ob_fail_4" in subset:
+            return ProbeVerdict(passed=False, diagnostics=("ERR_FAIL_4",))
+        if external_state["non_resettable_taint"]:
+            return ProbeVerdict(passed=False, diagnostics=("ERR_EXTERNAL_DRIFT",))
+        return ProbeVerdict(passed=True)
+
+    report = isolate_and_verify_obligations(
+        obligations,
+        stateful_probe,
+        reset_snapshot=reset_fn,
+        max_probes=16,
+    )
+    _assert_partition_invariant(report, obligations)
+    # clean_left ("ob_left_1", "ob_left_2") passed initially, then ob_taint_3 tainted state;
+    # the fresh pre-commit gate must re-run clean_left, detect failure, and refuse to commit.
+    assert report["committed_clean"] == []
+    assert report["quarantined_manual"] == ["ob_taint_3", "ob_fail_4"]
+    assert report["unresolved"] == ["ob_left_1", "ob_left_2"]
+    assert report["flaky_detected"] is True
+    assert report["resets_used"] == reset_calls
+
+    # Also verify budget exhaustion before required fresh re-verification refuses to commit stale cache:
+    # pair ("p_a", "p_b") probes: 1: ("p_a", "p_b")->fail, 2: ("p_a",)->clean, 3: ("p_b",)->clean.
+    # At max_probes=3, last_probed_subset is ("p_b",) != candidate_commit ("p_a",), and 0 probes remain.
+    pair_obs = ("p_a", "p_b")
+    tight_budget = isolate_and_verify_obligations(
+        pair_obs,
+        lambda sub: ProbeVerdict(passed=(len(sub) == 1)),
+        max_probes=3,
+    )
+    _assert_partition_invariant(tight_budget, pair_obs)
+    assert tight_budget["probes_used"] == 3
+    assert tight_budget["committed_clean"] == []
+    assert tight_budget["quarantined_manual"] == ["p_b"]
+    assert tight_budget["unresolved"] == ["p_a"]

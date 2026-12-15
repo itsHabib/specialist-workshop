@@ -84,13 +84,14 @@ def isolate_and_verify_obligations(
     singleton_poison_set: set[str] = set()
     conflict_pairs: list[list[str]] = []
     cache: dict[tuple[str, ...], str] = {}
+    last_probed_subset: tuple[str, ...] | None = None
 
-    def _probe_subset(subset: tuple[str, ...]) -> str:
-        nonlocal probes_used, resets_used, circuit_broken, flaky_detected, diagnostic_masked_failures
+    def _probe_subset(subset: tuple[str, ...], *, force_fresh: bool = False) -> str:
+        nonlocal probes_used, resets_used, circuit_broken, flaky_detected, diagnostic_masked_failures, last_probed_subset
 
-        cached = cache.get(subset)
-        if cached is not None:
-            return cached
+        prev_cached = cache.get(subset)
+        if not force_fresh and prev_cached is not None:
+            return prev_cached
 
         verdicts: list[ProbeVerdict] = []
         for _ in range(repeats):
@@ -100,6 +101,7 @@ def isolate_and_verify_obligations(
                 reset_snapshot()
                 resets_used += 1
             probes_used += 1
+            last_probed_subset = subset
             verdict = run_probe(subset)
             if not isinstance(verdict, ProbeVerdict):
                 raise ValueError("run_probe must return a ProbeVerdict")
@@ -128,6 +130,8 @@ def isolate_and_verify_obligations(
             return "unknown"
 
         outcome = "clean" if verdicts[0].clean_pass else "fail"
+        if prev_cached is not None and prev_cached != outcome:
+            flaky_detected = True
         cache[subset] = outcome
         return outcome
 
@@ -277,7 +281,13 @@ def isolate_and_verify_obligations(
 
     # Final Pre-Commit Verification Gate: never commit an unverified combination.
     if candidate_commit:
-        gate_status = _probe_subset(candidate_commit)
+        if last_probed_subset != candidate_commit:
+            if circuit_broken or probes_used >= max_probes:
+                gate_status = "unknown"
+            else:
+                gate_status = _probe_subset(candidate_commit, force_fresh=True)
+        else:
+            gate_status = _probe_subset(candidate_commit)
         if gate_status != "clean":
             unresolved_raw = list(candidate_commit) + unresolved_raw
             candidate_commit = ()

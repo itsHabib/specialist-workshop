@@ -15,7 +15,7 @@ def _validate_nonempty_str(value: object, label: str) -> str:
 
 
 def _dedup_nonempty_strings(values: object, label: str) -> tuple[str, ...]:
-    if isinstance(values, (str, bytes, Mapping)) or not isinstance(values, Iterable):
+    if isinstance(values, (str, bytes, bytearray, Mapping)) or not isinstance(values, Iterable):
         raise ValueError(f"{label} must be an iterable of nonempty strings")
     seen: set[str] = set()
     ordered: list[str] = []
@@ -81,7 +81,8 @@ def allowlist_projector(
 
     Unlisted top-level fields are omitted rather than relying on a denylist.
     When an allowed key also appears in ``nested_allowlists`` and its runtime
-    value is a ``Mapping``, only the listed nested keys are retained.
+    value is a ``Mapping`` or a ``list``/``tuple`` of ``Mapping`` entries,
+    only the listed nested keys are retained on each mapping.
     """
     allowed_tuple = _dedup_nonempty_strings(allowed_keys, "allowed_keys entry")
     nested_map: dict[str, tuple[str, ...]] = {}
@@ -102,12 +103,35 @@ def allowlist_projector(
             if key not in record:
                 continue
             value = record[key]
-            if key in nested_map and isinstance(value, Mapping):
-                projected[key] = {
-                    subkey: _clone_data(value[subkey])
-                    for subkey in nested_map[key]
-                    if subkey in value
-                }
+            if key in nested_map:
+                allowed_subkeys = nested_map[key]
+                if isinstance(value, Mapping):
+                    projected[key] = {
+                        subkey: _clone_data(value[subkey])
+                        for subkey in allowed_subkeys
+                        if subkey in value
+                    }
+                elif type(value) in (list, tuple):
+                    projected_items: list[dict[str, object]] = []
+                    for elem in value:
+                        if not isinstance(elem, Mapping):
+                            raise ValueError(
+                                f"record[{key!r}] elements must be mappings when listed in nested_allowlists"
+                            )
+                        projected_items.append(
+                            {
+                                subkey: _clone_data(elem[subkey])
+                                for subkey in allowed_subkeys
+                                if subkey in elem
+                            }
+                        )
+                    projected[key] = (
+                        tuple(projected_items) if type(value) is tuple else projected_items
+                    )
+                else:
+                    raise ValueError(
+                        f"record[{key!r}] must be a mapping or list/tuple of mappings when listed in nested_allowlists"
+                    )
             else:
                 projected[key] = _clone_data(value)
         return projected
@@ -171,7 +195,7 @@ def audit_future_invariance(
         raise ValueError("evaluate_step must be callable")
     if not callable(perturb_future):
         raise ValueError("perturb_future must be callable")
-    if isinstance(records, (str, bytes, Mapping)) or not isinstance(records, Iterable):
+    if isinstance(records, (str, bytes, bytearray, Mapping)) or not isinstance(records, Iterable):
         raise ValueError("records must be an iterable of mappings")
 
     prepared_records: list[Mapping[str, object]] = []
@@ -194,9 +218,9 @@ def audit_future_invariance(
             raise ValueError("perturb_future must return a mapping")
 
         res_orig = evaluate_step(project(_clone_data(orig)))  # type: ignore[arg-type]
-        res_pert = evaluate_step(project(_clone_data(perturbed)))  # type: ignore[arg-type]
-
         cands_orig, scores_orig, choice_orig = _validate_step_evaluation(res_orig)
+
+        res_pert = evaluate_step(project(_clone_data(perturbed)))  # type: ignore[arg-type]
         cands_pert, scores_pert, choice_pert = _validate_step_evaluation(res_pert)
 
         candidates_equal = cands_orig == cands_pert and set(cands_orig) == set(cands_pert)
@@ -246,7 +270,7 @@ def filter_superset_stable_releases(
     if type(max_supersets) is not int or max_supersets < 1:
         raise ValueError("max_supersets must be an integer >= 1")
 
-    if isinstance(items, (str, bytes, Mapping)) or not isinstance(items, Iterable):
+    if isinstance(items, (str, bytes, bytearray, Mapping)) or not isinstance(items, Iterable):
         raise ValueError("items must be an iterable of unique nonempty strings")
     item_list: list[str] = []
     seen_items: set[str] = set()
@@ -343,7 +367,7 @@ def cross_root_factors(
     """Evaluate the 2x2x2 root cold-start factorial across identical deepcopy-isolated cases."""
     if not callable(run_arm):
         raise ValueError("run_arm must be callable")
-    if isinstance(cases, (str, bytes, Mapping)) or not isinstance(cases, Iterable):
+    if isinstance(cases, (str, bytes, bytearray, Mapping)) or not isinstance(cases, Iterable):
         raise ValueError("cases must be an iterable of (case_id, bare_input) pairs")
 
     seen_ids: set[str] = set()

@@ -16,7 +16,7 @@ An inbox assistant sends every long message to a new summarizer. The original su
 
 Freeze the original message list and one requirement that applies to both routes, such as preserving each due date. Follow every earlier failure. Count verified repairs, continuing failures and unknowns, including anything moved or dropped without a comparable check. Look for new failures among former successes too. A required summary missing from the final inbox is a failure when you can observe the omission. Missing evidence about delivery leaves it unknown.
 
-Try a negative control. Change only the route label on a known bad summary and keep its text identical. If its grade improves, fix the evaluator before changing the assistant. Then restore the missing date and check that the grade responds.
+Try a negative control. Change only the route label on a known bad summary and keep its text identical. If its grade improves, fix the evaluator before changing the assistant. Then restore the missing date and check that the grade responds. When work hands off conditionally across stages, audit exact obligation conservation with `workshop.role_handoff.audit_obligation_ownership` (`DeferralRecord`, `python3 -m experiments.role_handoff`) so deferred items dropped by the receiving stage or double-claimed across stages are charged directly to manual review.
 
 ## Which improvement would finish the most requests?
 
@@ -52,7 +52,7 @@ Read `first_merge` beside `first_verified_loss`. A proven loss means even optimi
 
 The audit tests facts in increasing set size and breaks ties by name. `minimum_facts` restores the original verified win counts at **each** budget on this sample. An empty list means those counts already hold. A null result means no supplied combination recovered them. The search raises an error if it would exceed `max_subsets` (256 by default). Savings are worst-case question bounds for the supplied menu. Null savings mean the count was uncertain or outside the budget. Test the chosen facts again on independent cases before changing the caller.
 
-**Check the middle too.** Suppose a draft needs review only when X and Y are selected without Z. The empty set, each single choice and the full set all agree. Only testing the pair reveals the reversal. In `filter_superset_stable_releases`, keep the exhaustive default for small menus. The faster sample can miss this case. If order matters, replay sequences separately (`python3 -m experiments.sequence_visibility`, `workshop.sequence_visibility.compress_consecutive_runs`, `audit_caller_history_visibility`) and keep possible options distinct from confirmed ones (`workshop.batch_controls.partition_possible_vs_confirmed`).
+**Check the middle too.** Suppose a draft needs review only when X and Y are selected without Z. The empty set, each single choice and the full set all agree. Only testing the pair reveals the reversal. In `filter_superset_stable_releases`, keep the exhaustive default for small menus. The faster sample can miss this case. If order matters, replay sequences separately (`python3 -m experiments.sequence_visibility`, `workshop.sequence_visibility.compress_consecutive_runs`, `audit_caller_history_visibility`), keep possible options distinct from confirmed ones (`workshop.batch_controls.partition_possible_vs_confirmed`), and separate role-specific option grants, explicit vetoes, and uncreated host endpoints across roles (`workshop.role_handoff.partition_role_conditioned_items`, `resolve_effective_role_options`).
 
 ## Did our suggestion become its own evidence?
 

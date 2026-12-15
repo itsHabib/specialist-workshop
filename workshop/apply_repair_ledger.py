@@ -9,19 +9,57 @@ import math
 from typing import Any, Callable, Sequence
 
 
+_BENIGN_PASS_CODES = frozenset(
+    {
+        "0",
+        "ok",
+        "pass",
+        "passed",
+        "clean",
+        "clean_verified_match",
+        "succeeded",
+        "success",
+    }
+)
+
+
 def _has_diagnostic_errors(value: Any) -> bool:
     if value is None:
         return False
     if isinstance(value, bool):
         return value
-    if isinstance(value, (int, float)):
-        return not math.isfinite(float(value)) or float(value) > 0.0
-    if isinstance(value, (str, bytes)):
+    if isinstance(value, int):
+        return value != 0
+    if isinstance(value, float):
+        return not math.isfinite(value) or value != 0.0
+    if isinstance(value, (str, bytes, bytearray)):
         return bool(value.strip())
     if isinstance(value, Mapping):
         return any(_has_diagnostic_errors(v) for v in value.values())
     if isinstance(value, (Sequence, set, frozenset)):
         return any(_has_diagnostic_errors(item) for item in value)
+    return False
+
+
+def _is_error_code(value: Any) -> bool:
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value != 0
+    if isinstance(value, float):
+        return not math.isfinite(value) or value != 0.0
+    if isinstance(value, (bytes, bytearray)):
+        text = bytes(value).decode("utf-8", errors="replace").strip().lower()
+        return bool(text) and text not in _BENIGN_PASS_CODES
+    if isinstance(value, str):
+        text = value.strip().lower()
+        return bool(text) and text not in _BENIGN_PASS_CODES
+    if isinstance(value, Mapping):
+        return any(_is_error_code(v) for v in value.values())
+    if isinstance(value, (Sequence, set, frozenset)):
+        return any(_is_error_code(item) for item in value)
     return False
 
 
@@ -38,6 +76,11 @@ def audit_vacuous_pass(
         return out
 
     zero_effect_reasons: list[str] = []
+    if out.get("output_present") is False:
+        zero_effect_reasons.append("output_present=False")
+    if out.get("fresh_output") is False:
+        zero_effect_reasons.append("fresh_output=False")
+
     effect_cov = out.get("effect_coverage")
     if effect_cov is not None:
         cov_val = float(effect_cov)
@@ -56,16 +99,25 @@ def audit_vacuous_pass(
     if ops_emitted is not None and int(ops_emitted) <= 0:
         zero_effect_reasons.append(f"operations_emitted={int(ops_emitted)}")
 
-    has_diag = _has_diagnostic_errors(out.get("diagnostic_errors")) or _has_diagnostic_errors(
+    has_diag_field = _has_diagnostic_errors(out.get("diagnostic_errors")) or _has_diagnostic_errors(
         out.get("error_diagnostics")
     )
+    has_err_code = _is_error_code(out.get("error_code")) or _is_error_code(out.get("code"))
+    has_diag = has_diag_field or has_err_code
+
     reasons = list(zero_effect_reasons)
-    if has_diag:
+    if has_diag_field:
         reasons.append("diagnostic_errors present on passed status")
+    if has_err_code:
+        reasons.append("error_code or non-benign code present on passed status")
 
     if reasons:
+        new_code = "VACUOUS_PASS_ZERO_EFFECT" if zero_effect_reasons else "DIAGNOSTIC_MASKED_FAILURE"
+        prev_code = out.get("code")
+        if prev_code is not None and prev_code != new_code:
+            out.setdefault("original_code", prev_code)
         out["passed"] = False
-        out["code"] = "VACUOUS_PASS_ZERO_EFFECT" if zero_effect_reasons else "DIAGNOSTIC_MASKED_FAILURE"
+        out["code"] = new_code
         out["vacuous_pass"] = True
         out["vacuous_reasons"] = reasons
         return out
@@ -88,8 +140,11 @@ class ExecutionFidelityClassifier:
             "target_nodes_affected",
             "operations_emitted",
             "effect_coverage",
+            "output_present",
+            "fresh_output",
             "diagnostic_errors",
             "error_diagnostics",
+            "error_code",
             "code",
         )
         if isinstance(raw, Mapping):

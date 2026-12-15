@@ -81,7 +81,7 @@ def test_synthetic_experiment_end_to_end_findings():
 
 def test_allowlist_projector_nested_filtering_generators_and_deepcopy_isolation():
     project = allowlist_projector(
-        (k for k in ("account", "intake", "notes", "absent_key", "account")),
+        (k for k in ("account", "intake", "notes", "tags", "absent_key", "account")),
         nested_allowlists={
             "intake": (sk for sk in ("tier", "tracks", "tier")),
             "notes": ("summary",),
@@ -94,8 +94,8 @@ def test_allowlist_projector_nested_filtering_generators_and_deepcopy_isolation(
             "tracks": ["alpha", "beta"],
             "future_override": {"beta": 0.9},
         },
-        # Non-mapping value under a key listed in nested_allowlists is deep-copied intact.
-        "notes": ["plain-entry"],
+        "notes": [{"summary": "plain-entry", "future_flag": True}],
+        "tags": ["plain-tag"],
         "archive_secret": {"score_boost": 99},
     }
 
@@ -103,20 +103,64 @@ def test_allowlist_projector_nested_filtering_generators_and_deepcopy_isolation(
     assert first == {
         "account": "acct-7",
         "intake": {"tier": "enterprise", "tracks": ["alpha", "beta"]},
-        "notes": ["plain-entry"],
+        "notes": [{"summary": "plain-entry"}],
+        "tags": ["plain-tag"],
     }
 
     # Mutating projected output must not touch source, and repeated calls reuse consumed generators.
     first["intake"]["tracks"].append("mutated")  # type: ignore[index]
-    first["notes"].append("extra")  # type: ignore[attr-defined]
+    first["notes"].append({"summary": "extra"})  # type: ignore[attr-defined]
+    first["tags"].append("extra-tag")  # type: ignore[attr-defined]
     source["archive_secret"]["score_boost"] = 500  # type: ignore[index]
 
     second = project(source)
     assert second == {
         "account": "acct-7",
         "intake": {"tier": "enterprise", "tracks": ["alpha", "beta"]},
-        "notes": ["plain-entry"],
+        "notes": [{"summary": "plain-entry"}],
+        "tags": ["plain-tag"],
     }
+
+
+def test_allowlist_projector_list_and_tuple_of_mappings_and_non_mapping_rejection():
+    from types import MappingProxyType
+
+    project = allowlist_projector(
+        ["options_list", "options_tuple"],
+        nested_allowlists={
+            "options_list": ["id", "tier"],
+            "options_tuple": ["id"],
+        },
+    )
+    record = {
+        "options_list": [
+            {"id": "opt_1", "tier": "fast", "secret_future": 99},
+            MappingProxyType({"id": "opt_2", "secret_future": 42}),
+        ],
+        "options_tuple": (
+            {"id": "opt_a", "post_audit_hint": "drop_me"},
+            {"id": "opt_b"},
+        ),
+        "unlisted_top": "hidden",
+    }
+    out = project(record)
+    assert type(out["options_list"]) is list
+    assert type(out["options_tuple"]) is tuple
+    assert out == {
+        "options_list": [{"id": "opt_1", "tier": "fast"}, {"id": "opt_2"}],
+        "options_tuple": ({"id": "opt_a"}, {"id": "opt_b"}),
+    }
+
+    for bad_val in (
+        ["plain-string"],
+        [{"id": "opt_1"}, "non-mapping"],
+        ("not-a-mapping",),
+        "raw-string",
+        123,
+        None,
+    ):
+        with pytest.raises(ValueError, match="nested_allowlists"):
+            project({"options_list": bad_val})
 
 
 def test_allowlist_projector_validation():
@@ -207,6 +251,59 @@ def test_audit_future_invariance_detects_order_score_and_type_leaks_independentl
         "leaked_scores_count": 2,
         "leaked_choice_count": 1,
     }
+
+
+def test_audit_future_invariance_catches_in_place_mutating_evaluate_step_and_bytearray():
+    shared_cands: list[str] = []
+    shared_scores: dict[str, float] = {}
+    shared_result: dict[str, object] = {
+        "candidates": shared_cands,
+        "scores": shared_scores,
+        "choice": None,
+    }
+
+    def mutating_eval(view: object) -> dict[str, object]:
+        assert isinstance(view, dict)
+        is_pert = view.get("future_secret") == "mutated"
+        shared_cands.clear()
+        shared_cands.extend(["opt_b", "opt_a"] if is_pert else ["opt_a", "opt_b"])
+        shared_scores.clear()
+        shared_scores.update(
+            {"opt_a": 0.2, "opt_b": 0.9} if is_pert else {"opt_a": 0.9, "opt_b": 0.2}
+        )
+        shared_result["choice"] = "opt_b" if is_pert else "opt_a"
+        return shared_result
+
+    report = audit_future_invariance(
+        [{"id": "rec_1", "future_secret": "orig"}],
+        lambda rec: rec,
+        mutating_eval,
+        lambda rec: {**rec, "future_secret": "mutated"},
+    )
+    assert report == {
+        "records": 1,
+        "passed": False,
+        "invariant_records": 0,
+        "leaked_records": 1,
+        "leaked_candidates_count": 1,
+        "leaked_scores_count": 1,
+        "leaked_choice_count": 1,
+    }
+
+    raw_bytes = bytearray(b"account")
+    with pytest.raises(ValueError):
+        allowlist_projector(raw_bytes)  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        audit_future_invariance(
+            raw_bytes,  # type: ignore[arg-type]
+            lambda r: r,
+            mutating_eval,
+            lambda r: dict(r),
+        )
+    with pytest.raises(ValueError):
+        filter_superset_stable_releases(raw_bytes, [], ["opt_a"], lambda _i, _s: "ok")  # type: ignore[arg-type]
+    with pytest.raises(ValueError):
+        cross_root_factors(raw_bytes, lambda *_a: True)  # type: ignore[arg-type]
 
 
 def test_audit_future_invariance_validation():

@@ -24,13 +24,14 @@ python3 -m experiments.sequence_visibility
 python3 -m experiments.batch_controls
 python3 -m experiments.prefix_replay
 python3 -m experiments.bounded_repair
+python3 -m experiments.role_handoff
 python3 -m experiments.question_budget
 python3 -m experiments.intervention_budget
 python3 -m experiments.evaluator_audit
 python3 -m experiments.blocker_unlocks
 ```
 
-The comparison script distinguishes joint rescues from hidden regressions (or bounds them from cohort totals alone). `blockers.py` contrasts task share against whole-request conjunctive unlocks and cohort splits. `shared_plan` intersects verified-acceptable plans across visibly identical requests so habit disagreements (`{a,b}` vs `{b,c}`) resolve in zero questions (`{b}`). `prefix_replay` enforces decision-time allowlists, future-perturbation invariance across candidates/scores/choices, superset-stable early release, and `2×2×2` root factor deconfounding. `bounded_repair` isolates diagnostic-masked poisons and non-monotone pairwise batch conflicts from clean snapshot resets against a frozen obligation denominator. The question, intervention, and evaluator modules compare hindsight against multi-step adaptive bounds, audit disagreement label coverage before spending a holdout, and stress-test scorecards with planted defects.
+The comparison script distinguishes joint rescues from hidden regressions (or bounds them from cohort totals alone). `blockers.py` contrasts task share against whole-request conjunctive unlocks and cohort splits. `shared_plan` intersects verified-acceptable plans across visibly identical requests so habit disagreements (`{a,b}` vs `{b,c}`) resolve in zero questions (`{b}`). `prefix_replay` enforces decision-time allowlists, future-perturbation invariance across candidates/scores/choices, superset-stable early release, and `2×2×2` root factor deconfounding. `bounded_repair` isolates diagnostic-masked poisons and non-monotone pairwise batch conflicts from clean snapshot resets against a frozen obligation denominator. `role_handoff` separates per-role option grants, explicit vetoes, and host-creation gates across intermediate possibility combinations while auditing cross-stage obligation conservation and dropped deferrals. The question, intervention, and evaluator modules compare hindsight against multi-step adaptive bounds, audit disagreement label coverage before spending a holdout, and stress-test scorecards with planted defects.
 
 ## Applying the library to an existing system
 

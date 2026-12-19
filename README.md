@@ -1,6 +1,6 @@
 # Specialist Workshop
 
-**[Build an interactive lab](docs/INTERACTIVE-LABS.md)** · Start with your own goal using `python3 -m decision_workshop lab init --help`. For a worked example, run `python3 -m decision_workshop lab demo --out my-lab` and open `my-lab/index.html`. Pick a strategy, find its largest loss and try a decision before seeing the answer. The [craft-lab skill](skills/craft-lab/SKILL.md) helps an agent design its own experiments.
+**[Build an interactive lab](docs/INTERACTIVE-LABS.md)** · Start with your own goal using `python3 -m decision_workshop lab init --help`. Compare existing runs with [a five-case example](docs/INTERACTIVE-LABS.md#start-with-two-recorded-runs). For a fitted rule, run `python3 -m decision_workshop lab demo --out my-lab` and open `my-lab/index.html`. Pick a strategy, find its largest loss and try a decision before seeing the answer. The [craft-lab skill](skills/craft-lab/SKILL.md) helps an agent design its own experiments.
 
 **[What should we try next?](skills/next-experiment/SKILL.md)** Give an agent one line, `Use $next-experiment on this project.` It will look for competing explanations and propose the cheapest test that could change your decision. [Use it with or without installation](docs/AGENT-ADOPTION.md#start-with-one-question).
 

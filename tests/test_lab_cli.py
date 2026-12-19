@@ -184,3 +184,41 @@ def test_modified_sample_with_unavailable_action_keeps_generic_view():
     project["cases"][-1].update(candidates=["plain"], values={"plain": 0})
     assert not message_example.matches(project)
     assert message_example.checked_messages(project, message_example.fresh("batch-check")) is None
+
+
+def test_compare_example_transfers_and_rechecks_source(cli, tmp_path):
+    import subprocess
+
+    folder = tmp_path / "comparison"
+    result = cli("compare", "--example", "--out", folder)
+    assert result["counts"] == {"gain": 1, "loss": 1, "fail": 1, "pass": 1, "unknown": 1}
+    assert result["inspect"]["loss"] == "team-failed"
+    assert read_json(folder / "report.json")["counts"] == result["counts"]
+    run = subprocess.run([sys.executable, "-ISB", "example.py"], cwd=folder,
+                         capture_output=True, text=True, check=True)
+    assert json.loads(run.stdout) == read_json(folder / "pairs.json")
+    assert cli("compare", folder / "pairs.json") == {k: v for k, v in result.items() if k != "html"}
+    second = tmp_path / "again"
+    cli("compare", folder / "pairs.json", "--out", second)
+    assert (second / "index.html").read_bytes() == (folder / "index.html").read_bytes()
+    assert not (second / "example.py").exists()
+    cli("compare", "--example", "--out", folder, error="already exists")
+
+
+def test_compare_refuses_unmatched_and_preserves_literal_notes(cli, tmp_path):
+    from decision_workshop.pair_example import example
+
+    data = example()
+    path, folder = tmp_path / "pairs.json", tmp_path / "lab"
+    data["cases"][0]["candidate"]["input"] = "changed"
+    path.write_text(json.dumps(data))
+    cli("compare", path, "--out", folder, error="same input")
+    assert not folder.exists()
+    literal = "</script><div>only text</div>"
+    data = example()
+    data["cases"][0]["candidate"]["notes"][0] = literal
+    path.write_text(json.dumps(data))
+    cli("compare", path, "--out", folder)
+    html = (folder / "index.html").read_text()
+    assert literal not in html
+    assert read_json(folder / "pairs.json") == data

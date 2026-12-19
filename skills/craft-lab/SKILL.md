@@ -50,3 +50,9 @@ python -m decision_workshop lab render evidence.json --out lab.html
 - Follow the main path using pointer and then keyboard alone. Verify visible focus, feedback, a changed input, replay and reset. Check a displayed result against its source or work it out by hand.
 - Pick a plausible wrong answer. Here, predict **team** under the original rule when reply 1 arrives last. Look for the conflicting evidence and retry. Reverse the order and predict **team** again. It should now pass for the right reason.
 - Return a clickable local artifact or working entry point, one revealing action, the bounded finding, checks performed and any gaps. Distinguish a viewport check from a real device test and a self-check from a fresh reader's observation.
+
+## Teach from one example
+
+In Workshop run `python3 -m decision_workshop lab compare --example --out reply-lab`. Inspect one improvement and one regression. The output includes a small executable `example.py`, the generated `pairs.json`, `report.json` and a standalone `index.html`. For a new project, keep the interaction and replace the question, evidence and checks. Run `python3 -m decision_workshop lab compare my-pairs.json --out my-lab` to render your own pairs. Both runs need the same input identity. Use `null` for a missing observation.
+
+To test what an example teaches, give a fresh agent the finished page and one different problem. Let it choose the goal. Preserve its first attempt, verify the new calculations independently and try to make the alternative lose. A strong result transfers the reasoning and interaction even when the display changes. On a small screen, put the first decision near the opening. Move optional background and rules into disclosures.

@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Compare two runs · Workshop</title>
+<style>%%STYLE%%</style>
+</head>
+<body>
+<header><div class="wrap top">
+ <svg viewBox="0 0 40 40" width="34" height="34" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#126649"/><path d="M12 14v13M20 9v23M28 17v7" stroke="#ddf6b3" stroke-width="4" stroke-linecap="round" transform="rotate(-13 20 20)"/></svg>
+ <b>Workshop</b><span class="tag">Compare runs</span>
+ <button id="how">How to read this</button>
+</div></header>
+<main class="wrap">
+ <noscript>Read pairs.json and report.json or enable JavaScript to explore these results.</noscript>
+ <div class="intro"><div><h1 id="question"></h1><p id="description"></p></div>
+ <button id="practice">Predict a case <span aria-hidden="true">↗</span></button></div>
+ <div class="card overview">
+  <div class="row"><h2>What changed?</h2><span id="coverage"></span></div>
+  <div id="strip" aria-hidden="true"></div>
+  <div id="filters" aria-label="Filter cases by outcome"></div>
+ </div>
+ <section class="workspace">
+  <div class="card rail">
+   <div class="row"><h2>Cases</h2><span id="number"></span></div>
+   <label class="sr" for="group">Filter by group</label><select id="group"></select>
+   <div id="cases"></div>
+  </div>
+  <article class="card detail">
+   <div class="row"><span class="kicker" id="where"></span><div class="switch">
+    <button id="prev" aria-label="Previous case">←</button><button id="next" aria-label="Next case">→</button>
+   </div></div>
+   <div class="row"><h2 id="case"></h2><b id="result"></b></div>
+   <div id="input"></div>
+   <div id="status" aria-live="polite"></div>
+   <div id="steps" aria-label="Select a check"></div>
+   <div class="sides"><div id="before"></div><div id="after"></div></div>
+   <div class="row bottom"><p id="reason"></p><button id="export">Save case ↓</button></div>
+  </article>
+ </section>
+ <footer>Local comparison · Keep the input IDs, notes and results private. The first different check is a clue to investigate. It does not establish a cause.</footer>
+</main>
+<dialog id="help" aria-labelledby="helpTitle">
+ <form method="dialog"><button>Close</button></form>
+ <h2 id="helpTitle">Read one change at a time</h2>
+ <p>Choose a regression to see what the new rule broke. Then inspect a gain. The totals at the top always describe the full batch. Filtering changes which cases you inspect.</p>
+ <p>Each pair uses the same declared input ID. Confirm it identifies the same event history in your source. Several cases may come from one group.</p>
+ <p>Passing requires every check to pass. A single failure decides the result. If no check fails and one is missing, the result is unknown. An unknown on either side leaves the comparison unresolved.</p>
+ <p>Save one case to get a smaller input file you can reproduce with <code>lab compare</code>. Recheck the whole batch after a change and reserve new groups for confirmation.</p>
+</dialog>
+<dialog id="quiz" aria-labelledby="quizTitle">
+ <form method="dialog"><button>Close</button></form>
+ <h2 id="quizTitle">Which run passes every check?</h2>
+ <p id="prompt"></p>
+ <div id="choices"></div>
+ <p id="answer" aria-live="polite"></p>
+ <button id="inspect">Inspect this case</button><button id="again">Another case →</button>
+</dialog>
+<script type="application/json" id="observations">%%DATA%%</script>
+<script>%%SCRIPT%%</script></body></html>

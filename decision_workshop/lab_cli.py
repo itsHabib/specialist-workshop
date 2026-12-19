@@ -17,6 +17,11 @@ def _measurement(token):
 def add_parser(commands):
     lab = commands.add_parser("lab", help="build an offline decision lab", description=__doc__)
     actions = lab.add_subparsers(dest="lab_action", required=True)
+    compare = actions.add_parser("compare", help="compare matched runs and find the first different check")
+    source = compare.add_mutually_exclusive_group(required=True)
+    source.add_argument("pairs", nargs="?", type=Path, metavar="PAIRS.json")
+    source.add_argument("--example", action="store_true", help="run an example with search replies")
+    compare.add_argument("--out", type=Path, metavar="FOLDER", help="also write an offline comparison lab")
     init = actions.add_parser("init", help="start an empty project for your own decision")
     init.add_argument("--goal", required=True, help="the question this experiment should answer")
     init.add_argument("--unit", required=True, help="score unit, higher is better")
@@ -99,6 +104,10 @@ def _build(bundle, out):
 
 def run(args):
     action = args.lab_action
+    if action == "compare":
+        from .paired_view import compare
+
+        return compare(args.pairs, args.out)
     if action == "next":
         return measure.inspect_training(contracts.read_json(args.project), args.limit)
 

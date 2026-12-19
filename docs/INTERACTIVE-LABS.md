@@ -58,3 +58,33 @@ Open `message-lab/index.html`. For a short message, is compression worth the ext
 Look at gains, losses, missing observations and fallback to original actions. If coverage differs, compare the same scored cases. Keep the full output private. HTML includes checked rows and rule tests that may reveal training categories. The evidence contains the training project too.
 
 [Interface tips by symptom](../skills/craft-lab/references/interface.md) · [How the comparison works](IMPROVE.md)
+
+## Start with two recorded runs
+
+A change can fix one case and break another while both totals stay identical. You can inspect that trade even with five cases and no fitted model.
+
+```sh
+python3 -m decision_workshop lab compare --example --out reply-lab
+python3 -I -S -B reply-lab/example.py > copy.json
+python3 -m decision_workshop lab compare copy.json
+```
+
+Open `reply-lab/index.html`. Select **Regressed** and step between the two checks. The newer search failed. The old rule preserved a labelled fallback and the new rule left the reader waiting. Select **Gained** to see why discarding late replies looked appealing. Choose **Save case** to keep either example as a small replay input. Keep both when you try a repair. Use **Predict a case** to practice without the result in view.
+
+### Adapt the working example
+
+Give the agent `index.html`, `example.py` and this short request.
+
+> Choose one decision that matters in this project. Use the example as a reference. Build your own offline lab on identical inputs. Let me predict, change one thing, inspect the first difference and see a counterexample. Test your answer independently.
+
+The short Python file prints the complete input format. Change the evaluator and wording first. You can use the HTML alone as an example for a custom interface. Preserve the initial build and its failures when measuring transfer.
+
+```sh
+python3 -m decision_workshop lab compare my-pairs.json --out my-comparison
+```
+
+- Use a `goal`, names for `baseline` and `candidate`, and 1–32 named `stages` in order. List 1–1,000 cases with distinct `id` values. Give related cases the same `group`.
+- Each case contains `baseline` and `candidate` objects. Their `input` strings must match exactly. Include a stable identity for the initial state and events. A concise description helps readers make a fair prediction. Verify the actual inputs independently.
+- Each run has one `checks` entry per stage. Use JSON `true`, `false` or `null`. Optional `notes` are strings in the same order. Every required check must pass. A known failure decides a run. Otherwise a missing check leaves the run unresolved.
+- Read the JSON summary on stdout or inspect `report.json`. Each row's `first` is the zero-based index of the first differing check, including changes in what was observed. It is `null` when the checks match. A pair with an unresolved run stays out of gains and regressions. A shared failure can still contain a changed intermediate check.
+- Keep `pairs.json` with the original source. The viewer embeds all notes and inputs. Output paths must be new. Omit `--out` for a summary without writing files.

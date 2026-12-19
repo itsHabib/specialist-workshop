@@ -55,12 +55,17 @@ def _payload(bundle):
 
 def render(bundle):
     """Render a checked experiment.reproduce result. Includes check rows and learned tests, which may name training categories."""
-    data = json.dumps(_payload(bundle), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+    return standalone("lab_view", _payload(bundle))
+
+
+def standalone(name, payload):
+    """Render one offline view. User data is a JSON text block, never executable script."""
+    data = json.dumps(payload, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     # No user-supplied strings in the template or executable script.
     data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")
 
     def asset(suffix):
-        return Path(__file__).with_suffix(suffix).read_text(encoding="utf-8")
+        return Path(__file__).with_name(name + suffix).read_text(encoding="utf-8")
 
     return (asset(".html").replace("%%STYLE%%", asset(".css"))
             .replace("%%SCRIPT%%", asset(".js")).replace("%%DATA%%", data))

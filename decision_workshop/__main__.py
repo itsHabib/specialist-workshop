@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import sys
 
+from . import lab_cli
 from .contracts import load_task, read_json, read_records
 from .core import load_model, predict, train, write_new
 from .evaluation import evaluate
@@ -23,6 +24,7 @@ def training_input(task, args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
+    lab_cli.add_parser(commands)
     prepare = commands.add_parser("prepare-base", help="download and verify the pinned public Google BERT files")
     prepare.add_argument("--out", type=Path, required=True)
     starter = commands.add_parser("init", help="create a new decision definition and empty data file")
@@ -78,7 +80,9 @@ def main():
                              help="override the checkpoint cutoff (required for older checkpoints without one)")
     args = parser.parse_args()
     try:
-        if args.command == "init":
+        if args.command == "lab":
+            output = lab_cli.run(args)
+        elif args.command == "init":
             from .scaffold import create_task
             create_task(args.task_directory, args.question, args.action, args.field)
             output = {"task": str(args.task_directory / "task.json"),

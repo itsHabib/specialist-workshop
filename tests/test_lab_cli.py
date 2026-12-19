@@ -1,0 +1,120 @@
+"""Exercise lab commands with the real trainer, grader and evidence reader."""
+
+import json
+import sys
+
+import pytest
+
+from decision_workshop import __main__, experiment, lab_cli, measure
+from decision_workshop.contracts import read_json
+from workshop import message_example
+
+
+@pytest.fixture
+def cli(monkeypatch, capsys):
+    # Keep the command tests independent of the browser report's layout.
+    monkeypatch.setattr(lab_cli, "_render", lambda bundle: f"<p>{bundle['receipt']['sha256']}</p>")
+
+    def invoke(*args, error=None):
+        monkeypatch.setattr(sys, "argv", ["decision_workshop", "lab", *map(str, args)])
+        status = __main__.main()
+        out, err = capsys.readouterr()
+        if error:
+            assert status == 1 and not out and error in err, (status, out, err)
+            return
+        assert status == 0 and not err, err
+        return json.loads(out)
+
+    return invoke
+
+
+def _case(key, value, split="train"):
+    return dict(id=key, group=key, split=split, state={"length": len(key)},
+                candidates=["short", "full"], incumbent="full", values={"short": value, "full": 0})
+
+
+def _project(path):
+    data = dict(task=dict(name="format", version="1", labels=["short", "full"],
+                          features={"length": "number"}), unit="points",
+                cases=[_case("a", -1), _case("bb", -3), _case("ccc", None), _case("d", None, "dev")])
+    path.write_text(json.dumps(data))
+    return data
+
+
+def test_demo_measures_six_suggestions_and_grades_a_frozen_choice(cli, tmp_path):
+    folder = tmp_path / "demo"
+    result = cli("demo", "--out", folder)
+    saved = read_json(result["evidence"])
+    assert experiment.reproduce(saved) == saved
+    frozen, receipt = saved["frozen"], saved["receipt"]
+    proposal = frozen["proposal"]
+    assert proposal["budget"] == len(proposal["added"]) == 6
+    assert proposal["without"]["complete"] == 8 and proposal["sweep"]["complete"] == 14
+    assert message_example.matches(proposal["project"])
+    assert result["choice"] == frozen["choice"] == proposal["sweep"]["selected"]
+    assert result["total"] == result["scored"] == len(receipt["cases"]) == 32
+    assert result["net"] == receipt["comparison"]["net"]
+    assert result["decision"] == str(folder / "decision.py")
+    assert frozen["sha256"] in (folder / "decision.py").read_text()
+    assert receipt["sha256"] in (folder / "index.html").read_text()
+    cli("demo", "--out", folder, error="already exists")
+    assert read_json(result["evidence"]) == saved
+
+
+def test_run_can_keep_current_and_only_render_reproducible_checks(cli, tmp_path):
+    source, check = tmp_path / "project.json", tmp_path / "check.json"
+    project = _project(source)
+    check.write_text(json.dumps([_case("fresh", 20, "check")]))
+    folder = tmp_path / "lab"
+    result = cli("run", source, "--check", check, "--out", folder)
+    assert result["choice"] == "current" and result["decision"] is None
+    assert result["net"] == 0 and not (folder / "decision.py").exists()
+    assert read_json(source) == project
+    evidence = folder / "evidence.json"
+    copy = tmp_path / "copy.html"
+    assert cli("render", evidence, "--out", copy)["key"] == result["key"]
+    assert copy.read_bytes() == (folder / "index.html").read_bytes()
+    cli("render", evidence, "--out", copy, error="already exists")
+
+    saved = read_json(evidence)
+    bad = tmp_path / "bad.json"
+    out = tmp_path / "bad.html"
+    saved["receipt"]["comparison"]["net"] = 999
+    bad.write_text(json.dumps(saved))
+    cli("render", bad, "--out", out, error="did not reproduce")
+    bad.write_text(json.dumps(dict(saved, receipt=None)))
+    cli("render", bad, "--out", out, error="completed check")
+    assert not out.exists()
+
+
+def test_next_and_record_preserve_prior_observations(cli, tmp_path):
+    source, out = tmp_path / "project.json", tmp_path / "updated.json"
+    project = _project(source)
+    queue = cli("next", source, "--limit", "1")
+    assert queue == measure.inspect_training(project, 1)
+    request, = queue["requests"]
+    args = ["--case", request["id"], "--action", request["missing"][0], "--value", "-0.5"]
+    cli("record", source, *args, "--out", source, error="already exists")
+    assert cli("record", source, *args, "--out", out)["project"] == str(out)
+    assert read_json(source) == project
+    assert read_json(out) == measure.complete_case(project, "ccc", {"short": -0.5})
+    assert cli("next", out)["requests"] == []
+    cli("record", out, *args, "--out", tmp_path / "again", error="unmeasured")
+
+
+def test_run_rejects_bad_inputs_and_never_publishes_a_partial_folder(cli, tmp_path, monkeypatch):
+    source, check = tmp_path / "project.json", tmp_path / "check.json"
+    _project(source)
+    args = ["run", source, "--check", check, "--out", tmp_path / "lab"]
+    check.write_text('[{"id":1,"id":2}]')
+    cli(*args, error="duplicate JSON field")
+    check.write_text(json.dumps([_case("d", 1, "check")]))
+    cli(*args, error="overlaps")
+
+    def fail(bundle):
+        raise OSError("cannot write report")
+
+    check.write_text(json.dumps([_case("fresh", 1, "check")]))
+    monkeypatch.setattr(lab_cli, "_render", fail)
+    cli(*args, error="cannot write report")
+    assert set(tmp_path.iterdir()) == {source, check}

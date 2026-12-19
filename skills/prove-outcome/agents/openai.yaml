@@ -1,0 +1,4 @@
+interface:
+  display_name: "Prove the Outcome"
+  short_description: "Compare complete plans and verify the winner"
+  default_prompt: "Use $prove-outcome to define success, compare alternatives and check the chosen plan on fresh cases."

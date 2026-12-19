@@ -1,5 +1,21 @@
 # Agent Adoption Guide
 
+## Verify a complete result
+
+A process finished successfully. Did the recipient get everything they expected? Use [prove-outcome](../skills/prove-outcome/SKILL.md) when an early success can hide a later failure. Run the example from this checkout with standard Python 3.12+ and a new directory.
+
+```sh
+python3 -IS skills/prove-outcome/scripts/demo.py .state/outcome-example
+```
+
+The first approach loses one of two records with the same label. A change keeps both but reorders them. A second change restores the sequence. Inspect `decision.json` for the one-setting comparison and `result.json` for the fresh checks. [Adapt the inputs](../skills/prove-outcome/references/format.md) using local measurements. Keep the shared skill free of project data, rules and vocabulary.
+
+For a smaller agent, copy only `skills/prove-outcome` and give it this request.
+
+> Use $prove-outcome. Define the result someone must be able to use. Show a way the current checks could pass while that result fails. Compare alternatives from the same starting point, preserve failures, and test your chosen plan on unseen cases. Leave one replay command and explain what remains unknown.
+
+Use the host's existing verifier when one exists. For [multi-step replays](DECISION-SEQUENCES.md), collect the final measurements from the episode verifier. A successful call alone earns no credit. To diagnose an unresolved comparison, continue with the next experiment below.
+
 ## Start with one question
 
 Two versions of a system can have identical scores while solving different cases. Before you spend another week improving one, give the lead agent the current project and one instruction.

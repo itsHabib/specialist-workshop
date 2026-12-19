@@ -1,0 +1,70 @@
+{
+  "outcome": "The recipient can reopen the complete sequence with every ID, label and value in its original position.",
+  "finish": "round_trip",
+  "checks": {
+    "identities": {
+      "test": "Count missing or extra item IDs after import",
+      "needs": [],
+      "max": 0,
+      "min": 0
+    },
+    "labels": {
+      "test": "Count mismatched labels after import",
+      "needs": [
+        "identities"
+      ],
+      "max": 0,
+      "min": 0
+    },
+    "values": {
+      "test": "Count changed values after import",
+      "needs": [
+        "identities"
+      ],
+      "max": 0,
+      "min": 0
+    },
+    "round_trip": {
+      "test": "Compare the full ordered list on the receiving side. One means identical.",
+      "needs": [
+        "labels",
+        "values"
+      ],
+      "min": 1,
+      "max": 1
+    }
+  },
+  "cases": [
+    "short",
+    "same-label",
+    "reordered"
+  ],
+  "fresh": [
+    "new-symbols",
+    "empty"
+  ],
+  "plans": {
+    "quick": {
+      "rank": 1,
+      "settings": {
+        "key": "label",
+        "order": "sorted"
+      }
+    },
+    "by_id": {
+      "rank": 2,
+      "settings": {
+        "key": "id",
+        "order": "sorted"
+      }
+    },
+    "ordered": {
+      "rank": 3,
+      "settings": {
+        "key": "id",
+        "order": "as_read"
+      }
+    }
+  },
+  "baseline": "quick"
+}

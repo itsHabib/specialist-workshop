@@ -1,5 +1,7 @@
 # Specialist Workshop
 
+**[Can someone use the final result?](skills/prove-outcome/SKILL.md)** Give an agent `Use $prove-outcome to compare complete plans and verify the choice on fresh cases.` [Run an offline example](docs/AGENT-ADOPTION.md#verify-a-complete-result) where an export succeeds but the recipient loses a record.
+
 **[What should we try next?](skills/next-experiment/SKILL.md)** Give an agent one line, `Use $next-experiment on this project.` It will look for competing explanations and propose the cheapest test that could change your decision. [Use it with or without installation](docs/AGENT-ADOPTION.md#start-with-one-question).
 
 **[Improve a decision](docs/IMPROVE.md)** · Start with a choice you make repeatedly. Measure an alternative on one case, compare small rules, then check a frozen choice on new cases. Take the resulting Python function with you. When it gets something wrong, bring the observation back.
@@ -176,10 +178,10 @@ When zero historical counterfactual logs exist yet, bootstrap Day-1 guards, pers
 
 ## For coding agents: Applying this to an existing host system
 
-Point your coding agent at **[docs/AGENT-ADOPTION.md](docs/AGENT-ADOPTION.md)** and install the five portable decision skills under `skills/` (via [skill-sync](https://github.com/itsHabib/skill-sync) or `cp`):
+Point your coding agent at **[docs/AGENT-ADOPTION.md](docs/AGENT-ADOPTION.md)** and install the portable decision skills under `skills/` (via [skill-sync](https://github.com/itsHabib/skill-sync) or `cp`):
 
 ```sh
-cp -R skills/next-experiment skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
+cp -R skills/prove-outcome skills/next-experiment skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
 ```
 
 - **[`next-experiment`](skills/next-experiment/SKILL.md)** starts from a stalled result. [Try a synthetic comparison](skills/next-experiment/references/probes.md), bound joint rescues from totals (`compare.py --totals`) or rank conjunctive capability bundles (`blockers.py --demo`, `workshop/blocker_unlocks.py`), eliminate zero-ask habit conflicts via acceptable-plan intersections (`python3 -m experiments.shared_plan`, `workshop/shared_plan.py`), trace lost input facts (`python3 -m experiments.information_loss`, `workshop/information_loss.py`), detect revisit state loss and caller binding gaps (`python3 -m experiments.sequence_visibility`, `workshop/sequence_visibility.py`), test linked groups against equal-size ordinary batches and coupled two-debt ceilings (`python3 -m experiments.batch_controls`, `workshop/batch_controls.py`), enforce cold-start allowlist invariance and superset-stable early release (`python3 -m experiments.prefix_replay`, `workshop/prefix_replay.py`), isolate non-monotone batch conflicts against frozen obligations (`python3 -m experiments.bounded_repair`, `workshop/bounded_repair.py`), separate per-role option vetoes and audit cross-stage obligation handoffs (`python3 -m experiments.role_handoff`, `workshop/role_handoff.py`), prevent unmeasured transitions or stale cached passes from shrinking reported action debt (`python3 -S -m experiments.verified_debt`, `workshop/verified_debt.py`), stress-test scorecards (`python3 -m experiments.evaluator_audit`), or bound multi-step interventions (`python3 -m experiments.intervention_budget`).

@@ -1,0 +1,46 @@
+---
+name: craft-lab
+description: Build, improve or review an interactive lab, experiment replay or research visualization. Use when someone needs to manipulate a case, diagnose a surprising result or compare alternatives on evidence. For choosing what to test next, use next-experiment when available.
+---
+
+# Craft an interactive lab
+
+A person types **tea**, then **team**. Search results arrive out of order. Could the older list replace the one they're about to click? Give them the two replies, a way to predict what will stay on screen and a way to test a fix.
+
+> Use $craft-lab to turn this result into an interactive lab where I can predict a change and inspect a counterexample.
+
+Use the current project as the brief. Find its intended user, existing interface, inputs, evaluator and one surprising case. For a build, complete one working experiment. For an improvement, reproduce the point of confusion and fix it in place. For a review, report observable failures, the smallest repair and how to verify it. Respect a request for design only.
+
+## Choose the evidence
+
+Name the decision a result could change. If `next-experiment` supplied a test, carry over its competing explanations, control and success criterion. Otherwise choose one change and one observable outcome. Keep everything else that matters fixed.
+
+Trace a case from its available inputs to an independently checkable outcome. Let the reader inspect the source, case ID, settings and run identity behind a result. Use development evidence and keep reserved tests separate. Label replay, live execution, prediction and simulation accurately. If no observations exist, a small, clearly synthetic example with an executable rule can teach the mechanism. Never invent measurements or turn missing outcomes into wins.
+
+## Build around the decisive moment
+
+This synthetic example compares two rules for displaying search results.
+
+1. **Orient.** Open on the typed query, the current list and two pending replies. State the goal in ordinary language. The list should match the latest query. Explain the current rule, “Show each reply as it arrives.”
+2. **Predict.** Draw two time tracks. Reply 2 for **team** arrives at 80 ms and reply 1 for **tea** at 120 ms. Pause at 80 ms. Ask “Which list will be visible after the last reply?” Keep the answer out of headings, colors and accessible labels until reveal.
+3. **Inspect.** Step to 120 ms. Keep the prediction visible. Highlight reply 1 and the list it replaces. Explain “The query still says team. Reply 1 just changed the list to tea.” Give the reader a step back.
+4. **Change one thing.** Pin that run. Switch to “Only show replies for the latest query” and replay the same events. Show where the two rules first differ. Now reverse arrival order for **both** rules to test whether the fix also preserves the ordinary case.
+5. **Decide.** “In these two simulated orders, checking the query ID ended on the right list twice. Showing every reply worked once. Both searches succeeded here. What if the latest one fails?” Derive summaries from the same cases on both sides. Show gains, losses and unknowns. Say what to do next and where the evidence runs out.
+
+Adapt the interaction to the material. Use [small interface improvements](references/interface.md) for choosing a visual, troubleshooting feedback, comparing runs and refining the rendered result.
+
+## Optional local rendering
+
+Use the host project's UI or a standalone page. In a Workshop checkout with the lab command, try the demo or render a compatible evidence file to standalone HTML. Choose fresh output paths and keep local evidence private.
+
+```sh
+python -m decision_workshop lab demo --out lab-demo
+python -m decision_workshop lab render evidence.json --out lab.html
+```
+
+## Check the experience
+
+- Open the actual artifact at desktop and phone widths. Inspect the first view and the result. Can someone identify the situation, stakes and next action from the opening alone? Check clipping, overlap, tap targets and legibility.
+- Follow the main path using pointer and then keyboard alone. Verify visible focus, feedback, a changed input, replay and reset. Check a displayed result against its source or work it out by hand.
+- Pick a plausible wrong answer. Here, predict **team** under the original rule when reply 1 arrives last. Look for the conflicting evidence and retry. Reverse the order and predict **team** again. It should now pass for the right reason.
+- Return a clickable local artifact or working entry point, one revealing action, the bounded finding, checks performed and any gaps. Distinguish a viewport check from a real device test and a self-check from a fresh reader's observation.

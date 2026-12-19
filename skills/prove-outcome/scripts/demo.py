@@ -40,7 +40,7 @@ def observe(form, examples, run):
 
 
 def main(destination):
-    destination.mkdir(exist_ok=False)
+    destination.mkdir(parents=True, exist_ok=False)
 
     def save(name, data):
         path = destination / name

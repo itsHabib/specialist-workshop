@@ -26,7 +26,7 @@ def invoke(directory, *args, script="outcome", code=0):
 
 def example(tmp_path):
     directory = shutil.copytree(SKILL, tmp_path / "standalone")
-    folder = tmp_path / "results"
+    folder = tmp_path / ".state" / "results"
     invoke(directory, folder, script="demo")
     return directory, folder
 

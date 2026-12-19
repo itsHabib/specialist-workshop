@@ -9,7 +9,7 @@ from threading import Lock
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 
-from decision_workshop import check, contracts, experiment, lab, measure, observations
+from decision_workshop import check, contracts, experiment, lab, lab_view, measure, observations
 from decision_workshop.core import digest, numeric_ranges, predict
 from decision_workshop.portable import export_python
 from decision_workshop.table import add_inputs, read_choices, read_table
@@ -365,6 +365,12 @@ def download(key: str, kind: str):
         data, filename, media = program(), "decision.py", "text/plain"
     elif kind == "evidence":
         data, filename, media = evidence(), f"experiment-{key[:12]}.json", "application/json"
+    elif kind == "lab":
+        if item["receipt"] is None:
+            raise HTTPException(409, "Finish the check before downloading a lab.")
+        bundle = _call(experiment.reproduce, dict(frozen=frozen, receipt=item["receipt"]))
+        data = _call(lab_view.render, bundle).encode()
+        filename, media = f"lab-{key[:12]}.html", "text/html"
     elif kind == "bundle":
         if item["receipt"] is None:
             raise HTTPException(409, "Finish the check before downloading a report.")

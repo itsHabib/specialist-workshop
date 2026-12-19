@@ -12,9 +12,6 @@ from workshop import message_example
 
 @pytest.fixture
 def cli(monkeypatch, capsys):
-    # Keep the command tests independent of the browser report's layout.
-    monkeypatch.setattr(lab_cli, "_render", lambda bundle: f"<p>{bundle['receipt']['sha256']}</p>")
-
     def invoke(*args, error=None):
         monkeypatch.setattr(sys, "argv", ["decision_workshop", "lab", *map(str, args)])
         status = __main__.main()
@@ -118,3 +115,37 @@ def test_run_rejects_bad_inputs_and_never_publishes_a_partial_folder(cli, tmp_pa
     monkeypatch.setattr(lab_cli, "_render", fail)
     cli(*args, error="cannot write report")
     assert set(tmp_path.iterdir()) == {source, check}
+
+
+def test_visible_values_match_evidence_without_leaking_train_cases_or_html(cli, tmp_path):
+    source, batch = tmp_path / "project.json", tmp_path / "batch.json"
+    project = _project(source)
+    literal = "</script><span>example & label</span>"
+    project["task"]["question"] = literal
+    project["cases"][0]["id"] = "training-example-only"
+    source.write_text(json.dumps(project))
+    held = [_case("missing", None, "check"), _case("unavailable", 0, "check"),
+            _case("gain", 3.75, "check"), _case("loss", -2, "check")]
+    held[1].update(candidates=["full"], values={"full": 0})
+    batch.write_text(json.dumps(held))
+    out = tmp_path / "experiment"
+    cli("run", source, "--check", batch, "--out", out)
+    html = (out / "index.html").read_text()
+    assert literal not in html and "training-example-only" not in html
+    payload = json.loads(html.split('<script id="observations" type="application/json">')[1]
+                         .split("</script>")[0])
+    assert payload["question"] == literal and payload["cases"] == held
+    original, short, full = payload["series"]
+    assert original["net"] == full["net"] == 0
+    assert short["net"] == 1.75 and short["scored"] == 3
+    assert [r["status"] for r in short["rows"]] == ["unknown", "fallback", "win", "loss"]
+    assert [r["delta"] for r in short["rows"]] == [None, 0, 3.75, -2]
+
+
+def test_only_reproducible_sample_text_is_shown():
+    cases = message_example.fresh("batch-check")
+    project = message_example.project()
+    messages = message_example.checked_messages(project, cases)
+    assert [len(v.encode()) for v in messages] == [r["state"]["bytes"] for r in cases]
+    cases[0]["values"]["gzip"] += 1
+    assert message_example.checked_messages(project, cases) is None

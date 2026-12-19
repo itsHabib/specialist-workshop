@@ -106,14 +106,19 @@ def _paired(cases, first, baseline):
                 min_without_one_group=_number(net - max(by_group.values())) if len(by_group) > 1 else None)
 
 
+def fixed_results(cases, label):
+    """Use one action wherever offered and fall back to the original choice elsewhere."""
+    return _aggregate(cases, ((label, []) if label in c["candidates"]
+                              else (None, ["unavailable"]) for c in cases))
+
+
 def compare(project, cases, model, *, previous=None, include_previous=False):
     """No training, model selection, or replacement occurs here."""
     validate_batch(project, cases)
     actual = _aggregate(cases, _decisions(model, cases))
     fixed = []
     for label in project["task"]["labels"]:
-        results = _aggregate(cases, ((label, []) if label in c["candidates"]
-                                     else (None, ["unavailable"]) for c in cases))
+        results = fixed_results(cases, label)
         fixed.append(dict(action=label, net=results["net"], scored=results["scored"],
                           fallbacks=results["fallbacks"], paired=_paired(cases, actual, results)))
     original = _aggregate(cases, _decisions(None, cases))

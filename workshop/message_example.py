@@ -90,6 +90,21 @@ def fresh(batch):
     return [_case(batch, i, True) for i in range(32)]
 
 
+def checked_messages(project, cases):
+    """Regenerate only the built-in example, verifying each observation before showing text."""
+    if len(cases) != 32 or not matches(project):
+        return None
+    texts = []
+    for i, case in enumerate(cases):
+        prefix, _, suffix = case["id"].rpartition("-")
+        if not prefix.startswith("batch-") or suffix != f"{i + 1:02d}":
+            return None
+        if _case(prefix, i, True) != case:
+            return None
+        texts.append(_message(prefix, i).decode())
+    return texts
+
+
 def typed(text):
     """Measure exactly the UTF-8 message supplied by the owner without saving it."""
     if not isinstance(text, str) or not 1 <= len(text) <= 4096:

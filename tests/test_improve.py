@@ -84,6 +84,24 @@ print(json.dumps([decide(row["state"], row["candidates"], row["incumbent"]) for 
         experiment.reproduce(artifact)
 
 
+def test_interactive_lab_is_the_same_file_from_the_app_and_cli(client, tmp_path):
+    key = lock(client, prepare(client))["key"]
+    path = "runs/" + key
+    url = "/api/improve/" + path + "/download/"
+    assert client.get(url + "lab").status_code == 409
+    assert post(client, path + "/check", sample=True).status_code == 200
+    download = client.get(url + "lab")
+    assert download.status_code == 200
+    assert "attachment" in download.headers["content-disposition"]
+    assert download.headers["cache-control"] == "no-store"
+    evidence = tmp_path / "evidence.json"
+    evidence.write_bytes(client.get(url + "evidence").content)
+    target = tmp_path / "copy.html"
+    subprocess.run([sys.executable, "-BS", "-m", "decision_workshop", "lab", "render",
+                    str(evidence), "--out", str(target)], check=True)
+    assert target.read_bytes() == download.content
+
+
 def test_more_observations_can_hurt_and_the_report_says_so():
     # Reproduce a real regression identified during the first exploratory run.
     ids = ["message-10", "message-11", "message-15", "message-09"]

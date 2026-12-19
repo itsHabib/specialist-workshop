@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Inspect an experiment · Workshop</title>
+<style>%%STYLE%%</style>
+</head>
+<body>
+<header>
+  <div class="wrap head">
+    <div class="brand"><svg viewBox="0 0 40 40" aria-hidden="true"><rect width="40" height="40" rx="11" fill="#126649"/><path d="M12 14v13M20 9v23M28 17v7" stroke="#ddf6b3" stroke-width="4" stroke-linecap="round" transform="rotate(-13 20 20)"/></svg>Workshop</div>
+    <span class="crumb">Experiment viewer</span>
+    <button class="quiet" id="teach" aria-pressed="false"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 3h14v10l-4 4H3Z M13 17v-4h4M6 7h8M6 10h4"/></svg>Design notes</button>
+    <button class="quiet" id="about">Evidence <span aria-hidden="true">↗</span></button>
+  </div>
+</header>
+<main class="wrap">
+  <div class="intro">
+    <div>
+      <h1 id="question">Inspect an experiment</h1>
+      <p id="intro"></p>
+    </div>
+    <label class="switch">Strategy to test<select id="strategy"></select></label>
+  </div>
+  <noscript>Enable JavaScript to inspect this offline result. The saved evidence remains available separately.</noscript>
+  <p class="tip"><b>01 · Name the decision.</b> Start with the question the reader faces. Put the one thing they can change next to it. Keep the test cases fixed when they switch strategies.</p>
+  <div class="desk">
+    <section class="study" aria-label="Outcomes across cases">
+      <div class="stat"><span class="eyebrow">Net change</span><span class="muted" id="coverage"></span></div>
+      <div id="score" aria-live="polite"></div>
+      <p id="summary"></p>
+      <div class="toolbar">
+        <h2>Change by case</h2>
+        <button id="jump" class="jump"></button>
+      </div>
+      <div id="plot" role="slider" tabindex="0" aria-label="Inspect a case" aria-valuemin="1" aria-orientation="horizontal" aria-describedby="hint"></div>
+      <div class="hint" id="hint">Select a bar or use the ← → keys. Each mark is one case.</div>
+      <div class="legend" id="legend"></div>
+      <div id="paired"><p id="difference"></p><button id="swap"></button></div>
+      <p class="tip"><b>02 · Use the same scale.</b> Follow one bar across strategies. A fixed zero and range let readers see whether a small change really matters. Keep missing results separate from zero.</p>
+    </section>
+    <section class="inspect" aria-label="Selected case">
+      <div class="locator"><span class="eyebrow" id="position"></span>
+        <button id="back" aria-label="Previous case">←</button><button id="forward" aria-label="Next case">→</button>
+      </div>
+      <div id="detail" aria-live="polite" aria-atomic="true">
+        <h2 id="effect"></h2><p id="reason"></p>
+        <pre id="message" hidden></pre>
+      </div>
+      <div id="options"></div>
+      <p class="tip"><b>03 · Keep the alternative visible.</b> Show what would have happened with the other choice on this exact input. Label the unavailable actions and any missing measurements.</p>
+      <div id="trace"></div>
+      <button id="guess">Try a case yourself <span aria-hidden="true">→</span></button>
+      <details id="inputs"><summary>Case inputs</summary><dl id="state"></dl></details>
+    </section>
+  </div>
+  <p class="tip"><b>04 · Make failure easy to reach.</b> Offer a direct way to the largest loss. When every measured change is nonnegative, let the reader inspect a gain, a tie or a missing case instead.</p>
+  <section class="compare">
+    <div class="compareTitle"><h2>Compare strategies</h2><p>Switch rows to keep the same case in view.</p></div>
+    <p id="warning" hidden>Coverage differs. Totals use measured cases only. Avoid ranking totals from different sets of cases.</p>
+    <div id="menu"></div>
+    <p class="footnote">Each strategy is compared with the original choice for each case. If a fixed choice is unavailable, the original is kept. Higher values are better.</p>
+  </section>
+  <p class="tip"><b>05 · Preserve the evidence.</b> Record the tested version, split and inputs before revealing the outcomes. Use the Evidence button to check which run this is. Switching rows here never retrains a rule.</p>
+</main>
+<dialog id="trial" aria-labelledby="tryTitle">
+  <form method="dialog"><button class="quiet">Close</button></form>
+  <span id="tryIndex" class="eyebrow"></span>
+  <h2 id="tryTitle"></h2>
+  <p id="tryGoal"></p>
+  <pre id="example" hidden></pre>
+  <dl id="tryInputs"></dl>
+  <div id="answers"></div>
+  <section id="feedback" aria-live="polite"></section>
+  <div id="after" hidden>
+    <button id="follow">Inspect this case</button>
+    <button id="nextGuess">Try another →</button>
+  </div>
+</dialog>
+<dialog id="proof" aria-labelledby="proofTitle">
+  <form method="dialog"><button class="quiet">Close</button></form>
+  <h2 id="proofTitle">About this check</h2>
+  <p id="method"></p>
+  <p>A fallback keeps the original action. A missing outcome stays unscored. The reported change is the observed score for the selected action minus the original score. Outcomes for other actions may be missing too.</p>
+  <dl id="ids"></dl>
+  <p class="footnote">This file includes the checked inputs and scores. Keep it with trusted readers. Reproduce the run from its original evidence file before relying on a result.</p>
+</dialog>
+<script id="observations" type="application/json">%%DATA%%</script>
+<script>%%SCRIPT%%</script>
+</body>
+</html>

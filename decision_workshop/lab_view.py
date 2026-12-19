@@ -54,7 +54,7 @@ def _payload(bundle):
 
 
 def render(bundle):
-    """Render a checked experiment.reproduce result. Only check observations enter the view."""
+    """Render a checked experiment.reproduce result. Includes check rows and learned tests, which may name training categories."""
     data = json.dumps(_payload(bundle), ensure_ascii=True, allow_nan=False, separators=(",", ":"))
     # No user-supplied strings in the template or executable script.
     data = data.replace("<", r"\u003c").replace(">", r"\u003e").replace("&", r"\u0026")

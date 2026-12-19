@@ -1,5 +1,11 @@
 # Agent Adoption Guide
 
+## Turn a result into a lab
+
+> Read skills/craft-lab/SKILL.md. If I left the goal open, choose the decision that would benefit most from a reliable answer. Explain why. Build an interactive lab for that goal. Let me predict an outcome, change one choice and see the first difference on the same inputs. Keep a case where the change fails. Open the result at desktop and phone sizes and check one number independently.
+
+[Start with a measured example](INTERACTIVE-LABS.md) or [look up interface improvements by symptom](../skills/craft-lab/references/interface.md). For a standalone copy, take the whole `skills/craft-lab` folder. The command line example requires a Workshop checkout.
+
 ## Start with one question
 
 Two versions of a system can have identical scores while solving different cases. Before you spend another week improving one, give the lead agent the current project and one instruction.

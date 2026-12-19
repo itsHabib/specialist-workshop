@@ -6,9 +6,24 @@ from tempfile import TemporaryDirectory
 from . import contracts, core, experiment, measure
 
 
+def _measurement(token):
+    # A replay checks the recorded representation as well as the numeric value.
+    try:
+        return int(token)
+    except ValueError:
+        return float(token)
+
+
 def add_parser(commands):
     lab = commands.add_parser("lab", help="build an offline decision lab", description=__doc__)
     actions = lab.add_subparsers(dest="lab_action", required=True)
+    init = actions.add_parser("init", help="start an empty project for your own decision")
+    init.add_argument("--goal", required=True, help="the question this experiment should answer")
+    init.add_argument("--unit", required=True, help="score unit, higher is better")
+    init.add_argument("--action", action="append", required=True, metavar="ID=DESCRIPTION")
+    init.add_argument("--field", action="append", required=True, metavar="NAME=TYPE",
+                      help="input known before deciding (number, category, boolean or text)")
+    init.add_argument("--out", type=Path, required=True, metavar="PROJECT.json")
     demo = actions.add_parser("demo", help="measure gzip on generated messages and build a lab")
     run = actions.add_parser("run", help="choose from training groups and check on fresh cases")
     render = actions.add_parser("render", help="reproduce a saved check and write a new HTML file")
@@ -28,7 +43,7 @@ def add_parser(commands):
     queue.add_argument("--limit", type=int, default=5, help="maximum requests to return (default 5)")
     record.add_argument("--case", required=True, metavar="ID")
     record.add_argument("--action", required=True, metavar="LABEL")
-    record.add_argument("--value", type=float, required=True, metavar="NUMBER", help="higher is better")
+    record.add_argument("--value", type=_measurement, required=True, metavar="NUMBER", help="higher is better")
     record.add_argument("--out", type=Path, required=True, metavar="NEW.json", help="new project file")
 
 
@@ -90,6 +105,15 @@ def run(args):
     out = args.out.expanduser()
     if out.exists() or out.is_symlink():
         raise ValueError(f"Output already exists at {out}. Choose a new --out path.")
+    if action == "init":
+        from . import lab, scaffold
+
+        task = scaffold.define_task(out.stem, args.goal, args.action, args.field)
+        project = dict(task=task, unit=args.unit, cases=[])
+        lab._validate_project(project)
+        core.write_new(out, project)
+        return dict(project=str(out), goal=task["question"], labels=task["labels"], unit=args.unit,
+                    cases=0)
     if action == "record":
         project = contracts.read_json(args.project)
         updated = measure.complete_case(project, args.case, {args.action: args.value})

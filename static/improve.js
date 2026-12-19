@@ -713,7 +713,7 @@ function resultsPage() {
     (frozen.model ? ", decision.py" : "") + " and an offline replay. Keep it private."),
     link("Download ZIP ↓",url+"download/bundle","on-dark"));
   right.append(link("Download interactive lab ↓",url+"download/lab","outline"),
-    note("Open the HTML file to try a choice and inspect each checked case offline. Keep it private. It includes inputs and measured outcomes."));
+    note("Open the HTML file to try a choice and inspect each checked case offline. Keep it private. It includes checked inputs, outcomes and rule tests that can name training categories."));
   if (frozen.model) right.append(link("Download decision.py ↓",url+"download/python",""),
     button("How to run it",howToUse,""),button("Bring back observations", observationDialog,""));
   right.append(link("Evidence and inputs ↓",url+"download/evidence",""));

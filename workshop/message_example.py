@@ -71,7 +71,7 @@ def matches(data):
         return False
     expected = project()
     for i, row in enumerate(data["cases"]):
-        if i >= 8 and row["values"]["gzip"] is not None:
+        if i >= 8 and row["values"].get("gzip") is not None:
             expected["cases"][i] = _case("message", i, True)
     return digest(data) == digest(expected)
 

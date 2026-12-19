@@ -1,4 +1,4 @@
 interface:
   display_name: "Craft a Lab"
   short_description: "Turn evidence into a testable interactive experiment"
-  default_prompt: "Use $craft-lab to turn this result into an interactive lab where I can predict a change and inspect a counterexample."
+  default_prompt: "Use $craft-lab to choose a goal from this project’s evidence unless I supplied one. Build a lab where I can predict a change and inspect a counterexample."

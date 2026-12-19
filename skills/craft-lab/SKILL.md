@@ -1,6 +1,6 @@
 ---
 name: craft-lab
-description: Build, improve or review an interactive lab, experiment replay or research visualization. Use when someone needs to manipulate a case, diagnose a surprising result or compare alternatives on evidence. For choosing what to test next, use next-experiment when available.
+description: Choose a goal and build, improve or review an interactive lab, experiment replay or research visualization. Use when someone needs to manipulate a case, diagnose a surprising result or compare alternatives on evidence. For choosing what to test next, use next-experiment when available.
 ---
 
 # Craft an interactive lab
@@ -10,6 +10,12 @@ A person types **tea**, then **team**. Search results arrive out of order. Could
 > Use $craft-lab to turn this result into an interactive lab where I can predict a change and inspect a counterexample.
 
 Use the current project as the brief. Find its intended user, existing interface, inputs, evaluator and one surprising case. For a build, complete one working experiment. For an improvement, reproduce the point of confusion and fix it in place. For a review, report observable failures, the smallest repair and how to verify it. Respect a request for design only.
+
+## Choose a goal
+
+Keep any objective the owner supplied. When the choice is open, inspect the project's evidence and choose a goal yourself. Look for a repeated cost, an unexplained failure or an important decision that current observations cannot settle. Compare the two best opportunities by who benefits, what a different answer would change and whether you can check that answer. Explain the choice in one sentence. The examples below illustrate the method. Any stage or combination of stages can be the goal.
+
+Write down the outcome, scope, current behavior, one alternative, what must stay true, and the smallest useful improvement with its unit and direction. If a number would hide the decision, use an observable pass condition. Pick an ordinary case, one that might disprove the idea and a fresh group for a later check. Follow the consequences into subsequent steps. Never pay for a broken requirement with a better score. If evidence is missing, build the smallest measurement that could settle the question.
 
 ## Choose the evidence
 
@@ -31,7 +37,7 @@ Adapt the interaction to the material. Use [small interface improvements](refere
 
 ## Optional local rendering
 
-Use the host project's UI or a standalone page. In a Workshop checkout with the lab command, try the demo or render a compatible evidence file to standalone HTML. Choose fresh output paths and keep local evidence private.
+Use the host project's UI or a standalone page. With a repeatable choice and measured alternatives, start an empty project with `python -m decision_workshop lab init --help`. The goal becomes the question readers see. A one-off experiment can use its own evaluator. In a Workshop checkout with the lab command, try the demo or render a compatible evidence file to standalone HTML. Choose fresh output paths and keep local evidence private.
 
 ```sh
 python -m decision_workshop lab demo --out lab-demo

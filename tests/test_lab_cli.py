@@ -149,3 +149,38 @@ def test_only_reproducible_sample_text_is_shown():
     assert [len(v.encode()) for v in messages] == [r["state"]["bytes"] for r in cases]
     cases[0]["values"]["gzip"] += 1
     assert message_example.checked_messages(project, cases) is None
+
+
+def test_init_starts_a_custom_goal_without_inventing_observations(cli, tmp_path):
+    path = tmp_path / "queue.json"
+    question = "Which retry returns the earliest complete answer?"
+    args = ["--goal", question, "--unit", "ms saved", "--action", "now=Retry now",
+            "--action", "wait=Delay retry", "--field", "pending=number", "--out", path]
+    cli("init", *args, "--action", "now=Duplicate", error="duplicate --action")
+    cli("init", *args, "--field", "size=unknown", error="needs a type")
+    assert not path.exists()
+    summary = cli("init", *args)
+    assert summary == dict(project=str(path), goal=question, labels=["now", "wait"],
+                           unit="ms saved", cases=0)
+    data = read_json(path)
+    assert data["task"]["question"] == question and data["task"]["features"] == {"pending": "number"}
+    assert data["cases"] == [] and cli("next", path)["requests"] == []
+    cli("init", *args, error="already exists")
+    assert read_json(path) == data
+
+
+def test_record_preserves_integer_example_and_replay(cli, tmp_path):
+    source, out = tmp_path / "project.json", tmp_path / "updated.json"
+    project = lab_cli._demo()[0]["proposal"]["project"]
+    source.write_text(json.dumps(project))
+    key = cli("next", source, "--limit", 1)["requests"][0]["id"]
+    observed = message_example.replay(key)["saved"]
+    cli("record", source, "--case", key, "--action", "gzip", "--value", observed, "--out", out)
+    assert message_example.matches(read_json(out))
+
+
+def test_modified_sample_with_unavailable_action_keeps_generic_view():
+    project = message_example.project()
+    project["cases"][-1].update(candidates=["plain"], values={"plain": 0})
+    assert not message_example.matches(project)
+    assert message_example.checked_messages(project, message_example.fresh("batch-check")) is None

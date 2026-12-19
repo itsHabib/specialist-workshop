@@ -103,3 +103,15 @@ dialog p {margin:13px 0}
 }
 
 #prompt {white-space:pre-wrap}
+#tradeoffs {border-top:1px solid var(--line);margin-top:14px;padding-top:7px}
+#tradeTitle {color:var(--green);cursor:pointer;font-weight:650;line-height:1.4;padding:12px 0;min-height:44px}
+#tradeTitle:focus-visible {outline:3px solid #4886be}
+#tradeList {max-height:240px;overflow:auto;margin-top:8px}
+.trade {display:flex;gap:6px;flex-wrap:wrap;align-items:center;padding:8px 4px}
+.trade+.trade {border-top:1px solid var(--line)}
+.trade strong {flex:1 1 100px}
+.trade button {padding-inline:9px}
+@media(max-width:560px){
+ .trade strong {flex-basis:100%}
+ .trade button {font-size:13px;padding-inline:6px;flex:1}
+}

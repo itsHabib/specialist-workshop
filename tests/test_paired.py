@@ -89,3 +89,17 @@ def test_invalid_run(changes):
         data["cases"][0][side].update(changes)
     with pytest.raises(ValueError):
         analyze(data)
+
+
+def test_tradeoffs_keep_first_witness_per_group_without_cross_group_leakage():
+    from decision_workshop.paired import tradeoffs
+
+    data = _data()
+    data["cases"].extend([
+        _case("b", "one", [None, True], [False, True]),
+        _case("c", "two", [True, True], [True, False]),
+        _case("d", "one", [False, True], [True, True]),
+    ])
+    assert tradeoffs(analyze(data)) == []
+    data["cases"].append(_case("e", "one", [True, True], [True, False]))
+    assert tradeoffs(analyze(data)) == [dict(group="one", gain="a", loss="e")]

@@ -222,3 +222,35 @@ def test_compare_refuses_unmatched_and_preserves_literal_notes(cli, tmp_path):
     html = (folder / "index.html").read_text()
     assert literal not in html
     assert read_json(folder / "pairs.json") == data
+
+
+def test_stress_example_preserves_gain_loss_controls_and_replays(cli, tmp_path):
+    import subprocess
+
+    path = tmp_path / "stress"
+    summary = cli("compare", "--stress-example", "--out", path)
+    assert summary["counts"] == {"gain": 6, "loss": 6, "fail": 6, "unknown": 1, "pass": 13}
+    assert summary["tradeoffs"] == [
+        dict(group="brief", gain="brief-100", loss="brief-0"),
+        dict(group="medium", gain="medium-25", loss="medium-150"),
+    ]
+    replay = subprocess.check_output([sys.executable, "-ISB", "example.py"], cwd=path)
+    assert json.loads(replay) == read_json(path / "pairs.json")
+    assert cli("compare", path / "pairs.json") == {k: v for k, v in summary.items() if k != "html"}
+    report = read_json(path / "report.json")
+    assert report["tradeoffs"] == summary["tradeoffs"]
+    assert [r["id"] for r in report["rows"] if r["outcome"] == "unknown"] == ["incomplete-0"]
+
+
+def test_polling_boundaries_against_discrete_event_sets():
+    from decision_workshop.stress_example import _case
+
+    original = {0, 250, 500, 750}
+    shifted = {125, 375, 625, 875}
+    for start in range(500):
+        for length in (0, 1, 50, 124, 125, 126, 249, 250, 251, 300):
+            case = _case("test", start, length)
+            interruption = set(range(start, start+length))
+            for arm, polls in (("baseline", original), ("candidate", shifted)):
+                correct = not interruption or bool(polls & interruption)
+                assert case[arm]["checks"] == [True, correct]

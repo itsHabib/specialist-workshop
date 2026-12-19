@@ -56,3 +56,9 @@ python -m decision_workshop lab render evidence.json --out lab.html
 In Workshop run `python3 -m decision_workshop lab compare --example --out reply-lab`. Inspect one improvement and one regression. The output includes a small executable `example.py`, the generated `pairs.json`, `report.json` and a standalone `index.html`. For a new project, keep the interaction and replace the question, evidence and checks. Run `python3 -m decision_workshop lab compare my-pairs.json --out my-lab` to render your own pairs. Both runs need the same input identity. Use `null` for a missing observation.
 
 To test what an example teaches, give a fresh agent the finished page and one different problem. Let it choose the goal. Preserve its first attempt, verify the new calculations independently and try to make the alternative lose. A strong result transfers the reasoning and interaction even when the display changes. On a small screen, put the first decision near the opening. Move optional background and rules into disclosures.
+
+## Look for a failure that a total hides
+
+Change one detail within a related group while holding each input identical across options. Move an event just before, onto and just beyond a boundary. Include a true absence, an event the detector could miss and a missing record. Check the answer independently. If a conclusion changes with a harmless change of sampling, show both readings and leave unsupported decisions open.
+
+Try `python3 -m decision_workshop lab compare --stress-example --out alert-lab` in Workshop. Inspect both a gain and a regression from one group and use **Save both**. For another subject, preserve the two small examples and the full observations. Label which inputs the agent saw before making the change. Check any repair against fresh groups.

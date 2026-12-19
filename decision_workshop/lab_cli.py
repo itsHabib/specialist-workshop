@@ -21,6 +21,8 @@ def add_parser(commands):
     source = compare.add_mutually_exclusive_group(required=True)
     source.add_argument("pairs", nargs="?", type=Path, metavar="PAIRS.json")
     source.add_argument("--example", action="store_true", help="run an example with search replies")
+    source.add_argument("--stress-example", action="store_true",
+                        help="try a timing change against an independent event log")
     compare.add_argument("--out", type=Path, metavar="FOLDER", help="also write an offline comparison lab")
     init = actions.add_parser("init", help="start an empty project for your own decision")
     init.add_argument("--goal", required=True, help="the question this experiment should answer")
@@ -107,7 +109,7 @@ def run(args):
     if action == "compare":
         from .paired_view import compare
 
-        return compare(args.pairs, args.out)
+        return compare(args.pairs, args.out, stress=args.stress_example)
     if action == "next":
         return measure.inspect_training(contracts.read_json(args.project), args.limit)
 

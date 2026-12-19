@@ -90,3 +90,13 @@ def analyze(data):
         rows.append(dict(id=case["id"], group=case["group"], before=before, after=after,
                          outcome=outcome, first=first))
     return dict(total=len(rows), groups=len(groups), counts=counts, rows=rows, stages=stages)
+
+
+def tradeoffs(report):
+    """Find a gain and a loss from each group that contains both."""
+    witnesses = {}
+    for row in report["rows"]:
+        if row["outcome"] in ("gain", "loss"):
+            group = witnesses.setdefault(row["group"], {})
+            group.setdefault(row["outcome"], row["id"])
+    return [dict(group=name, **cases) for name, cases in witnesses.items() if len(cases) == 2]

@@ -64,3 +64,9 @@ Give each selection one identity. Selecting a row should move the cursor to the 
 | A narrow screen shrinks both plots beyond recognition | Keep the shared scale and switch between labelled runs at the same cursor position. Keep the difference visible while switching. |
 | A dense diagram bleeds past the viewport | Simplify tick labels first. If detail still needs space, constrain scrolling to the diagram and offer “Fit” plus a readable text equivalent. |
 | A frame looks good only with demo data | Try the longest label, zero, a negative delta and an unknown value. Verify they remain distinct at phone width and enlarged text. |
+
+### Two options tie but users report different failures
+
+- Keep the whole-batch totals visible when you narrow the list. Give a group with mixed results a shortcut to the first gain and first regression. Show the input that changed and keep the meaning of each color and label stable across both.
+- Make the smallest contradictory pair downloadable together. Feed that download through the same command as the original batch. Check the number of cases, both outcomes and the input identities.
+- A toggle can look selected without changing the evidence. Exercise every small combination of settings and compare the visible readings with an independent source. For a large control space, include boundaries, a known change and a no-change control. Try a keyboard activation and verify that focus moves to the result when it is off screen.

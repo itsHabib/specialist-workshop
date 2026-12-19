@@ -81,7 +81,29 @@ function apply(key, preferred) {
   });
   selectCase(visible.includes(preferred) ? preferred : visible[0]);
 }
+function showTradeoffs() {
+  const examples=report.tradeoffs;
+  if (!examples.length) return;
+  $("tradeoffs").hidden=false;
+  $("tradeTitle").textContent=examples.length+
+    (examples.length===1?" group has":" groups have")+" both gains and regressions";
+  const ids=new Map(report.rows.map((r,i)=>[r.id,i]));
+  examples.forEach((item,n)=>{
+    const line=element("div","","trade");
+    const gain=ids.get(item.gain), loss=ids.get(item.loss);
+    const open=index=>{
+      $("group").value=item.group;
+      apply("all",index);
+      $("steps").children[check].focus();
+    };
+    line.append(element("strong",item.group),
+      button("See gain","good",()=>open(gain)),button("See loss","bad",()=>open(loss)),
+      button("Save both ↓","",()=>download([gain,loss],"group-"+(n+1))));
+    $("tradeList").append(line);
+  });
+}
 function start() {
+  showTradeoffs();
   const end=data.goal.indexOf("? ");
   $("question").textContent=end<0 ? data.goal : data.goal.slice(0,end+1);
   $("description").textContent=end<0 ? "" : data.goal.slice(end+2);
@@ -143,13 +165,14 @@ $("inspect").onclick=()=>{
   apply("all",quizCase);
   $("steps").children[check].focus();
 };
-$("export").onclick=()=>{
-  const subset={...data,cases:[data.cases[selected]]};
+function download(indices,filename) {
+  const subset={...data,cases:indices.map(i=>data.cases[i])};
   const url=URL.createObjectURL(new Blob([JSON.stringify(subset,null,2)],{type:"application/json"}));
   const a=document.createElement("a");
   a.href=url;
-  a.download="pair-"+(selected+1)+".json";
+  a.download=filename+".json";
   a.click();
   setTimeout(()=>URL.revokeObjectURL(url),1000);
-};
+}
+$("export").onclick=()=>download([selected],"pair-"+(selected+1));
 start();

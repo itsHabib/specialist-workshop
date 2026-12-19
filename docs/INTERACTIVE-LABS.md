@@ -88,3 +88,23 @@ python3 -m decision_workshop lab compare my-pairs.json --out my-comparison
 - Each run has one `checks` entry per stage. Use JSON `true`, `false` or `null`. Optional `notes` are strings in the same order. Every required check must pass. A known failure decides a run. Otherwise a missing check leaves the run unresolved.
 - Read the JSON summary on stdout or inspect `report.json`. Each row's `first` is the zero-based index of the first differing check, including changes in what was observed. It is `null` when the checks match. A pair with an unresolved run stays out of gains and regressions. A shared failure can still contain a changed intermediate check.
 - Keep `pairs.json` with the original source. The viewer embeds all notes and inputs. Output paths must be new. Omit `--out` for a summary without writing files.
+
+## Stress a decision that looks unchanged
+
+Should a new monitor check the service 125 ms later? Both schedules check four times per second and catch the same number of interruptions. They miss different events. Use a separate event log to find out which alerts disappeared.
+
+```sh
+python3 -B -S -m decision_workshop lab compare --stress-example --out alert-lab
+python3 -BIS alert-lab/example.py > repeated.json
+python3 -B -S -m decision_workshop lab compare repeated.json
+```
+
+In the exported page, expand **2 groups have both gains and regressions**. In **brief**, try **See gain**, then **See loss**. The interruptions last 50 ms. Only the start time changes. The new schedule catches an interruption starting at 100 ms and misses one starting at 0 ms. Choose **Save both**. Run `python3 -m decision_workshop lab compare group-1.json --out challenge` from the folder with that download to inspect the two histories alone.
+
+The 32 synthetic cases give six gains, six regressions, thirteen shared successes, six shared failures and one unresolved case. A quiet second is a genuine negative control. A missing event log cannot tell you whether silence was correct. The command reports `tradeoffs` for any input with a gain and a loss in the same group. It selects the first of each in input order. Groups describe related inputs. Membership alone does not prove why a result changed. Single cases and incomplete groups remain in the full report.
+
+### Give a new agent a small challenge
+
+> Pick a decision where two options look equally good on average. Use invented data. Keep the input identical across options. Move one event just before, onto and just past a boundary. Include a quiet control, missing evidence and a genuine failure. Use a separate way to calculate the answer. Give me a runnable example, a gain and regression from the same family, and the smallest replay that retains both. If no such pair exists, report what you found. Keep the original trial unchanged.
+
+Start with one example, record the first result, and withhold your evaluator's cases. Vary timing, order or workload in separate trials. Test each saved pair on the original implementation and a proposed repair. After trying a repair, evaluate the whole batch and a new family. Record controls, checks that changed, unresolved outcomes and the cost of the repair. The small replay diagnoses a failure. The full set measures the trade.

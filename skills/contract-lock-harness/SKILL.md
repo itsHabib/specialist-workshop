@@ -20,7 +20,24 @@ Each gate below closes one of these. The mutant gate catches weakening, the witn
 
 ## The protocol
 
-Copy the Python, Node or Rust pair from [references/templates.md](references/templates.md). In a Workshop checkout that ships `workshop/contract_lock.py`, read `python3 -m workshop.contract_lock --help` and use its `seal` and `verify` subcommands on the same files. Otherwise use the standalone `lock.py` / `lock.mjs` harness shown here. The commands below use the Python names.
+Copy the Python, Node or Rust files from [references/templates.md](references/templates.md). Choose one harness for both sealing and verification. Each uses its own lock format and pin.
+
+### Workshop Python
+
+With `workshop` importable, run these commands in the directory containing the template's `contract.py` and the builder's `rate_limit.py`. Run the first command before dispatch. Save its printed `seal_sha256` (also called `lock_sha256`) and replace `LOCK_SHA` with that value after delivery. Workshop hashes the manifest body, so use the printed value.
+
+```sh
+python3 -m workshop.contract_lock seal contract.py --lock workshop-lock.json
+python3 -m workshop.contract_lock verify contract.py --lock workshop-lock.json --impl rate_limit.py --target rate_limit.py:admit --pin LOCK_SHA --seed 7331 --cases 12 --out smoke.json
+```
+
+This short run checks the setup. For acceptance, repeat verification without `--seed` and `--cases` to replay the sealed settings, then run with a fresh seed and `--cases 5000`. Save each report separately. The CLI runs each Python call in a fresh isolated interpreter and expects clean JSON on stdout. Keep the implementation silent. All processes still have the caller's filesystem privileges.
+
+Workshop defaults `CONTRACT_ID` to the filename stem. `ENTRY` or `EXAMPLES` means the implementation and mutants receive the unpacked case arguments. Set `UNPACK_ARGS` explicitly to override this. Import local Python helpers at module scope. List dynamic inputs and data files in `CONTRACT_FILES` relative to the contract. Workshop rechecks the sealed hashes and repeats mutant calibration before running the implementation.
+
+### Standalone harnesses
+
+The commands below use the standalone Python names. The Python and Node templates import the implementation in the verifier process. Run them only where that is acceptable.
 
 ### 1. Author the read-only contract (Key 1, under 60 lines)
 
@@ -43,7 +60,7 @@ shasum -a 256 .contract-lock.json      # also printed as lock_sha256
 
 - at least 50 generated cases satisfy `requires` (vacuity gate),
 - every example satisfies `requires` and `ensures`,
-- every mutant violates `ensures` on some legal case (100% kill rate).
+- every mutant returns a concrete value that `ensures` rejects on some legal case (100% kill rate). Crashes do not count.
 
 It then writes `.contract-lock.json` with the SHA-256 of the contract and of the harness, the seed and the case that kills each mutant. If a mutant survives, strengthen `ensures` or the generator. Do not delete the mutant.
 
@@ -62,7 +79,7 @@ python3 lock.py verify contract.py rate_limit.py --pin LOCK_SHA --seed $RANDOM -
 
 `verify` refuses cold (exit 2, implementation never imported) if the lock does not match the pin, or if the contract or harness hash differs from the lock. A worker who edits the contract and re-seals still fails because the pin came from you. Otherwise it scans every listed file for escape hatches and forbidden literals, checks the examples and sweeps the seeded cases. On the first failing case it shrinks the input greedily. It drops list chunks, then lowers each number toward zero, keeping only candidates that are still legal and still fail. The output is the **VBOM**, a verification bill of materials. It records `passed`, every hash, the seed, case and valid-case counts, the hatches found and the counterexample with its original and shrunk input.
 
-Accept only `"passed": true` on both the sealed seed and a fresh one. For the template's off-by-one builder, the 1,000-case input shrinks to `[[0, 0], 1, 1]`: two requests at time 0 with a limit of 1 are both admitted.
+Accept only `"passed": true` on both the sealed seed and a fresh one. Verification requires a positive case count and at least `min(MIN_WITNESSES, max(1, cases // 4))` legal cases from the requested seed itself. Examples and extra seeds cannot satisfy this check. For the template's off-by-one builder, the 1,000-case input shrinks to `[[0, 0], 1, 1]`. Two requests at time 0 with a limit of 1 are both admitted.
 
 **Finite decision tables and trees.** If the deliverable maps a finite grid of thresholds to actions, a seeded sample is not enough. Make `generate_case` index every cell (`CASES` = cell count) so the sweep is exhaustive and the VBOM shows the 100% cell count. If the checkout provides `workshop.rule_prover` or `cegis_repair`, attach its full-cell certificate as well. Without one of those, report sampled coverage.
 

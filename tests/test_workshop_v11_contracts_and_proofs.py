@@ -7,7 +7,10 @@ import hashlib
 from itertools import product
 import json
 import math
+import os
 from pathlib import Path
+import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -39,11 +42,9 @@ def ensures(case, output):
     return (output == case['n'] + 1, 'successor')
 def generate_case(rng, index):
     return {'n': index - 2, 'extra': rng.randrange(100)}
-def broken(case):
-    raise ArithmeticError('no result')
 MUTANTS = {'zero': lambda c: c['n'] + int(c['n'] != 0),
            'late': lambda c: c['n'] + int(c['n'] != 5),
-           'error': broken}
+           'decrement': lambda c: c['n'] - 1}
 """
 
 
@@ -81,10 +82,16 @@ class ContractTests(unittest.TestCase):
     def verify(self, target=successor):
         return verify_contract(self.lock, self.contract, target, [self.impl], num_trials=10)
 
+    def cli(self, mode, *args):
+        return subprocess.run(
+            [sys.executable, "-B", "-m", "workshop.contract_lock", mode, str(self.contract),
+             "--lock", str(self.lock), *args], capture_output=True, text=True, cwd=REPO_ROOT,
+        )
+
     def test_repeatable_manifest_and_bom(self):
         manifest = seal_contract(self.contract, self.lock)
         self.assertEqual(manifest.valid_witnesses, 248)
-        self.assertEqual(manifest.mutant_kills, {"zero": 2, "late": 7, "error": 2})
+        self.assertEqual(manifest.mutant_kills, {"zero": 2, "late": 7, "decrement": 2})
         self.assertEqual(manifest.file_hashes["spec.py"], hashlib.sha256(self.contract.read_bytes()).hexdigest())
         original = self.lock.read_bytes()
         self.assertEqual(manifest.seal_sha256, digest(json.loads(original), "seal_sha256"))
@@ -121,6 +128,19 @@ class ContractTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 seal_contract(self.contract, self.lock)
 
+    def test_mutants_need_a_returned_value_rejected_by_ensures(self):
+        for predicate, mutant in [
+            ("True", "1 / 0"), ("True", "float('nan')"), ("1 / 0", "1"),
+        ]:
+            with self.subTest(predicate=predicate, mutant=mutant):
+                self.contract.write_text(CONTRACT + f"ensures = lambda c, y: {predicate}\n"
+                                         + f"MUTANTS = {{'broken': lambda c: {mutant}}}\n")
+                with self.assertRaisesRegex(WeakContractError, "broken"):
+                    seal_contract(self.contract, self.lock)
+                self.assertFalse(self.lock.exists())
+        self.contract.write_text(CONTRACT + "MUTANTS = {'sometimes': lambda c: 1 // c['n']}\n")
+        self.assertEqual(seal_contract(self.contract, self.lock).mutant_kills, {"sometimes": 3})
+
     def test_in_memory_contract_and_zero_valid_verification(self):
         spec = ContractSpec("echo", lambda x: x >= 10, lambda x, y: x == y,
                             lambda rng, i: i, {"off": lambda x: x - 1})
@@ -147,6 +167,37 @@ class ContractTests(unittest.TestCase):
             verify_contract(self.lock, spec, lambda x: x, [self.impl])
         with self.assertRaises(TypeError):
             del spec.mutants["identity"]
+
+    def test_file_contract_replays_calibration_before_calling_target(self):
+        # A valid manifest checksum does not establish the recorded kill index.
+        data = seal_contract(self.contract, self.lock).to_dict()
+        data["mutant_kills"]["late"] = 2
+        data["seal_sha256"] = digest(data, "seal_sha256")
+        self.lock.write_text(json.dumps(data))
+        calls = []
+        with self.assertRaisesRegex(ContractTamperError, "calibration changed"):
+            self.verify(calls.append)
+        self.assertEqual(calls, [])
+
+    def test_stdlib_precedence_and_local_helper_binding(self):
+        (self.root / "fractions.py").write_text("raise RuntimeError('unexpected local import')\n")
+        helper = self.root / "local_constant.py"
+        helper.write_text("STEP = 1\n")
+        (self.root / "local_rule.py").write_text(
+            "from importlib import import_module\nSTEP = import_module('local_constant').STEP\n"
+        )
+        self.contract.write_text(
+            "from fractions import Fraction\nfrom local_rule import STEP\n" + CONTRACT
+            + "ensures = lambda c, y: y == c['n'] + Fraction(STEP)\n"
+        )
+        sealed = self.cli("seal")
+        self.assertEqual(sealed.returncode, 0, sealed.stderr)
+        self.assertEqual(set(json.loads(sealed.stdout)["file_hashes"]),
+                         {"spec.py", "local_constant.py", "local_rule.py"})
+        self.assertTrue(self.verify().passed)
+        helper.write_text("raise RuntimeError('changed helper executed')\n")
+        with self.assertRaisesRegex(ContractTamperError, "changed input"):
+            self.verify()
 
     def test_changed_missing_or_replaced_input_rejected_before_execution(self):
         extra = self.root / "limits.json"
@@ -192,6 +243,46 @@ class ContractTests(unittest.TestCase):
         self.assertIn("ZeroDivisionError", raised.violated_clause)
         self.assertEqual(raised.minimal_counterexample, {"n": 0})
         self.assertFalse(self.verify(lambda c: math.nan).passed)
+
+    def test_only_plain_json_reaches_ensures_and_the_report(self):
+        class FakeInt(int):
+            def __eq__(self, other):
+                return True
+
+        seal_contract(self.contract, self.lock)
+        bom = self.verify(lambda c: FakeInt(-1))
+        self.assertFalse(bom.passed)
+        self.assertEqual(bom.violated_clause, "successor")
+        self.assertIs(type(bom.observed_output), int)
+        self.assertEqual(bom.observed_output, -1)
+        for value in (1j, math.nan, math.inf, -math.inf, {"nested": [math.inf]}):
+            with self.subTest(value=value):
+                failure = self.verify(lambda c: value)
+                self.assertFalse(failure.passed)
+                self.assertIsNone(failure.observed_output)
+                self.assertEqual(failure.vbom_sha256, digest(failure.to_dict(), "vbom_sha256"))
+
+    def test_target_control_exceptions_are_failures_except_interrupt(self):
+        seal_contract(self.contract, self.lock)
+        for exc in (SystemExit(0), GeneratorExit(), KeyboardInterrupt()):
+            def stop(case):
+                raise exc
+
+            if isinstance(exc, KeyboardInterrupt):
+                with self.assertRaises(KeyboardInterrupt):
+                    self.verify(stop)
+            else:
+                bom = self.verify(stop)
+                self.assertFalse(bom.passed)
+                self.assertIn(type(exc).__name__, bom.violated_clause)
+
+    def test_scan_process_control_and_module_access(self):
+        self.impl.write_text("raise SystemExit(0)\nsys.exit(0)\nos._exit(0)\nsys.modules.clear()\n"
+                             "# sys.exit(0)\ns = 'sys.modules'\n")
+        js = self.root / "other.mjs"
+        js.write_text("process.exit(0) // process.exit(0)\nconst s = 'process.exit(0)'\n")
+        self.assertCountEqual([f.detail for f in scan_impl_escape_hatches([self.impl, js])],
+                              ["SystemExit", "sys.exit", "os._exit", "sys.modules", "process.exit"])
 
     def test_python_scan_blocks_before_target_and_ignores_plain_comments(self):
         seal_contract(self.contract, self.lock)
@@ -260,24 +351,117 @@ print(json.dumps({"output": data["case"]["n"] + 1}))
             invalid({})
 
     def test_cli_seal_verify_and_failure_status(self):
-        def cli(mode, *args):
-            return subprocess.run(
-                [sys.executable, "-B", "-m", "workshop.contract_lock", mode, str(self.contract),
-                 "--lock", str(self.lock), *args], capture_output=True, text=True,
-                cwd=Path(__file__).resolve().parents[1],
-            )
-
-        sealed = cli("seal")
+        sealed = self.cli("seal")
         self.assertEqual(sealed.returncode, 0, sealed.stderr)
         self.assertEqual(json.loads(sealed.stdout)["contract_id"], "increment-v1")
         flags = ("--impl", str(self.impl), "--target", f"{self.impl}:solve", "--trials", "10")
-        verified = cli("verify", *flags)
+        verified = self.cli("verify", *flags)
         self.assertEqual(verified.returncode, 0, verified.stderr)
         self.assertTrue(json.loads(verified.stdout)["passed"])
         self.impl.write_text("def solve(case): return case['n']\n")
-        failed = cli("verify", *flags)
+        failed = self.cli("verify", *flags)
         self.assertNotEqual(failed.returncode, 0)
         self.assertFalse(json.loads(failed.stdout)["passed"])
+
+    def test_bad_pin_refuses_before_importing_either_file(self):
+        marker = self.root / "imported"
+        record = f"from pathlib import Path\nPath({str(marker)!r}).touch()\n"
+        self.contract.write_text(record + CONTRACT)
+        self.impl.write_text(record + self.impl.read_text())
+        seal_contract(self.contract, self.lock)
+        marker.unlink()
+        result = self.cli("verify", "--pin", "0" * 64, "--impl", str(self.impl),
+                          "--target", f"{self.impl}:solve")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("pinned", result.stderr)
+        self.assertFalse(marker.exists())
+
+    def test_report_cannot_overwrite_a_sealed_input(self):
+        helper = self.root / "constants.json"
+        helper.write_text("[3]")
+        seal_contract(self.contract, self.lock, contract_paths=[helper])
+        result = self.cli("verify", "--impl", str(self.impl), "--target", f"{self.impl}:solve",
+                          "--out", str(helper), "--cases", "4")
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertIn("cannot overwrite", result.stderr)
+        self.assertEqual(helper.read_text(), "[3]")
+
+    def test_explicit_unpack_and_hand_worked_examples(self):
+        self.contract.write_text("""
+UNPACK_ARGS = True
+def requires(x): return True
+def ensures(x, y): return y == sum(x)
+def generate_case(rng, index): return (index, 1)
+MUTANTS = {'wrong': lambda a, b: a - b}
+""")
+        seal_contract(self.contract, self.lock)
+        self.assertTrue(self.verify(lambda a, b: a + b).passed)
+        self.contract.write_text(CONTRACT + "UNPACK_ARGS = False\nEXAMPLES = {'one': ({'n': 1}, 2)}")
+        seal_contract(self.contract, self.lock)
+        self.assertTrue(self.verify().passed)
+        self.contract.write_text(CONTRACT + "UNPACK_ARGS = False\nEXAMPLES = {'one': ({'n': 1}, 9)}")
+        with self.assertRaisesRegex(WeakContractError, "one"):
+            seal_contract(self.contract, self.lock)
+
+    def test_python_file_runs_in_isolated_child_and_early_exit_never_passes(self):
+        seal_contract(self.contract, self.lock)
+        flags = ("--impl", str(self.impl), "--target", f"{self.impl}:solve", "--cases", "4")
+        self.impl.write_text("import sys\nassert sys.flags.isolated\n" + self.impl.read_text())
+        result = self.cli("verify", *flags)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.impl.write_text("raise SystemExit(0)\n")
+        blocked = self.cli("verify", *flags)
+        self.assertEqual(blocked.returncode, 1)
+        self.assertEqual(json.loads(blocked.stdout)["violated_clause"], "escape_hatches")
+        # An exit in a dependency outside the scan still yields an empty child response.
+        (self.root / "early_stop.py").write_text("import os\nos._exit(0)\n")
+        self.impl.write_text("import early_stop\n")
+        exited = self.cli("verify", *flags)
+        self.assertEqual(exited.returncode, 1, exited.stderr)
+        failure = json.loads(exited.stdout)
+        self.assertFalse(failure["passed"])
+        self.assertIn("JSONDecodeError", failure["violated_clause"])
+
+    def test_documented_skill_commands_and_requested_seed_witnesses(self):
+        skill = REPO_ROOT / "skills/contract-lock-harness"
+        text = (skill / "references/templates.md").read_text()
+        for name in ("contract.py", "rate_limit.py"):
+            block = re.search(rf"^```python file={re.escape(name)}\n(.*?)^```$", text, re.M | re.S)
+            (self.root / name).write_text(block[1])
+        seal, verify = re.findall(r"^python3 -m workshop\.contract_lock .+$",
+                                  (skill / "SKILL.md").read_text(), re.M)
+
+        def run(command, status=0):
+            proc = subprocess.run([sys.executable, "-B", *shlex.split(command)[1:]], cwd=self.root,
+                                  env={**os.environ, "PYTHONPATH": str(REPO_ROOT)},
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
+            return json.loads(proc.stdout)
+
+        manifest = run(seal)
+        self.assertEqual(manifest["contract_id"], "contract")
+        self.assertEqual((manifest["seed"], manifest["num_trials"]), (7331, 1000))
+        self.assertEqual(manifest["seal_sha256"], manifest["lock_sha256"])
+        verify = verify.replace("LOCK_SHA", manifest["lock_sha256"])
+        bom = run(verify)
+        self.assertTrue(bom["passed"])
+        self.assertEqual(bom["lock_sha256"], manifest["seal_sha256"])
+        self.assertEqual(set(bom["impl_hashes"]), {"rate_limit.py"})
+        self.assertEqual(bom["vbom_sha256"], digest(bom, "vbom_sha256"))
+        self.assertEqual(bom, json.loads((self.root / "smoke.json").read_text()))
+        for seed, cases, valid, status in [(4, 1, 0, 2), (539, 8, 1, 2), (7331, 1, 1, 0)]:
+            with self.subTest(seed=seed):
+                command = verify.replace("--seed 7331 --cases 12", f"--seed {seed} --cases {cases}")
+                bom = run(command, status)
+                self.assertEqual(bom["valid_witnesses"], valid)
+                self.assertEqual(bom["passed"], status == 0)
+                self.assertEqual(bom, json.loads((self.root / "smoke.json").read_text()))
+
+    def test_verification_requires_positive_case_count(self):
+        seal_contract(self.contract, self.lock)
+        for cases in (0, -1):
+            with self.assertRaisesRegex(ValueError, "num_trials"):
+                verify_contract(self.lock, self.contract, successor, [self.impl], num_trials=cases)
 
 
 class ShrinkTests(unittest.TestCase):
@@ -507,6 +691,19 @@ class RepairTests(unittest.TestCase):
         with self.assertRaises(CellSpaceOverflowError):
             VerifiedEdgePolicy.from_json(text, max_cells=3)
         self.assertEqual(VerifiedEdgePolicy.from_json(text, max_cells=4).to_json(), text)
+
+    def test_matching_table_digest_cannot_certify_a_decreasing_table(self):
+        space = CellSpace([FeatureAxis.boolean("busy")])
+        cert = prove_policy(lambda x: "ALLOW" if x["busy"] else "STOP", space, action_order=ORDER)
+        forged = replace(cert, monotone_specs=(MonotoneSpec("busy"),))
+        self.assertTrue(forged.verified and forged.matches(space, ["STOP", "ALLOW"]))
+        with self.assertRaisesRegex(ValueError, "monotonicity"):
+            VerifiedEdgePolicy(space, (2, 0), (), forged)
+        # The guard changes an otherwise constant table after deserialization.
+        payload = {"space": space.to_dict(), "base": [2, 2], "guards": [[1, 0]],
+                   "certificate": forged.to_dict()}
+        with self.assertRaisesRegex(ValueError, "monotonicity"):
+            VerifiedEdgePolicy.from_json(json.dumps(payload))
 
     def test_unresolved_repairs_do_not_export(self):
         def impossible(x, a):

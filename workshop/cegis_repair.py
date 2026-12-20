@@ -71,6 +71,14 @@ class VerifiedEdgePolicy:
             previous = index
         if not cert.matches(self.cell_space, actions):
             raise ValueError("policy does not match proof")
+        # A matching table digest alone says nothing about the declared order.
+        # Tier-0 callbacks are external and cannot be replayed from the table.
+        recheck = prove_policy(
+            lambda cell: actions[self.cell_space.index_of(cell)], self.cell_space,
+            action_order=cert.action_order, monotone_specs=cert.monotone_specs,
+        )
+        if not (recheck.totality_ok and recheck.monotonicity_ok):
+            raise ValueError("policy fails totality or monotonicity recheck")
         object.__setattr__(self, "base", base)
         object.__setattr__(self, "guards", guards)
         object.__setattr__(self, "_actions", tuple(actions))

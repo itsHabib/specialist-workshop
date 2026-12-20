@@ -1,13 +1,14 @@
 """Seal a local contract before writing an implementation, then replay it.
 
     python3 -m workshop.contract_lock seal contract.py
-    python3 -m workshop.contract_lock verify contract.py --impl impl.py --target impl.py:solve
+    python3 -m workshop.contract_lock verify contract.py --impl impl.py --target impl.py:solve --pin SHA
     python3 -m workshop.contract_lock verify contract.py --impl impl.mjs --cmd node impl.mjs
 
 Keep the lock with the reviewer. Its digest detects drift, but anyone who can
-replace both the contract and the lock can reseal. Declare companion inputs
-in CONTRACT_FILES (relative to the module) or pass --contract-file. Python
-code runs with caller privileges. The scanner is a heuristic, not a sandbox.
+replace both the contract and the lock can reseal. Import local helpers at
+module scope. Declare other inputs in CONTRACT_FILES (relative to the module)
+or pass --contract-file. Python code runs with caller privileges. The scanner
+and separate target process do not sandbox the implementation.
 """
 
 from __future__ import annotations
@@ -15,7 +16,7 @@ from __future__ import annotations
 import argparse
 import ast
 from copy import deepcopy
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import hashlib
 import io
 import json
@@ -40,6 +41,10 @@ _DEFAULT_LOCK = ".contract-lock.json"
 
 class ContractVacuityError(ValueError):
     """Too few generated cases satisfied the precondition."""
+
+    def __init__(self, message: str, bom: VerificationBOM | None = None):
+        super().__init__(message)
+        self.bom = bom
 
 
 class WeakContractError(ValueError):
@@ -101,17 +106,35 @@ class SubprocessTarget:
         return response["output"]
 
 
+# Keep the target's imports, process exits and Python state out of the judge.
+# The only accepted response is a single JSON object on stdout.
+_PYTHON_TARGET = """
+import json, os, runpy, sys
+path, name, unpack = sys.argv[1:]
+sys.path.append(os.path.dirname(os.path.abspath(path)))
+case = json.load(sys.stdin)["case"]
+fn = runpy.run_path(path)[name]
+output = fn(*case) if unpack == "1" else fn(case)
+print(json.dumps({"output": output}, allow_nan=False))
+"""
+
+
 @dataclass(frozen=True)
 class ContractSpec:
     contract_id: str
     requires: Callable[[Any], bool]
     ensures: Callable[[Any, Any], bool | tuple[bool, str]]
     generate_case: Callable[[random.Random, int], Any]
-    mutants: Mapping[str, Callable[[Any], Any]]
+    mutants: Mapping[str, Callable[..., Any]]
     forbidden_literals: Sequence[str] = ()
     edge_cases: Sequence[Any] = ()
     source_path: Path | None = None
     contract_files: Sequence[Path] = ()
+    unpack_args: bool = False
+    examples: Mapping[str, tuple[Any, Any]] = field(default_factory=dict)
+    seed: int = 0
+    cases: int = 250
+    min_valid_witnesses: int = 50
 
     def __post_init__(self) -> None:
         _strings((self.contract_id,), "CONTRACT_ID")
@@ -125,13 +148,23 @@ class ContractSpec:
         object.__setattr__(self, "forbidden_literals", literals)
         object.__setattr__(self, "edge_cases", tuple(self.edge_cases))
         object.__setattr__(self, "contract_files", tuple(map(Path, self.contract_files)))
+        if type(self.unpack_args) is not bool:
+            raise ValueError("UNPACK_ARGS must be a boolean")
+        object.__setattr__(self, "examples", MappingProxyType(dict(self.examples)))
 
     @classmethod
     def from_module(cls, module: Any) -> ContractSpec:
+        source = _source(module)
+        unpack = hasattr(module, "ENTRY") or hasattr(module, "EXAMPLES")
         return cls(
-            module.CONTRACT_ID, module.requires, module.ensures, module.generate_case,
+            getattr(module, "CONTRACT_ID", source.stem if source else None),
+            module.requires, module.ensures, module.generate_case,
             getattr(module, "MUTANTS", {}), getattr(module, "FIXTURE_FORBIDDEN_LITERALS", ()),
-            getattr(module, "EDGE_CASES", ()), _source(module), getattr(module, "CONTRACT_FILES", ()),
+            getattr(module, "EDGE_CASES", ()), source, getattr(module, "CONTRACT_FILES", ()),
+            unpack_args=getattr(module, "UNPACK_ARGS", unpack),
+            examples=getattr(module, "EXAMPLES", {}), seed=getattr(module, "SEED", 0),
+            cases=getattr(module, "CASES", 250),
+            min_valid_witnesses=getattr(module, "MIN_WITNESSES", 50),
         )
 
 
@@ -142,13 +175,60 @@ def _source(contract: Any) -> Path | None:
     return Path(path) if path else None
 
 
+def _local_helpers(source: Path) -> set[Path]:
+    """Follow ordinary sibling imports, including transitive ones, before execution."""
+    root = source.parent
+    pending = [source]
+    seen = set()
+    packages = set()
+    while pending:
+        path = pending.pop()
+        if path in seen:
+            continue
+        seen.add(path)
+        for node in ast.walk(ast.parse(path.read_bytes(), filename=str(path))):
+            if isinstance(node, ast.Import):
+                names = [alias.name for alias in node.names]
+            elif isinstance(node, ast.ImportFrom) and node.module and not node.level:
+                names = [node.module]
+            else:
+                continue
+            for name in names:
+                top = name.split(".")[0]
+                if top in sys.stdlib_module_names:
+                    continue
+                sibling = root / f"{top}.py"
+                if sibling.is_file():
+                    pending.append(sibling)
+                # Bind the whole local package so relative imports are covered too.
+                if top not in packages and (root / top).is_dir():
+                    packages.add(top)
+                    pending.extend((root / top).rglob("*.py"))
+    return seen - {source}
+
+
 def _load(path: Path) -> Any:
-    # Execute the current source even after a same-size, same-second edit.
-    sys.path.insert(0, str(path.absolute().parent))
+    # Run fresh source without letting sibling files take priority over the
+    # standard library, even when the contract lives in the current directory.
+    root = path.resolve().parent
+    original = sys.path[:]
+    existing = set(sys.modules)
+    helpers = set()
+    sys.path[:] = [p for p in original if Path(p).resolve() != root]
+    sys.path.append(str(root))
     try:
-        return SimpleNamespace(**runpy.run_path(str(path)))
+        module = SimpleNamespace(**runpy.run_path(str(path)))
     finally:
-        sys.path.pop(0)
+        sys.path[:] = original
+        # A later contract may have its own helper with the same module name.
+        for name in set(sys.modules) - existing:
+            file = getattr(sys.modules[name], "__file__", None)
+            if file and Path(file).absolute().is_relative_to(root):
+                # Include imports made dynamically at module scope as well.
+                helpers.add(Path(file).absolute().relative_to(root))
+                del sys.modules[name]
+    module.CONTRACT_FILES = (*getattr(module, "CONTRACT_FILES", ()), *sorted(helpers))
+    return module
 
 
 def _functions(spec: ContractSpec) -> tuple[Callable, ...]:
@@ -187,7 +267,10 @@ def _identity(spec: ContractSpec) -> str:
             captures = [cell.cell_contents for cell in fn.__closure__ or ()]
             code.append([hashlib.sha256(marshal.dumps(body, 2)).hexdigest(),
                          fn.__defaults__, fn.__kwdefaults__, captures])
-    return _digest([spec.contract_id, sorted(spec.mutants), spec.forbidden_literals, spec.edge_cases, code])
+    identity = [spec.contract_id, sorted(spec.mutants), spec.forbidden_literals, spec.edge_cases, code]
+    if spec.unpack_args or spec.examples:
+        identity.extend([spec.unpack_args, dict(spec.examples)])
+    return _digest(identity)
 
 
 @dataclass(frozen=True)
@@ -227,6 +310,13 @@ def _check_files(expected: Mapping[str, str], directory: Path = Path(".")) -> No
             raise ContractTamperError(f"changed input: {path}")
 
 
+def _write_json(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as temp:
+        temp.write(text + "\n")
+    Path(temp.name).replace(path)
+
+
 def _valid(spec: ContractSpec, case: Any) -> bool:
     _json(case)
     valid = spec.requires(deepcopy(case))
@@ -235,32 +325,73 @@ def _valid(spec: ContractSpec, case: Any) -> bool:
     return valid
 
 
-def _trial(spec: ContractSpec, target: Callable, case: Any) -> tuple[str | None, Any]:
-    """Return a failed clause and the actual output, or None on success."""
-    try:
-        output = deepcopy(target(deepcopy(case)))
-        _json(output)
-    except Exception as exc:
-        return f"target raised {type(exc).__name__}: {exc}", None
+@dataclass(frozen=True)
+class _Trial:
+    clause: str | None
+    output: Any = None
+    rejected: bool = False  # Only an explicit false verdict can kill a mutant.
+
+
+def _judge(spec: ContractSpec, case: Any, output: Any) -> _Trial:
     try:
         verdict = spec.ensures(deepcopy(case), deepcopy(output))
-    except Exception as exc:
-        return f"ensures raised {type(exc).__name__}: {exc}", output
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:
+        return _Trial(f"ensures raised {type(exc).__name__}: {exc}", output)
     clause = "ensures"
     if isinstance(verdict, tuple) and len(verdict) == 2:
         verdict, clause = verdict
     if type(verdict) is not bool or not isinstance(clause, str):
         raise ValueError("ensures must return bool or (bool, str)")
-    return (None if verdict else clause or "ensures"), output
+    return _Trial(None if verdict else clause or "ensures", output, rejected=not verdict)
+
+
+def _trial(spec: ContractSpec, target: Callable, case: Any) -> _Trial:
+    try:
+        arg = deepcopy(case)
+        if spec.unpack_args and not isinstance(target, SubprocessTarget):
+            result = target(*arg)
+        else:
+            result = target(arg)
+        # Round-trip even in-process results. A subclass can override equality
+        # and deepcopy, but its methods must never reach the postcondition.
+        output = json.loads(_json(result))
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:
+        return _Trial(f"target raised {type(exc).__name__}: {exc}")
+    return _judge(spec, case, output)
+
+
+class _CaseRandom(random.Random):
+    """Keep Random's stream and provide the templates' per-case mulberry32 draws."""
+
+    def below(self, n: int) -> int:
+        _integer(n, "n", 1)
+        mask = 0xFFFFFFFF
+        self.state32 = (self.state32 + 0x6D2B79F5) & mask
+        t = self.state32
+        t = ((t ^ (t >> 15)) * (t | 1)) & mask
+        t ^= (t + ((t ^ (t >> 7)) * (t | 61))) & mask
+        return ((t ^ (t >> 14)) & mask) % n
+
+
+def _generated(spec: ContractSpec, num_trials: int, seed: int):
+    rng = _CaseRandom(seed)
+    for index in range(num_trials):
+        rng.state32 = (seed + index * 0x9E3779B9) & 0xFFFFFFFF
+        yield spec.generate_case(rng, index)
 
 
 def _calibrate(
     spec: ContractSpec, num_trials: int, seed: int, min_valid_witnesses: int,
 ) -> tuple[int, dict[str, int]]:
-    rng = random.Random(seed)
+    for name, (case, expected) in spec.examples.items():
+        if not _valid(spec, case) or _judge(spec, case, json.loads(_json(expected))).clause:
+            raise WeakContractError(f"contract rejects example: {name}")
     witnesses = []
-    for index in range(num_trials):
-        case = spec.generate_case(rng, index)
+    for index, case in enumerate(_generated(spec, num_trials, seed)):
         if _valid(spec, case):
             witnesses.append((index, deepcopy(case)))
     if len(witnesses) < min_valid_witnesses:
@@ -269,7 +400,7 @@ def _calibrate(
     kills = {}
     for name, mutant in sorted(spec.mutants.items()):
         for index, case in witnesses:
-            if _trial(spec, mutant, case)[0] is not None:
+            if _trial(spec, mutant, case).rejected:
                 kills[name] = index
                 break
     survivors = sorted(spec.mutants.keys() - kills.keys())
@@ -283,21 +414,25 @@ def seal_contract(
     lock_path: str | Path = _DEFAULT_LOCK,
     *,
     contract_paths: Sequence[Path] = (),
-    num_trials: int = 250,
-    seed: int = 0,
-    min_valid_witnesses: int = 50,
+    num_trials: int | None = None,
+    seed: int | None = None,
+    min_valid_witnesses: int | None = None,
 ) -> SealManifest:
     """Record the first generated index exposing each defect. Publish only on success."""
+    spec = _spec(contract_module_or_path)
+    num_trials = spec.cases if num_trials is None else num_trials
+    seed = spec.seed if seed is None else seed
+    min_valid_witnesses = spec.min_valid_witnesses if min_valid_witnesses is None else min_valid_witnesses
     _integer(num_trials, "num_trials", 1)
     _integer(seed, "seed")
     _integer(min_valid_witnesses, "min_valid_witnesses", 1)
     lock = Path(lock_path)
-    spec = _spec(contract_module_or_path)
     source = _source(spec)
     base = source.parent if source else Path(".")
     paths = [*map(Path, contract_paths), *(base / p for p in spec.contract_files)]
     if source:
         paths.append(source)
+        paths.extend(sorted(_local_helpers(source)))
     if any(p.resolve() == lock.resolve() for p in paths):
         raise ValueError("the lock cannot overwrite a contract input")
     files = {os.path.relpath(p, lock.parent): digest for p, digest in _files(paths).items()}
@@ -308,21 +443,20 @@ def seal_contract(
         min_valid_witnesses=min_valid_witnesses, valid_witnesses=valid, mutant_kills=kills,
     )
     manifest = SealManifest(**body, seal_sha256=_digest(body))
-    lock.parent.mkdir(parents=True, exist_ok=True)
     _check_files(files, lock.parent)
-    with tempfile.NamedTemporaryFile(dir=lock.parent, delete=False, mode="w", encoding="utf-8") as temp:
-        temp.write(_json(manifest.to_dict()) + "\n")
-    Path(temp.name).replace(lock)
+    _write_json(lock, _json(manifest.to_dict()))
     return manifest
 
 
-def _check_lock(lock: Path, contract: Any) -> tuple[SealManifest, ContractSpec]:
+def _check_lock(lock: Path, contract: Any, pin: str | None) -> tuple[SealManifest, ContractSpec]:
     try:
         body = json.loads(lock.read_text(encoding="utf-8"))
         digest = body.pop("seal_sha256")
         if digest != _digest(body) or body["schema"] != _SCHEMA:
             raise ValueError("lock hash or schema mismatch")
         manifest = SealManifest(**body, seal_sha256=digest)
+        if pin is not None and manifest.seal_sha256 != pin:
+            raise ValueError("seal does not match the pinned SHA-256")
         _integer(manifest.seed, "seed")
         _integer(manifest.min_valid_witnesses, "min_valid_witnesses", 1)
         _integer(manifest.valid_witnesses, "valid_witnesses", manifest.min_valid_witnesses)
@@ -336,17 +470,22 @@ def _check_lock(lock: Path, contract: Any) -> tuple[SealManifest, ContractSpec]:
             raise ValueError("contract entrypoint mismatch")
         _check_files(manifest.file_hashes, lock.parent)
         # Do not run contract code until every sealed input has been checked.
+        if entry:
+            for helper in _local_helpers(lock.parent / entry):
+                if _relative(helper, lock) not in manifest.file_hashes:
+                    raise ValueError(f"unsealed local helper: {helper}")
         spec = _spec(contract)
+        base = spec.source_path.parent if spec.source_path else Path(".")
+        for path in spec.contract_files:
+            if _relative(base / path, lock) not in manifest.file_hashes:
+                raise ValueError(f"unsealed contract input: {path}")
         if (_identity(spec) != manifest.spec_sha256 or spec.contract_id != manifest.contract_id
                 or set(spec.mutants) != set(manifest.mutant_kills)):
             raise ValueError("contract identity mismatch")
-        # A function can depend on mutable state outside its bytecode, such
-        # as a bound method's receiver. Replay the original sensitivity test
-        # before attributing the recorded mutant kills to an in-memory spec.
-        if spec.source_path is None:
-            replay = _calibrate(spec, manifest.num_trials, manifest.seed, manifest.min_valid_witnesses)
-            if replay != (manifest.valid_witnesses, manifest.mutant_kills):
-                raise ValueError("contract calibration changed")
+        # Even unchanged source can depend on mutable external state.
+        replay = _calibrate(spec, manifest.num_trials, manifest.seed, manifest.min_valid_witnesses)
+        if replay != (manifest.valid_witnesses, manifest.mutant_kills):
+            raise ValueError("contract calibration changed")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
         raise ContractTamperError(f"invalid contract lock: {exc}") from exc
     return manifest, spec
@@ -367,6 +506,7 @@ _FOREIGN = re.compile(
     r"|(?P<string>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"
     r"|(?P<number>(?<!\w)-?\d[\d_]*(?:\.\d+)?(?:[eE][+-]?\d+)?)"
     r"|(?P<skip>\.\s*(?:skip|xfail)\s*\(|#\s*\[\s*ignore\b)"
+    r"|(?P<exit>\bprocess\s*\.\s*exit\b)"
 )
 
 
@@ -407,7 +547,22 @@ def _scan_python(source: str, report: Callable, check_literal: Callable) -> None
         for alias in node.names if alias.name in _SKIP and alias.asname
     }
     for node in ast.walk(tree):
-        if isinstance(node, ast.ExceptHandler) and _silent(node):
+        if isinstance(node, (ast.Name, ast.Attribute)) and _name(node) == "SystemExit":
+            report(node.lineno, "process_exit", "SystemExit")
+        elif isinstance(node, ast.Attribute) and isinstance(node.value, ast.Name):
+            access = f"{node.value.id}.{node.attr}"
+            if access in {"sys.exit", "os._exit"}:
+                report(node.lineno, "process_exit", access)
+            elif access == "sys.modules":
+                report(node.lineno, "module_tamper", access)
+        elif isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                access = f"{node.module}.{alias.name}"
+                if access in {"sys.exit", "os._exit", "builtins.SystemExit"}:
+                    report(node.lineno, "process_exit", access)
+                elif access == "sys.modules":
+                    report(node.lineno, "module_tamper", access)
+        elif isinstance(node, ast.ExceptHandler) and _silent(node):
             report(node.lineno, "silent_exception", "empty or broad return-only handler")
         elif isinstance(node, ast.Call) and _name(node.func) in skip_names:
             report(node.lineno, "test_skip", _name(node.func))
@@ -453,6 +608,8 @@ def scan_impl_escape_hatches(
                     report(line + text.count("\n", 0, match.start()), "suppression", match.group())
             elif token.lastgroup == "skip":
                 report(line, "test_skip", text)
+            elif token.lastgroup == "exit":
+                report(line, "process_exit", text)
             elif token.lastgroup == "number":
                 check_literal(line, text)
                 check_literal(line, text.replace("_", ""))
@@ -559,6 +716,7 @@ def shrink_counterexample(
 class VerificationBOM:
     contract_id: str
     seal_sha256: str
+    lock_sha256: str
     impl_hashes: dict[str, str]
     num_trials: int
     seed: int
@@ -576,13 +734,14 @@ class VerificationBOM:
 
 
 def _cases(spec: ContractSpec, num_trials: int, seed: int):
-    yield from spec.edge_cases
-    rng = random.Random(seed)
-    for index in range(num_trials):
-        yield spec.generate_case(rng, index)
+    # Only generated cases from the requested seed count toward coverage.
+    for case in spec.edge_cases:
+        yield False, case
+    for case in _generated(spec, num_trials, seed):
+        yield True, case
     for edge in (0, 1, 2**32 - 1):
         if seed != edge:
-            yield spec.generate_case(random.Random(edge), 0)
+            yield False, next(_generated(spec, 1, edge))
 
 
 def verify_contract(
@@ -590,17 +749,21 @@ def verify_contract(
     contract_module_or_path: Any,
     target_fn_or_cmd: Callable | Sequence[str] | str,
     impl_paths: Sequence[Path],
-    num_trials: int = 500,
-    seed: int = 0,
+    num_trials: int | None = 500,
+    seed: int | None = 0,
+    *,
+    pin: str | None = None,
 ) -> VerificationBOM:
     """Scan before loading a FILE:FUNCTION or starting a JSON target.
 
     For callables and compiled targets the caller supplies the source paths.
-    The mutant count refers to the validated seal's recorded kills.
+    Pass None for the trial count or seed to replay the corresponding sealed setting.
     """
+    manifest, spec = _check_lock(Path(lock_path), contract_module_or_path, pin)
+    num_trials = manifest.num_trials if num_trials is None else num_trials
+    seed = manifest.seed if seed is None else seed
     _integer(num_trials, "num_trials", 1)
     _integer(seed, "seed")
-    manifest, spec = _check_lock(Path(lock_path), contract_module_or_path)
     paths = list(map(Path, impl_paths))
     if not paths:
         raise ValueError("impl_paths must include implementation source")
@@ -610,6 +773,10 @@ def verify_contract(
         if not sep or not name.isidentifier():
             raise ValueError("expected FILE:FUNCTION")
         paths.append(Path(file))
+        target = SubprocessTarget([
+            sys.executable, "-I", "-B", "-c", _PYTHON_TARGET, file,
+            name, "1" if spec.unpack_args else "0",
+        ])
     elif not callable(target):
         target = SubprocessTarget(target)
     if isinstance(target, SubprocessTarget):
@@ -624,7 +791,8 @@ def verify_contract(
 
     def report(clause: str | None = None, case: Any = None, output: Any = None) -> VerificationBOM:
         body = dict(
-            contract_id=spec.contract_id, seal_sha256=manifest.seal_sha256, impl_hashes=hashes,
+            contract_id=spec.contract_id, seal_sha256=manifest.seal_sha256,
+            lock_sha256=manifest.seal_sha256, impl_hashes=hashes,
             num_trials=num_trials, seed=seed, passed=clause is None, valid_witnesses=valid,
             mutants_verified=len(manifest.mutant_kills), escape_hatches=findings,
             minimal_counterexample=case, violated_clause=clause, observed_output=output,
@@ -634,37 +802,40 @@ def verify_contract(
 
     if findings:
         return report("escape_hatches")
-    if isinstance(target, str):
-        target = getattr(_load(Path(file)), name)
-        if not callable(target):
-            raise ValueError("target must be callable")
+    for name, (case, expected) in spec.examples.items():
+        trial = _trial(spec, target, case)
+        if trial.clause or _json(trial.output) != _json(expected):
+            return report(trial.clause or f"example: {name}", case, trial.output)
 
-    for case in _cases(spec, num_trials, seed):
+    for requested, case in _cases(spec, num_trials, seed):
         if not _valid(spec, case):
             continue
-        valid += 1
-        clause, output = _trial(spec, target, case)
-        if clause is None:
+        if requested:
+            valid += 1
+        trial = _trial(spec, target, case)
+        if trial.clause is None:
             continue
 
         def still_fails(candidate: Any) -> bool:
-            nonlocal clause, output
+            nonlocal trial
             try:
                 valid_candidate = _valid(spec, candidate)
             except (ValueError, ArithmeticError):
                 return False
             if not valid_candidate:
                 return False
-            reason, observed = _trial(spec, target, candidate)
-            if reason is None:
+            observed = _trial(spec, target, candidate)
+            if observed.clause is None:
                 return False
-            clause, output = reason, observed
+            trial = observed
             return True
 
         minimal = shrink_counterexample(case, still_fails)
-        return report(clause, minimal, output)
-    if not valid:
-        raise ContractVacuityError("verification generated no valid witnesses")
+        return report(trial.clause, minimal, trial.output)
+    needed = min(manifest.min_valid_witnesses, max(1, num_trials // 4))
+    if valid < needed:
+        message = f"seed {seed} generated {valid} valid witnesses, need {needed}"
+        raise ContractVacuityError(message, report(message))
     _check_files(manifest.file_hashes, Path(lock_path).parent)
     _check_files(hashes)
     return report()
@@ -675,14 +846,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     commands = parser.add_subparsers(dest="command", required=True)
     seal = commands.add_parser("seal", help="test and seal a contract")
     verify = commands.add_parser("verify", help="verify an implementation against the lock")
-    for command, default in ((seal, 250), (verify, 500)):
+    for command in (seal, verify):
         command.add_argument("contract", type=Path)
         command.add_argument("--lock", "--lock-path", type=Path, default=Path(_DEFAULT_LOCK))
-        command.add_argument("--trials", "--num-trials", type=int, default=default)
-        command.add_argument("--seed", type=int, default=0)
-    seal.add_argument("--min-valid-witnesses", type=int, default=50)
+        command.add_argument("--trials", "--num-trials", "--cases", type=int)
+        command.add_argument("--seed", type=int)
+    seal.add_argument("--min-valid-witnesses", type=int)
     seal.add_argument("--contract-file", type=Path, action="append", default=[])
     verify.add_argument("--impl", type=Path, action="extend", nargs="+", required=True)
+    verify.add_argument("--pin", metavar="SEAL_SHA256", help="require the reviewer's seal digest")
+    verify.add_argument("--out", type=Path, metavar="VBOM_PATH", help="also write the JSON report here")
     verify.add_argument("--argv", action="store_true", help="send JSON as a final argument instead of stdin")
     targets = verify.add_mutually_exclusive_group(required=True)
     targets.add_argument("--target", metavar="FILE:FUNCTION")
@@ -694,12 +867,26 @@ def main(argv: Sequence[str] | None = None) -> int:
                 args.contract, args.lock, contract_paths=args.contract_file, num_trials=args.trials,
                 seed=args.seed, min_valid_witnesses=args.min_valid_witnesses,
             )
-            print(_json(manifest.to_dict()))
+            print(_json({**manifest.to_dict(), "lock_sha256": manifest.seal_sha256}))
             return 0
         target = args.target or SubprocessTarget(args.cmd, use_argv=args.argv)
-        bom = verify_contract(args.lock, args.contract, target, args.impl, args.trials, args.seed)
-        print(_json(bom.to_dict()))
-        return 0 if bom.passed else 1
+        try:
+            bom = verify_contract(args.lock, args.contract, target, args.impl, args.trials,
+                                  args.seed, pin=args.pin)
+            status = 0 if bom.passed else 1
+        except ContractVacuityError as exc:
+            if exc.bom is None:
+                raise
+            bom, status = exc.bom, 2
+        text = _json(bom.to_dict())
+        if args.out:
+            sealed = json.loads(args.lock.read_text(encoding="utf-8"))["file_hashes"]
+            inputs = [args.lock, *(args.lock.parent / name for name in sealed), *map(Path, bom.impl_hashes)]
+            if args.out.resolve() in {path.resolve() for path in inputs}:
+                raise ValueError("the report cannot overwrite a verification input")
+            _write_json(args.out, text)
+        print(text)
+        return status
     except (OSError, SyntaxError, AttributeError, TypeError, ValueError) as exc:
         print(_json({"error": type(exc).__name__, "message": str(exc)}), file=sys.stderr)
         return 2

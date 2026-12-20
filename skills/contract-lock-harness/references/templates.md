@@ -85,7 +85,8 @@ HATCHES = [
     ("empty-catch", r"catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*\{\s*\}\s*\)"),
     ("skip", r"\.skip\(|@pytest\.mark\.skip|@unittest\.skip|\bxit\(|\bxdescribe\(|#\[ignore\]"),
     ("suppression", r"@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|#\s*type:\s*ignore|#\s*noqa"),
-    ("exit", r"\bsys\.exit\(|\bos\._exit\(|\bprocess\.exit\("),
+    ("exit", r"\b(?:SystemExit|sys\.exit|os\._exit|process\.exit)\b"),
+    ("module-tamper", r"\bsys\.modules\b"),
     ("contract-import", r"""(?:from|import)\s+['"]?(?:\./)?contract(?:\.m?js)?\b"""),
 ]
 
@@ -121,15 +122,22 @@ def each_case(c, seed, n):
         yield i, c.generate_case(Rng(seed, i), i)
 
 
-def run(fn, x):
-    return fn(*copy.deepcopy(x))
-
-
-def fails(fn, c, x):
+def trial(fn, c, x):
+    """Only False is a concrete rejection. None means the trial itself failed."""
     try:
-        return not c.ensures(x, run(fn, x))
-    except Exception as exc:  # a crash is a failure, reported, never ignored
-        return repr(exc)
+        got = fn(*copy.deepcopy(x))
+        try:
+            got = json.loads(json.dumps(got, allow_nan=False))
+        except (TypeError, ValueError, OverflowError, RecursionError):
+            return None, f"non-JSON or non-finite output ({type(got).__name__})"
+        accepted = c.ensures(x, got)
+        if type(accepted) is not bool:
+            return None, "ensures must return a boolean"
+        return accepted, got
+    except KeyboardInterrupt:
+        raise
+    except BaseException as exc:
+        return None, f"trial raised {type(exc).__name__}"
 
 
 def smaller(v):
@@ -158,7 +166,7 @@ def shrink(x, fn, c):
         progress = False
         for cand in smaller(x):
             steps += 1
-            if c.requires(cand) and fails(fn, c, cand):
+            if c.requires(cand) and not trial(fn, c, cand)[0]:
                 x, progress = cand, True
                 break
     return x, steps
@@ -192,7 +200,8 @@ def seal(a):
     for name, (x, y) in getattr(c, "EXAMPLES", {}).items():
         if not (c.requires(x) and c.ensures(x, y)):
             problems.append(f"EXAMPLE_REJECTED: {name}")
-    kills = {name: next((i for i, x in valid if fails(m, c, x)), None) for name, m in c.MUTANTS.items()}
+    kills = {name: next((i for i, x in valid if trial(m, c, x)[0] is False), None)
+             for name, m in c.MUTANTS.items()}
     if not 3 <= len(kills) <= 5:
         problems.append(f"MUTANT_COUNT: {len(kills)} (need 3-5)")
     if any(k is None for k in kills.values()):
@@ -209,6 +218,14 @@ def seal(a):
     return 0
 
 
+def emit(a, vbom, code):
+    text = json.dumps(vbom, indent=2, allow_nan=False)
+    if a.out:
+        Path(a.out).write_text(text + "\n")
+    print(text)
+    return code
+
+
 def verify(a):
     contract = Path(a.contract)
     lock_path = Path(a.lock or contract.parent / ".contract-lock.json")
@@ -220,46 +237,46 @@ def verify(a):
         vbom["failures"].append("TAMPERED_CONTRACT: contract sha256 differs from the lock")
     if sha(__file__) != lock["harness_sha256"]:
         vbom["failures"].append("TAMPERED_HARNESS: lock.py sha256 differs from the lock")
+    n = lock["cases"] if a.cases is None else a.cases
+    if type(n) is not int or n < 1:
+        vbom["failures"].append("INVALID_CASES: expected a positive integer")
     if vbom["failures"]:  # refuse cold: never import code from a broken seal
-        print(json.dumps(vbom, indent=2))
-        return 2
+        return emit(a, vbom, 2)
     c = load(contract)
-    fn = getattr(load(a.impl), c.ENTRY)
     files = [a.impl, *a.extra]
     seed = lock["seed"] if a.seed is None else a.seed
-    n = a.cases or lock["cases"]
-    vbom.update(contract_sha256=lock["contract_sha256"], seed=seed, cases=n,
+    minimum = min(getattr(c, "MIN_WITNESSES", 50), max(1, n // 4))
+    vbom.update(contract_sha256=lock["contract_sha256"], seed=seed, cases=n, valid_cases=0,
                 implementation={f: sha(f) for f in files},
                 escape_hatches=scan(files, getattr(c, "FIXTURE_FORBIDDEN_LITERALS", ())),
                 counterexample=None)
     if vbom["escape_hatches"]:
         vbom["failures"].append("ESCAPE_HATCH")
+        return emit(a, vbom, 1)
+    fn = getattr(load(a.impl), c.ENTRY)
     for name, (x, y) in getattr(c, "EXAMPLES", {}).items():
-        if fails(fn, c, x) or run(fn, x) != y:
+        ok, got = trial(fn, c, x)
+        if not ok or got != y:
             vbom["failures"].append(f"EXAMPLE_FAILED: {name}")
     valid = 0
     for i, x in each_case(c, seed, n):
         if not c.requires(x):
             continue
         valid += 1
-        why = fails(fn, c, x)
-        if why:
+        ok, _ = trial(fn, c, x)
+        if not ok:
             small, steps = shrink(x, fn, c)
-            try:
-                got = run(fn, small)
-            except Exception as exc:
-                got = repr(exc)
+            accepted, got = trial(fn, c, small)
             vbom["counterexample"] = {"case": i, "input": x, "shrunk": small, "got": got,
-                                      "shrink_steps": steps, "error": why if isinstance(why, str) else None}
+                                      "shrink_steps": steps, "error": got if accepted is None else None}
             vbom["failures"].append("COUNTEREXAMPLE")
             break
     vbom["valid_cases"] = valid
+    if vbom["counterexample"] is None and valid < minimum:
+        vbom["failures"].append(f"VACUOUS: seed {seed} yielded {valid} valid cases, need {minimum}")
+        return emit(a, vbom, 2)
     vbom["passed"] = not vbom["failures"]
-    text = json.dumps(vbom, indent=2, default=list)
-    if a.out:
-        Path(a.out).write_text(text + "\n")
-    print(text)
-    return 0 if vbom["passed"] else 1
+    return emit(a, vbom, 0 if vbom["passed"] else 1)
 
 
 def cases(a):
@@ -374,7 +391,8 @@ const HATCHES = [
   ["empty-catch", /catch\s*(\([^)]*\))?\s*\{\s*\}|\.catch\(\s*\(\s*\w*\s*\)\s*=>\s*\{\s*\}\s*\)/g],
   ["skip", /\.skip\(|@pytest\.mark\.skip|@unittest\.skip|\bxit\(|\bxdescribe\(|#\[ignore\]/g],
   ["suppression", /@ts-ignore|@ts-expect-error|@ts-nocheck|eslint-disable|#\s*type:\s*ignore|#\s*noqa/g],
-  ["exit", /\bsys\.exit\(|\bos\._exit\(|\bprocess\.exit\(/g],
+  ["exit", /\b(?:SystemExit|sys\.exit|os\._exit|process\.exit)\b/g],
+  ["module-tamper", /\bsys\.modules\b/g],
   ["contract-import", /(?:from|import)\s+['"]?(?:\.\/)?contract(?:\.m?js)?\b/g],
 ];
 
@@ -393,15 +411,32 @@ class Rng { // mulberry32; same stream as lock.py and tests/contract_lock.rs
 const sha = (p) => createHash("sha256").update(readFileSync(p)).digest("hex");
 const load = (p) => import(pathToFileURL(resolve(p)).href);
 const clone = (x) => JSON.parse(JSON.stringify(x));
-const run = (fn, x) => fn(...clone(x));
 const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const lineOf = (src, at) => src.slice(0, at).split("\n").length;
 const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 function* eachCase(c, seed, n) { for (let i = 0; i < n; i++) yield [i, c.generate_case(new Rng(seed, i), i)]; }
 
-function fails(fn, c, x) {
-  try { return !c.ensures(x, run(fn, x)); } catch (err) { return String(err); } // a crash is a failure
+function finiteJSON(_key, value) {
+  const nonPlain = value !== null && typeof value === "object" && !Array.isArray(value) &&
+    ![Object.prototype, null].includes(Object.getPrototypeOf(value));
+  if (nonPlain || (typeof value === "number" && !Number.isFinite(value)) ||
+      ["bigint", "undefined", "function", "symbol"].includes(typeof value)) {
+    throw new TypeError("non-JSON or non-finite value");
+  }
+  return value;
+}
+
+// Only false is a concrete rejection. null means the trial itself failed.
+function trial(fn, c, x) {
+  try {
+    let got = fn(...clone(x));
+    try { got = JSON.parse(JSON.stringify(got, finiteJSON)); }
+    catch { return [null, "non-JSON or non-finite output (" + typeof got + ")"]; }
+    const accepted = c.ensures(x, got);
+    if (typeof accepted !== "boolean") return [null, "ensures must return a boolean"];
+    return [accepted, got];
+  } catch { return [null, "implementation or ensures threw"]; }
 }
 
 // Candidates strictly smaller than v. The top-level argument list keeps arity; nested arrays lose chunks.
@@ -424,7 +459,7 @@ function shrink(x, fn, c) {
     progress = false;
     for (const cand of smaller(x, true)) {
       steps++;
-      if (c.requires(cand) && fails(fn, c, cand)) { x = cand; progress = true; break; }
+      if (c.requires(cand) && !trial(fn, c, cand)[0]) { x = cand; progress = true; break; }
     }
   }
   return [x, steps];
@@ -449,7 +484,8 @@ async function seal(a) {
   const problems = [];
   if (valid.length < (c.MIN_WITNESSES ?? 50)) problems.push(`VACUOUS: ${valid.length} of ${n} generated cases satisfy requires`);
   for (const [name, [x, y]] of Object.entries(c.EXAMPLES ?? {})) if (!(c.requires(x) && c.ensures(x, y))) problems.push(`EXAMPLE_REJECTED: ${name}`);
-  const kills = Object.fromEntries(Object.entries(c.MUTANTS).map(([name, m]) => [name, valid.find(([, x]) => fails(m, c, x))?.[0] ?? null]));
+  const kills = Object.fromEntries(Object.entries(c.MUTANTS).map(([name, m]) =>
+    [name, valid.find(([, x]) => trial(m, c, x)[0] === false)?.[0] ?? null]));
   const count = Object.keys(kills).length;
   if (count < 3 || count > 5) problems.push(`MUTANT_COUNT: ${count} (need 3-5)`);
   const survivors = Object.keys(kills).filter((k) => kills[k] === null);
@@ -463,6 +499,13 @@ async function seal(a) {
   return 0;
 }
 
+function emit(a, vbom, code) {
+  const text = JSON.stringify(vbom, finiteJSON, 2);
+  if (a.out) writeFileSync(a.out, text + "\n");
+  console.log(text);
+  return code;
+}
+
 async function verify(a) {
   const lockPath = a.lock ?? join(dirname(a.contract), ".contract-lock.json");
   const vbom = { passed: false, failures: [], contract: a.contract, lock_sha256: sha(lockPath) };
@@ -470,40 +513,44 @@ async function verify(a) {
   if (vbom.lock_sha256 !== a.pin) vbom.failures.push("TAMPERED_LOCK: .contract-lock.json does not match the pinned sha256");
   if (sha(a.contract) !== lock.contract_sha256) vbom.failures.push("TAMPERED_CONTRACT: contract sha256 differs from the lock");
   if (sha(fileURLToPath(import.meta.url)) !== lock.harness_sha256) vbom.failures.push("TAMPERED_HARNESS: lock.mjs sha256 differs from the lock");
-  if (vbom.failures.length) { console.log(JSON.stringify(vbom, null, 2)); return 2; } // refuse cold
-  const c = await load(a.contract);
-  const fn = (await load(a.impl))[c.ENTRY];
-  const files = [a.impl, ...a.extra];
   const seed = a.seed ?? lock.seed, n = a.cases ?? lock.cases;
-  Object.assign(vbom, { contract_sha256: lock.contract_sha256, seed, cases: n,
+  if (!Number.isSafeInteger(n) || n < 1) vbom.failures.push("INVALID_CASES: expected a positive integer");
+  if (!Number.isSafeInteger(seed)) vbom.failures.push("INVALID_SEED: expected an integer");
+  if (vbom.failures.length) return emit(a, vbom, 2); // refuse cold
+  const c = await load(a.contract);
+  const files = [a.impl, ...a.extra];
+  const minimum = Math.min(c.MIN_WITNESSES ?? 50, Math.max(1, Math.floor(n / 4)));
+  Object.assign(vbom, { contract_sha256: lock.contract_sha256, seed, cases: n, valid_cases: 0,
     implementation: Object.fromEntries(files.map((f) => [f, sha(f)])),
     escape_hatches: scan(files, c.FIXTURE_FORBIDDEN_LITERALS ?? []), counterexample: null });
-  if (vbom.escape_hatches.length) vbom.failures.push("ESCAPE_HATCH");
+  if (vbom.escape_hatches.length) {
+    vbom.failures.push("ESCAPE_HATCH");
+    return emit(a, vbom, 1);
+  }
+  const fn = (await load(a.impl))[c.ENTRY];
   for (const [name, [x, y]] of Object.entries(c.EXAMPLES ?? {})) {
-    let ok = false;
-    try { ok = same(run(fn, x), y); } catch (err) { ok = false; }
-    if (!ok) vbom.failures.push(`EXAMPLE_FAILED: ${name}`);
+    const [ok, got] = trial(fn, c, x);
+    if (!ok || !same(got, y)) vbom.failures.push(`EXAMPLE_FAILED: ${name}`);
   }
   let valid = 0;
   for (const [i, x] of eachCase(c, seed, n)) {
     if (!c.requires(x)) continue;
     valid++;
-    const why = fails(fn, c, x);
-    if (why) {
+    if (!trial(fn, c, x)[0]) {
       const [small, steps] = shrink(x, fn, c);
-      let got;
-      try { got = run(fn, small); } catch (err) { got = String(err); }
-      vbom.counterexample = { case: i, input: x, shrunk: small, got, shrink_steps: steps, error: typeof why === "string" ? why : null };
+      const [accepted, got] = trial(fn, c, small);
+      vbom.counterexample = { case: i, input: x, shrunk: small, got, shrink_steps: steps, error: accepted === null ? got : null };
       vbom.failures.push("COUNTEREXAMPLE");
       break;
     }
   }
   vbom.valid_cases = valid;
+  if (vbom.counterexample === null && valid < minimum) {
+    vbom.failures.push(`VACUOUS: seed ${seed} yielded ${valid} valid cases, need ${minimum}`);
+    return emit(a, vbom, 2);
+  }
   vbom.passed = vbom.failures.length === 0;
-  const text = JSON.stringify(vbom, null, 2);
-  if (a.out) writeFileSync(a.out, text + "\n");
-  console.log(text);
-  return vbom.passed ? 0 : 1;
+  return emit(a, vbom, vbom.passed ? 0 : 1);
 }
 
 async function cases(a) {
@@ -595,7 +642,7 @@ fn ensures(x: &Case, y: &[bool]) -> bool {
     let (ts, limit, window) = x;
     y.len() == ts.len()
         && (0..ts.len()).all(|i| {
-            let live = (0..i).filter(|&j| y[j] && ts[j] + window > ts[i]).count() as u32;
+            let live = (0..i).filter(|&j| y[j] && ts[i] - ts[j] < *window).count() as u32;
             y[i] == (live < *limit)
         })
 }
@@ -615,9 +662,9 @@ fn planted(x: &Case, edge: bool, slack: u32, count_rejected: bool) -> Vec<bool> 
     let mut out: Vec<bool> = Vec::new();
     for i in 0..ts.len() {
         let live = (0..i)
-            .filter(|&j| (out[j] || count_rejected) && if edge { ts[j] + window >= ts[i] } else { ts[j] + window > ts[i] })
+            .filter(|&j| (out[j] || count_rejected) && if edge { ts[i] - ts[j] <= *window } else { ts[i] - ts[j] < *window })
             .count() as u32;
-        out.push(live < limit + slack);
+        out.push(live < limit.saturating_add(slack));
     }
     out
 }
@@ -681,7 +728,11 @@ fn shrink(mut x: Case, f: Admit) -> (Case, u32) {
 }
 
 fn env_u32(name: &str, default: u32) -> u32 {
-    std::env::var(name).ok().and_then(|v| v.parse().ok()).unwrap_or(default)
+    match std::env::var(name) {
+        Ok(v) => v.parse().unwrap_or_else(|_| panic!("INVALID_{}: expected u32", name)),
+        Err(std::env::VarError::NotPresent) => default,
+        Err(err) => panic!("INVALID_{}: {}", name, err),
+    }
 }
 
 #[test]
@@ -690,8 +741,19 @@ fn seal_gates() {
     assert!(valid.len() >= MIN_WITNESSES, "VACUOUS: {} of {} cases satisfy requires", valid.len(), CASES);
     assert!(ensures(&(vec![0, 0, 1, 2], 2, 2), &[true, true, false, true]), "EXAMPLE_REJECTED: rl-edge-01");
     for &(name, m) in MUTANTS.iter() {
-        assert!(valid.iter().any(|x| fails(m, x)), "MUTANT_SURVIVED: {}", name);
+        assert!(valid.iter().any(|x| !ensures(x, &m(x))), "MUTANT_SURVIVED: {}", name);
     }
+}
+
+#[test]
+fn max_timestamp_boundary() {
+    let x = (vec![u32::MAX - 2, u32::MAX, u32::MAX], 1, 2);
+    let expected = vec![true, true, false];
+    assert!(requires(&x) && ensures(&x, &expected));
+    assert_eq!(admit(&x.0, x.1, x.2), expected);
+    assert_eq!(planted(&x, false, 0, false), expected);
+    assert_eq!(window_edge_inclusive(&x), vec![true, false, false]);
+    assert_eq!(limit_off_by_one(&(x.0, u32::MAX, 2)), vec![true, true, true]);
 }
 
 #[test]
@@ -705,13 +767,19 @@ fn no_escape_hatches() {
 fn sweep_with_shrunk_counterexample() {
     let imp: Admit = |x| admit(&x.0, x.1, x.2);
     let (seed, cases) = (env_u32("CONTRACT_SEED", SEED), env_u32("CONTRACT_CASES", CASES));
+    assert!(cases >= 1, "INVALID_CASES: expected a positive integer");
+    let minimum = MIN_WITNESSES.min((cases as usize / 4).max(1));
+    let mut valid = 0;
     for i in 0..cases {
         let x = generate_case(&mut Rng::new(seed, i), i);
-        if requires(&x) && fails(imp, &x) {
+        if !requires(&x) { continue; }
+        valid += 1;
+        if fails(imp, &x) {
             let (small, steps) = shrink(x.clone(), imp);
             panic!("COUNTEREXAMPLE seed {} case {}: {:?} shrunk in {} steps to {:?}", seed, i, x, steps, small);
         }
     }
+    assert!(valid >= minimum, "VACUOUS: seed {} yielded {} valid cases, need {}", seed, valid, minimum);
 }
 ```
 

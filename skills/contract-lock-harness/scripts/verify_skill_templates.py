@@ -5,12 +5,13 @@
 
 Runs the Python and Node pairs from references/templates.md in a temporary directory:
 seal gates (3/3 mutants killed, vacuous requires refused), tamper refusal, escape-hatch scan,
-counterexample shrinking, a clean 500-case sweep and cross-language case parity.
+counterexample shrinking, strict JSON diagnostics, requested-seed witness counts and cross-language case parity.
 The Rust template runs only when `cargo` is on PATH; otherwise it is reported as not run.
 """
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -21,6 +22,8 @@ from pathlib import Path
 SKILL = Path(__file__).resolve().parents[1]
 TEMPLATES = SKILL / "references" / "templates.md"
 MINIMAL = [[0, 0], 1, 1]  # smallest input where admitting limit + 1 requests is visible
+# seed, cases, valid, minimum. Exercise the same generated inputs in all three languages.
+SWEEPS = [(7331, 1, 1, 1), (4, 1, 0, 1), (539, 8, 1, 2)]
 CHECKS: list[str] = []
 
 
@@ -40,10 +43,14 @@ def blocks() -> dict[str, str]:
     return found
 
 
+def reject_constant(value: str) -> None:
+    raise ValueError(f"non-finite number in JSON: {value}")
+
+
 def run(cmd: list[str], cwd: Path) -> tuple[int, dict | list | None, str]:
     proc = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=300)
     try:
-        data = json.loads(proc.stdout) if proc.stdout.strip() else None
+        data = json.loads(proc.stdout, parse_constant=reject_constant) if proc.stdout.strip() else None
     except json.JSONDecodeError:
         data = None
     return proc.returncode, data, proc.stdout + proc.stderr
@@ -72,6 +79,9 @@ def exercise(lang: str, t: dict[str, str], root: Path) -> dict:
         marker_impl = "open('IMPORTED', 'w').write('impl ran')\n" + t["rate_limit.py"]
         vacuous = {"contract_vacuous.py": t[contract] + "\nrequires = lambda x: False\n"}
         weakened = t[contract] + "\nensures = lambda x, y: True\n"
+        crashing = t[contract] + "\nMUTANTS['crash'] = lambda *x: 1/0\n"
+        bad_outputs = ["1j", "float('nan')", "[float('inf')]"]
+        exits = "raise SystemExit(0)\n"
         benign = t[contract] + "\n# reworded by the builder\n"
         extra_hatch = None
     else:
@@ -83,6 +93,9 @@ def exercise(lang: str, t: dict[str, str], root: Path) -> dict:
         vacuous = {"contract_vacuous.mjs": "export * from \"./contract.mjs\";\nexport function requires() { return false; }\n"}
         weakened = t[contract].replace("export function ensures(", "export function ensures_strict(") + \
             "\nexport function ensures() { return true; }\n"
+        crashing = t[contract] + '\nMUTANTS.crash = () => { throw new Error("crash"); };\n'
+        bad_outputs = ["1n", "NaN", "[Infinity]", "undefined", "new Map()"]
+        exits = "process.exit(0);\n"
         benign = t[contract] + "\n// reworded by the builder\n"
         extra_hatch = "it.skip(\"slow window case\", () => {});\n"
     tag = f"[{lang}]"
@@ -107,6 +120,10 @@ def exercise(lang: str, t: dict[str, str], root: Path) -> dict:
     w = stage(root, f"{lang}-weakened", {**base, contract: weakened})
     code, _, out = run([*cli, "seal", contract], w)
     check(code == 2 and "MUTANT_SURVIVED" in out, f"{tag} weakened ensures fails the mutant gate", out)
+    w = stage(root, f"{lang}-crash", {**base, contract: crashing})
+    code, _, out = run([*cli, "seal", contract], w)
+    check(code == 2 and "MUTANT_SURVIVED" in out and "crash" in out and not (w / ".contract-lock.json").exists(),
+          f"{tag} a mutant that only crashes cannot count as killed", out)
 
     # Step 4: a correct implementation passes 500 seeded trials and a fresh seed.
     code, vbom, out = run([*cli, "verify", contract, f"rate_limit.{ext}", "--pin", pin, "--cases", "500"], d)
@@ -115,6 +132,29 @@ def exercise(lang: str, t: dict[str, str], root: Path) -> dict:
           f"{tag} correct implementation passes 500 seeded trials", out)
     code, vbom, out = run([*cli, "verify", contract, f"rate_limit.{ext}", "--pin", pin, "--seed", "424242"], d)
     check(code == 0 and vbom["passed"] and vbom["seed"] == 424242, f"{tag} correct implementation passes a fresh seed", out)
+
+    verify = [*cli, "verify", contract, f"rate_limit.{ext}", "--pin", pin]
+    for n in ("0", "-1"):
+        code, vbom, out = run([*verify, "--cases", n], d)
+        check(code == 2 and not vbom["passed"] and "INVALID_CASES" in out, f"{tag} refuses --cases {n}", out)
+    for seed, n, valid, minimum in SWEEPS:
+        code, vbom, out = run([*verify, "--seed", str(seed), "--cases", str(n)], d)
+        enough = valid >= minimum
+        check(code == (0 if enough else 2) and vbom["passed"] == enough and vbom["valid_cases"] == valid
+              and (enough or f"VACUOUS: seed {seed} yielded {valid} valid cases, need {minimum}" in out),
+              f"{tag} seed {seed} yields {valid}/{n} legal cases, needs {minimum}", out)
+
+    # Unsupported values must fail even in nested outputs. Both report streams must be strict JSON.
+    for k, expr in enumerate(bad_outputs):
+        bad = f"def admit(*x): return {expr}\n" if lang == "python" else f"export function admit() {{ return {expr}; }}\n"
+        (d / f"invalid.{ext}").write_text(bad)
+        report = f"invalid-{k}.json"
+        code, vbom, out = run([*cli, "verify", contract, f"invalid.{ext}", "--pin", pin, "--out", report], d)
+        cx = (vbom or {}).get("counterexample") or {}
+        check(code == 1 and vbom and not vbom["passed"] and "COUNTEREXAMPLE" in vbom["failures"]
+              and isinstance(cx.get("got"), str) and "non-JSON" in (cx.get("error") or "")
+              and json.loads((d / report).read_text(), parse_constant=reject_constant) == vbom,
+              f"{tag} {expr} yields a diagnostic and a valid JSON report", out)
 
     # A buggy implementation yields a counterexample shrunk to the minimal input.
     (d / f"buggy.{ext}").write_text(buggy)
@@ -125,6 +165,10 @@ def exercise(lang: str, t: dict[str, str], root: Path) -> dict:
     check(len(json.dumps(cx["input"])) >= len(json.dumps(cx["shrunk"])), f"{tag} shrunk input is no larger than the original")
 
     # Escape hatches are flagged even when the output is right.
+    (d / f"exit.{ext}").write_text(exits)
+    code, vbom, out = run([*cli, "verify", contract, f"exit.{ext}", "--pin", pin], d)
+    check(code == 1 and vbom["valid_cases"] == 0 and any(h["kind"] == "exit" for h in vbom["escape_hatches"]),
+          f"{tag} direct process exit flagged before import", out)
     (d / f"swallowed.{ext}").write_text(swallowed)
     code, vbom, out = run([*cli, "verify", contract, f"swallowed.{ext}", "--pin", pin], d)
     kinds = {h["kind"] for h in (vbom or {}).get("escape_hatches", [])}
@@ -190,17 +234,32 @@ def rust(t: dict[str, str], root: Path) -> str:
         "src/lib.rs": "pub fn admit(ts: &[u32], limit: u32, window: u32) -> Vec<bool> {\n"
                       "    let mut out: Vec<bool> = Vec::new();\n"
                       "    for i in 0..ts.len() {\n"
-                      "        let live = (0..i).filter(|&j| out[j] && ts[j] + window > ts[i]).count() as u32;\n"
+                      "        let live = (0..i).filter(|&j| out[j] && ts[i] - ts[j] < window).count() as u32;\n"
                       "        out.push(live < limit);\n    }\n    out\n}\n",
         "tests/contract_lock.rs": t["tests/contract_lock.rs"],
     })
-    proc = subprocess.run([cargo, "test", "--quiet", "--test", "contract_lock"], cwd=d, capture_output=True, text=True, timeout=600)
-    check(proc.returncode == 0, "[rust] cargo test --test contract_lock passes", proc.stdout + proc.stderr)
+
+    def test(**overrides: str) -> tuple[int, str]:
+        env = {k: v for k, v in os.environ.items() if k not in ("CONTRACT_SEED", "CONTRACT_CASES")}
+        proc = subprocess.run([cargo, "test", "--test", "contract_lock"], cwd=d, env={**env, **overrides},
+                              capture_output=True, text=True, timeout=600)
+        return proc.returncode, proc.stdout + proc.stderr
+
+    code, out = test()
+    check(code == 0 and "max_timestamp_boundary ... ok" in out,
+          "[rust] cargo test --test contract_lock passes including repeated u32::MAX timestamps", out)
+    for n in ("0", "-1"):
+        code, out = test(CONTRACT_CASES=n)
+        check(code != 0 and "INVALID_" in out, f"[rust] refuses CONTRACT_CASES={n}", out)
+    for seed, n, valid, minimum in SWEEPS:
+        code, out = test(CONTRACT_SEED=str(seed), CONTRACT_CASES=str(n))
+        check(code == 0 if valid >= minimum else
+              code != 0 and f"VACUOUS: seed {seed} yielded {valid} valid cases, need {minimum}" in out,
+              f"[rust] seed {seed} yields {valid}/{n} legal cases, needs {minimum}", out)
     lib = d / "src" / "lib.rs"
     lib.write_text(lib.read_text().replace("live < limit", "live <= limit"))
-    proc = subprocess.run([cargo, "test", "--quiet", "--test", "contract_lock"], cwd=d, capture_output=True, text=True, timeout=600)
-    check(proc.returncode != 0 and "([0, 0], 1, 1)" in proc.stdout + proc.stderr,
-          "[rust] buggy implementation shrinks to ([0, 0], 1, 1)", proc.stdout + proc.stderr)
+    code, out = test()
+    check(code != 0 and "([0, 0], 1, 1)" in out, "[rust] buggy implementation shrinks to ([0, 0], 1, 1)", out)
     return "rust template ran"
 
 

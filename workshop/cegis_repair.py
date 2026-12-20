@@ -102,10 +102,10 @@ class VerifiedEdgePolicy:
         return _json(self.to_dict())
 
     @classmethod
-    def from_dict(cls, payload: Mapping) -> VerifiedEdgePolicy:
+    def from_dict(cls, payload: Mapping, *, max_cells: int = 200_000) -> VerifiedEdgePolicy:
         if len(_json(payload)) >= MAX_EDGE_BYTES:
             raise ValueError("edge policy exceeds the 15 KB budget")
-        space = CellSpace.from_dict(payload["space"])
+        space = CellSpace.from_dict(payload["space"], max_cells=max_cells)
         cert = PolicyProofCertificate.from_dict(payload["certificate"])
         if "ranks_zlib" in payload:
             if "base" in payload or "guards" in payload:
@@ -128,8 +128,8 @@ class VerifiedEdgePolicy:
         return cls(space, tuple(base), tuple(guards), cert)
 
     @classmethod
-    def from_json(cls, text: str) -> VerifiedEdgePolicy:
-        return cls.from_dict(json.loads(text))
+    def from_json(cls, text: str, *, max_cells: int = 200_000) -> VerifiedEdgePolicy:
+        return cls.from_dict(json.loads(text), max_cells=max_cells)
 
 
 @dataclass(frozen=True)
@@ -237,9 +237,7 @@ def _trainer(candidate: Any) -> Callable | None:
         first = next(iter(inspect.signature(candidate).parameters), None)
     except (TypeError, ValueError):
         first = None
-    if getattr(candidate, "__name__", "") == "fit" or first in {
-        "records", "train_records", "rows", "samples", "examples", "training_data", "data",
-    }:
+    if getattr(candidate, "__name__", "") == "fit" or first in {"records", "train_records"}:
         return candidate
     return None
 
@@ -258,8 +256,8 @@ def cegis_repair_policy(
     """Prove the initial candidate and re-prove after at most max_rounds repairs.
 
     Pass a policy taking one cell, a learner exposing fit(records), or a
-    function named fit or taking records, train_records, rows, samples,
-    examples, training_data or data. Trainers receive copies of the original
+    function named fit or taking records or train_records as the first
+    parameter. Trainers receive copies of the original
     records and synthetic {"features": cell, "action": label, "synthetic": True}
     records. An explicit fit method removes ambiguity between unary callbacks.
     If no fallback is supplied, choose a permitted rank during propagation.
@@ -269,43 +267,63 @@ def cegis_repair_policy(
     if isinstance(action_order, (str, bytes)) or not action_order:
         raise ValueError("expected a nonempty action order")
     order, specs = tuple(action_order), tuple(monotone_specs)
-    ranks = {name: rank for rank, name in enumerate(order)}
     fit = _trainer(base_learner_or_policy)
-    history = []
     synthetic = []
-    guards: dict[int, str] = {}
-    for round_number in range(max_rounds + 1):
-        policy = fit(deepcopy([*train_records, *synthetic])) if fit else base_learner_or_policy
-        if not callable(policy):
-            raise TypeError("fit(records) must return a callable policy")
-        base = []
-        current = []
+    guards: dict[int, int] = {}
 
-        def candidate(x: Cell) -> str:
-            action = policy(x.copy())
-            base.append(action)
-            if type(action) is not str or action not in ranks:
-                return action  # Expose invalid learner outputs to the prover.
-            chosen = guards.get(cell_space.index_of(x), action)
-            current.append(ranks[chosen])
-            return chosen
-
-        cert = prove_policy(candidate, cell_space, action_order=order, monotone_specs=specs,
+    def prove(fn: Policy) -> PolicyProofCertificate:
+        return prove_policy(fn, cell_space, action_order=order, monotone_specs=specs,
                             tier0_invariant=tier0_invariant)
-        history.append(cert)
-        if cert.verified:
-            table = tuple(ranks[action] for action in base)
-            changes = tuple((i, rank) for i, rank in enumerate(current) if rank != table[i])
-            edge = VerifiedEdgePolicy(cell_space, table, changes, cert)
-            return CEGISResult(edge, tuple(history), tuple(synthetic))
-        if not cert.totality_ok or round_number == max_rounds:
+
+    def fit_and_prove() -> tuple[PolicyProofCertificate, list[int]]:
+        policy = base_learner_or_policy
+        if fit is not None:
+            policy = fit(deepcopy([*train_records, *synthetic]))
+            if not callable(policy):
+                raise TypeError("fit(records) must return a callable policy")
+        actions = []
+
+        def observe(x: Cell) -> str:
+            action = policy(x)
+            actions.append(action)
+            return action
+
+        # Freeze the exact outputs seen by the prover, without calling the
+        # model again during export or shipping the model's Python callbacks.
+        cert = prove(observe)
+        ranks = {name: rank for rank, name in enumerate(order)}
+        return cert, [ranks[a] for a in actions] if cert.totality_ok else []
+
+    cert, base = fit_and_prove()
+    history = [cert]
+    current = base
+    for _ in range(max_rounds):
+        if cert.verified or not cert.totality_ok:
             break
         repaired = _repair_ranks(cell_space, cert, current, tier0_invariant, tier0_safe_fallback)
         if repaired is None or repaired == current:
             break
         for i, rank in enumerate(repaired):
             if rank != current[i]:
-                guards[i] = order[rank]
+                guards[i] = rank
                 synthetic.append({"features": cell_space.cell_at(i), "action": order[rank],
                                   "synthetic": True})
-    return CEGISResult(None, tuple(history), tuple(synthetic))
+        if fit is not None:
+            cert, base = fit_and_prove()
+            # A refit can resolve an inversion by changing the other endpoint.
+            # Discard obsolete overrides when the new model proves on its own.
+            if cert.verified or not cert.totality_ok:
+                current = base
+                history.append(cert)
+                break
+        current = base.copy()
+        for i, rank in guards.items():
+            current[i] = rank
+        cert = prove(lambda x: order[current[cell_space.index_of(x)]])
+        history.append(cert)
+
+    edge = None
+    if cert.verified:
+        changes = tuple((i, rank) for i, rank in enumerate(current) if rank != base[i])
+        edge = VerifiedEdgePolicy(cell_space, tuple(base), changes, cert)
+    return CEGISResult(edge, tuple(history), tuple(synthetic))

@@ -13,6 +13,9 @@ import sys
 import tempfile
 import unittest
 
+from tests.test_domain_neutrality import (
+    REPO_ROOT, _REPO_WIDE_ENCODED_WORDS, _V6_EXTRA_ENCODED_WORDS, _compile_word_regex,
+)
 from workshop.cegis_repair import VerifiedEdgePolicy, cegis_repair_policy
 from workshop.contract_lock import (
     ContractSpec, ContractTamperError, ContractVacuityError, SubprocessTarget,
@@ -53,6 +56,15 @@ def digest(data, key):
     del fields[key]
     raw = json.dumps(fields, sort_keys=True, separators=(",", ":"), allow_nan=False)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+class DomainTests(unittest.TestCase):
+    def test_strict_vocabulary(self):
+        pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+        for path in (Path(__file__), REPO_ROOT / "workshop/contract_lock.py",
+                     REPO_ROOT / "workshop/rule_prover.py", REPO_ROOT / "workshop/cegis_repair.py"):
+            with self.subTest(path.name):
+                self.assertIsNone(pattern.search(path.read_text(encoding="utf-8")))
 
 
 class ContractTests(unittest.TestCase):
@@ -118,6 +130,23 @@ class ContractTests(unittest.TestCase):
             verify_contract(self.lock, spec, lambda x: x, [self.impl], num_trials=2)
         with self.assertRaises(ContractTamperError):
             verify_contract(self.lock, replace(spec, ensures=lambda x, y: True), successor, [self.impl])
+
+    def test_fileless_mutants_remain_binding_after_sealing(self):
+        class Offset:
+            delta = 1
+
+            def correct(self, x, y):
+                return x + self.delta == y
+
+        rule = Offset()
+        spec = ContractSpec("offset", lambda x: True, rule.correct, lambda rng, i: i,
+                            {"identity": lambda x: x})
+        seal_contract(spec, self.lock)
+        rule.delta = 0
+        with self.assertRaises(ContractTamperError):
+            verify_contract(self.lock, spec, lambda x: x, [self.impl])
+        with self.assertRaises(TypeError):
+            del spec.mutants["identity"]
 
     def test_changed_missing_or_replaced_input_rejected_before_execution(self):
         extra = self.root / "limits.json"
@@ -306,6 +335,8 @@ class FiniteProofTests(unittest.TestCase):
         self.assertEqual(FeatureAxis.numeric("x", 2, 2).values, (2,))
         close = math.nextafter(1.0, math.inf)
         self.assertEqual(FeatureAxis.numeric("x", 1.0, close).values, (1.0, close))
+        large = 2 ** 54
+        self.assertEqual(FeatureAxis.numeric("x", large, large + 2).values, (large, large + 1, large + 2))
         axis = FeatureAxis.numeric("x", -1e308, 1e308, [0, 0, 1e308])
         self.assertEqual(axis.values, (-1e308, -5e307, 0, 5e307, 1e308))
         with self.assertRaises(CellSpaceOverflowError):
@@ -455,6 +486,27 @@ class RepairTests(unittest.TestCase):
         repeated = cegis_repair_policy(Learner(), original, self.space, action_order=ORDER,
                                        monotone_specs=self.specs)
         self.assertEqual(repeated, result)
+
+    def test_data_is_a_policy_argument_and_valid_refit_needs_no_overrides(self):
+        def policy(data):
+            return "ALLOW" if data["busy"] else "STOP"
+
+        self.assertTrue(self.repair(policy).verified)
+
+        def fit(records):
+            return (lambda x: "ALLOW") if records else policy
+
+        result = self.repair(fit)
+        self.assertEqual(result.rounds, 1)
+        self.assertEqual(result.policy.guards, ())
+        self.assertEqual(set(map(result.policy, self.space)), {"ALLOW"})
+
+    def test_caller_controls_reload_cell_budget(self):
+        result = self.repair(lambda x: "ALLOW")
+        text = result.policy.to_json()
+        with self.assertRaises(CellSpaceOverflowError):
+            VerifiedEdgePolicy.from_json(text, max_cells=3)
+        self.assertEqual(VerifiedEdgePolicy.from_json(text, max_cells=4).to_json(), text)
 
     def test_unresolved_repairs_do_not_export(self):
         def impossible(x, a):

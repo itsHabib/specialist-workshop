@@ -49,7 +49,7 @@ def _sequence(values: Sequence) -> tuple:
 def _interior(a: Number, b: Number) -> Number | None:
     """Use a midpoint without overflowing, or a representable neighbor."""
     # There may be an integer strictly between even adjacent floats.
-    integer = (math.floor(a) + math.ceil(b)) // 2
+    integer = (math.ceil(a) + math.ceil(b)) // 2
     fallback = integer if a < integer < b else None
     try:
         middle = a / 2 + b / 2
@@ -96,8 +96,8 @@ class FeatureAxis:
             lo, hi = _number(self.lo), _number(self.hi)
             if lo > hi:
                 raise ValueError("lo must be <= hi")
-            cuts = sorted({_number(t) for t in self.thresholds})
-            splits = tuple(t for t in cuts if lo < t < hi)
+            boundaries = sorted({_number(t) for t in self.thresholds})
+            splits = tuple(t for t in boundaries if lo < t < hi)
             object.__setattr__(self, "thresholds", splits)
             points = [lo]
             if lo != hi:

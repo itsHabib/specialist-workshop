@@ -30,7 +30,7 @@ import subprocess
 import sys
 import tempfile
 import tokenize
-from types import SimpleNamespace
+from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
 
@@ -120,7 +120,7 @@ class ContractSpec:
         _strings(tuple(self.mutants), "mutant names")
         if not all(map(callable, (self.requires, self.ensures, self.generate_case, *self.mutants.values()))):
             raise ValueError("expected callable predicates, generator and mutants")
-        object.__setattr__(self, "mutants", dict(self.mutants))
+        object.__setattr__(self, "mutants", MappingProxyType(dict(self.mutants)))
         literals = _strings(self.forbidden_literals, "forbidden_literals", nonempty=False)
         object.__setattr__(self, "forbidden_literals", literals)
         object.__setattr__(self, "edge_cases", tuple(self.edge_cases))
@@ -254,6 +254,30 @@ def _trial(spec: ContractSpec, target: Callable, case: Any) -> tuple[str | None,
     return (None if verdict else clause or "ensures"), output
 
 
+def _calibrate(
+    spec: ContractSpec, num_trials: int, seed: int, min_valid_witnesses: int,
+) -> tuple[int, dict[str, int]]:
+    rng = random.Random(seed)
+    witnesses = []
+    for index in range(num_trials):
+        case = spec.generate_case(rng, index)
+        if _valid(spec, case):
+            witnesses.append((index, deepcopy(case)))
+    if len(witnesses) < min_valid_witnesses:
+        raise ContractVacuityError(f"{len(witnesses)} valid witnesses, need {min_valid_witnesses}")
+
+    kills = {}
+    for name, mutant in sorted(spec.mutants.items()):
+        for index, case in witnesses:
+            if _trial(spec, mutant, case)[0] is not None:
+                kills[name] = index
+                break
+    survivors = sorted(spec.mutants.keys() - kills.keys())
+    if survivors:
+        raise WeakContractError(f"surviving mutants: {survivors}")
+    return len(witnesses), kills
+
+
 def seal_contract(
     contract_module_or_path: Any,
     lock_path: str | Path = _DEFAULT_LOCK,
@@ -277,29 +301,11 @@ def seal_contract(
     if any(p.resolve() == lock.resolve() for p in paths):
         raise ValueError("the lock cannot overwrite a contract input")
     files = {os.path.relpath(p, lock.parent): digest for p, digest in _files(paths).items()}
-    rng = random.Random(seed)
-    witnesses = []
-    for index in range(num_trials):
-        case = spec.generate_case(rng, index)
-        if _valid(spec, case):
-            witnesses.append((index, deepcopy(case)))
-    if len(witnesses) < min_valid_witnesses:
-        raise ContractVacuityError(f"{len(witnesses)} valid witnesses, need {min_valid_witnesses}")
-
-    kills = {}
-    for name, mutant in sorted(spec.mutants.items()):
-        for index, case in witnesses:
-            if _trial(spec, mutant, case)[0] is not None:
-                kills[name] = index
-                break
-    survivors = sorted(spec.mutants.keys() - kills.keys())
-    if survivors:
-        raise WeakContractError(f"surviving mutants: {survivors}")
-
+    valid, kills = _calibrate(spec, num_trials, seed, min_valid_witnesses)
     body = dict(
         schema=_SCHEMA, contract_id=spec.contract_id, entrypoint=_relative(source, lock),
         file_hashes=files, spec_sha256=_identity(spec), num_trials=num_trials, seed=seed,
-        min_valid_witnesses=min_valid_witnesses, valid_witnesses=len(witnesses), mutant_kills=kills,
+        min_valid_witnesses=min_valid_witnesses, valid_witnesses=valid, mutant_kills=kills,
     )
     manifest = SealManifest(**body, seal_sha256=_digest(body))
     lock.parent.mkdir(parents=True, exist_ok=True)
@@ -334,6 +340,13 @@ def _check_lock(lock: Path, contract: Any) -> tuple[SealManifest, ContractSpec]:
         if (_identity(spec) != manifest.spec_sha256 or spec.contract_id != manifest.contract_id
                 or set(spec.mutants) != set(manifest.mutant_kills)):
             raise ValueError("contract identity mismatch")
+        # A function can depend on mutable state outside its bytecode, such
+        # as a bound method's receiver. Replay the original sensitivity test
+        # before attributing the recorded mutant kills to an in-memory spec.
+        if spec.source_path is None:
+            replay = _calibrate(spec, manifest.num_trials, manifest.seed, manifest.min_valid_witnesses)
+            if replay != (manifest.valid_witnesses, manifest.mutant_kills):
+                raise ValueError("contract calibration changed")
     except (OSError, KeyError, ValueError, TypeError, AttributeError) as exc:
         raise ContractTamperError(f"invalid contract lock: {exc}") from exc
     return manifest, spec

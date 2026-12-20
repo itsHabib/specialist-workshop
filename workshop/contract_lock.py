@@ -311,7 +311,6 @@ def _check_files(expected: Mapping[str, str], directory: Path = Path(".")) -> No
 
 
 def _write_json(path: Path, text: str) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as temp:
         temp.write(text + "\n")
     Path(temp.name).replace(path)
@@ -443,6 +442,7 @@ def seal_contract(
         min_valid_witnesses=min_valid_witnesses, valid_witnesses=valid, mutant_kills=kills,
     )
     manifest = SealManifest(**body, seal_sha256=_digest(body))
+    lock.parent.mkdir(parents=True, exist_ok=True)
     _check_files(files, lock.parent)
     _write_json(lock, _json(manifest.to_dict()))
     return manifest
@@ -884,6 +884,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             inputs = [args.lock, *(args.lock.parent / name for name in sealed), *map(Path, bom.impl_hashes)]
             if args.out.resolve() in {path.resolve() for path in inputs}:
                 raise ValueError("the report cannot overwrite a verification input")
+            args.out.parent.mkdir(parents=True, exist_ok=True)
             _write_json(args.out, text)
         print(text)
         return status

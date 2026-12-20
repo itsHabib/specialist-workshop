@@ -386,6 +386,17 @@ print(json.dumps({"output": data["case"]["n"] + 1}))
         self.assertIn("cannot overwrite", result.stderr)
         self.assertEqual(helper.read_text(), "[3]")
 
+    def test_new_lock_and_report_directories(self):
+        self.lock = self.root / "locks" / "contract.json"
+        report = self.root / "reports" / "run.json"
+        sealed = self.cli("seal")
+        self.assertEqual(sealed.returncode, 0, sealed.stderr)
+        result = self.cli("verify", "--impl", str(self.impl), "--target", f"{self.impl}:solve",
+                          "--pin", json.loads(sealed.stdout)["seal_sha256"], "--cases", "4",
+                          "--out", str(report))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), json.loads(report.read_text()))
+
     def test_explicit_unpack_and_hand_worked_examples(self):
         self.contract.write_text("""
 UNPACK_ARGS = True

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Contract Lock Harness"
+  short_description: "Seal a spec before a builder codes against it"
+  default_prompt: "Use $contract-lock-harness to write and seal a small contract for this change before any implementation. Pin the lock hash in the builder brief, then verify the delivery with a fresh seed and report the VBOM."

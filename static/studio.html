@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Proof &amp; Evaporation Studio · Specialist Workshop</title>
+    <link rel="icon" href="/static/favicon.svg" type="image/svg+xml" />
+    <link rel="stylesheet" href="/static/studio.css" />
+  </head>
+  <body>
+    <header class="topbar">
+      <div class="topbar-inner">
+        <a class="brand" href="/">specialist<span>.</span></a>
+        <span class="badge">PROOF &amp; EVAPORATION STUDIO</span>
+        <nav class="topnav" aria-label="Primary navigation">
+          <a href="/">Workshop</a>
+          <a href="/improve">Improve</a>
+          <a href="/lab">Decision lab</a>
+          <a href="/cascade">Cascade</a>
+          <a href="/packages">Packages</a>
+        </nav>
+      </div>
+    </header>
+
+    <main class="studio-shell">
+      <section class="hero">
+        <div class="eyebrow">INFORMATION CEILINGS · EXHAUSTIVE CELL PROOFS · 4-TARGET EDGE COMPILER</div>
+        <h1>Prove the ceiling, repair every cliff, compile away the oracle.</h1>
+        <p>
+          Diagnose whether an upstream pipeline stage destroyed a required signal before fitting any model,
+          repair non-monotone cliffs across every finite equivalence cell, and compile the verified policy
+          into zero-dependency Python, ES Module, Go, and ISO C99 code under 15 KB.
+        </p>
+
+        <div class="scenario-bar">
+          <div class="scenario-pick">
+            <label for="scenario-select">Benchmark workload</label>
+            <select id="scenario-select" aria-label="Benchmark workload"></select>
+          </div>
+          <div class="scenario-actions">
+            <button type="button" id="toggle-custom-btn" class="btn-secondary">Paste custom JSONL</button>
+            <button type="button" id="reset-scenario-btn" class="btn-ghost">Reset state</button>
+          </div>
+        </div>
+
+        <div id="custom-drawer" class="custom-drawer hidden">
+          <label for="custom-jsonl-input">
+            Paste JSONL episodes (<code>{"stage_states": {"intake": {...}, "router": {...}}, "target_action": "..."}</code>)
+          </label>
+          <textarea id="custom-jsonl-input" rows="5" spellcheck="false"></textarea>
+          <div class="drawer-row">
+            <button type="button" id="apply-custom-btn" class="btn-primary">Analyze custom episodes</button>
+            <span id="custom-status" class="status-note"></span>
+          </div>
+        </div>
+      </section>
+
+      <section class="kpi-strip" aria-label="Summary metrics">
+        <article class="kpi-card">
+          <span class="kpi-label">Downstream math ceiling</span>
+          <strong id="kpi-ceiling" class="kpi-value">--</strong>
+          <span id="kpi-ceiling-sub" class="kpi-sub">--</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Exhaustive cell proof</span>
+          <strong id="kpi-proof" class="kpi-value">--</strong>
+          <span id="kpi-proof-sub" class="kpi-sub">--</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Oracle calls evaporated</span>
+          <strong id="kpi-evap" class="kpi-value">--</strong>
+          <span id="kpi-evap-sub" class="kpi-sub">--</span>
+        </article>
+        <article class="kpi-card">
+          <span class="kpi-label">Compiled edge artifact</span>
+          <strong id="kpi-bytes" class="kpi-value">--</strong>
+          <span id="kpi-bytes-sub" class="kpi-sub">--</span>
+        </article>
+      </section>
+
+      <div class="studio-grid">
+        <!-- Panel 1: Pipeline Blame & Information Ceiling -->
+        <section class="panel" aria-labelledby="ceiling-heading">
+          <div class="panel-head">
+            <span class="eyebrow">01 / PIPELINE BLAME &amp; INFORMATION CEILING</span>
+            <span id="ceiling-badge" class="pill pill-warn">CHECKING</span>
+          </div>
+          <h2 id="ceiling-heading">Where did the pipeline lose the signal?</h2>
+          <p class="panel-copy">
+            Upper bound on deterministic accuracy at each stage, regardless of model size. When two distinct outcomes
+            collapse into one observable bucket, no downstream model can separate them.
+          </p>
+
+          <div id="stage-flow" class="stage-flow" role="list"></div>
+
+          <div id="rescue-box" class="rescue-box">
+            <div class="rescue-text">
+              <strong id="rescue-title">Minimal field rescue</strong>
+              <p id="rescue-detail"></p>
+            </div>
+            <button type="button" id="toggle-rescue-btn" class="btn-primary">Restore dropped field</button>
+          </div>
+
+          <h3 class="subhead">4-rung complexity bakeoff (end-to-end replay)</h3>
+          <div class="table-wrap">
+            <table class="data-table" aria-label="Four-rung complexity bakeoff">
+              <thead>
+                <tr>
+                  <th>Rung</th>
+                  <th>Accuracy</th>
+                  <th>Violations</th>
+                  <th>Oracle share</th>
+                  <th>Latency</th>
+                </tr>
+              </thead>
+              <tbody id="ladder-tbody"></tbody>
+            </table>
+          </div>
+        </section>
+
+        <!-- Panel 2: Exhaustive Cell Proof, CEGIS Repair & Pairwise Cold-Start -->
+        <section class="panel" aria-labelledby="proof-heading">
+          <div class="panel-head">
+            <span class="eyebrow">02 / FINITE-CELL PROVER, CEGIS REPAIR &amp; PAIRWISE DECK</span>
+            <span id="proof-badge" class="pill pill-ok">VERIFIED</span>
+          </div>
+          <h2 id="proof-heading">Eliminate non-monotone cliffs &amp; guard leaks</h2>
+          <p class="panel-copy">
+            Compare the unguarded legacy heuristic against the CEGIS-repaired policy across every equivalence cell,
+            or refine tie-breaking preferences via 1-tap pairwise comparisons.
+          </p>
+
+          <div class="mode-toggle-row">
+            <button type="button" id="policy-mode-repaired" class="tab-btn active">CEGIS-repaired proof table</button>
+            <button type="button" id="policy-mode-legacy" class="tab-btn">Legacy heuristic (with cliffs)</button>
+          </div>
+
+          <div id="cliff-list" class="cliff-list"></div>
+
+          <div class="pairwise-card">
+            <div class="pairwise-head">
+              <span class="eyebrow">COLD-START PAIRWISE TWIN PROBE</span>
+              <span id="pairwise-counter" class="muted-small">Pair 1</span>
+            </div>
+            <p class="pairwise-prompt">Which candidate handling fits better when invariants allow both?</p>
+            <div id="pairwise-options" class="pairwise-options"></div>
+            <div class="pairwise-buttons">
+              <button type="button" id="vote-a-btn" class="btn-secondary">Prefer A</button>
+              <button type="button" id="vote-b-btn" class="btn-secondary">Prefer B</button>
+              <button type="button" id="vote-tie-btn" class="btn-ghost">Objective tie</button>
+              <button type="button" id="vote-veto-btn" class="btn-ghost">Reject both</button>
+            </div>
+            <div id="pairwise-feedback" class="status-note"></div>
+          </div>
+        </section>
+
+        <!-- Panel 3: Live Counterfactual Minimal-Flip & Drift Canary Explorer -->
+        <section class="panel" aria-labelledby="explorer-heading">
+          <div class="panel-head">
+            <span class="eyebrow">03 / COUNTERFACTUAL MINIMAL-FLIP &amp; DRIFT CANARY</span>
+            <span id="canary-badge" class="pill pill-ok">CANARY QUIET</span>
+          </div>
+          <h2 id="explorer-heading">Flip one variable and watch the boundary</h2>
+          <p class="panel-copy">
+            Adjust any state input or inject out-of-domain traffic to watch the rolling Fisher step-change canary
+            revert safely to the teacher oracle.
+          </p>
+
+          <div id="state-controls" class="controls-grid"></div>
+
+          <div class="decision-readout">
+            <div class="readout-main">
+              <span class="kpi-label">Active decision</span>
+              <strong id="live-action" class="live-action">--</strong>
+              <span id="live-meta" class="muted-small">--</span>
+            </div>
+            <div class="canary-actions">
+              <button type="button" id="probe-in-domain-btn" class="btn-ghost">+10 normal calls</button>
+              <button type="button" id="probe-ood-burst-btn" class="btn-secondary">Inject OOD burst</button>
+              <button type="button" id="reset-canary-btn" class="btn-ghost">Reset canary</button>
+            </div>
+          </div>
+
+          <div id="canary-readout" class="canary-bar"></div>
+
+          <h3 class="subhead">Single-variable counterfactual flips from current state</h3>
+          <div id="flips-list" class="flips-list"></div>
+        </section>
+
+        <!-- Panel 4: Live 4-Language Proof-Carrying Compiler -->
+        <section class="panel" aria-labelledby="compiler-heading">
+          <div class="panel-head">
+            <span class="eyebrow">04 / PROOF-CARRYING 4-TARGET COMPILER</span>
+            <span id="size-badge" class="pill pill-ok">&lt; 15 KB</span>
+          </div>
+          <h2 id="compiler-heading">Zero-dependency code + sealed contract check</h2>
+          <p class="panel-copy">
+            Generated directly in browser memory from the active verified cell table, including out-of-domain envelope
+            detection and rolling drift tracking.
+          </p>
+
+          <div class="target-tabs" role="tablist" aria-label="Compilation targets">
+            <button type="button" class="tab-btn active" data-target="go">Go (policy.go)</button>
+            <button type="button" class="tab-btn" data-target="py">Python (policy.py)</button>
+            <button type="button" class="tab-btn" data-target="mjs">ES Module (policy.mjs)</button>
+            <button type="button" class="tab-btn" data-target="c">ISO C99 (policy.h)</button>
+            <button type="button" class="tab-btn" data-target="gotest">Sealed Go Lock Test</button>
+          </div>
+
+          <div class="compiler-toolbar">
+            <span id="compiler-meta" class="muted-small">--</span>
+            <div class="compiler-btns">
+              <button type="button" id="copy-code-btn" class="btn-secondary">Copy source</button>
+              <button type="button" id="download-code-btn" class="btn-primary">Download file</button>
+            </div>
+          </div>
+
+          <pre class="code-box"><code id="compiled-code"></code></pre>
+        </section>
+      </div>
+    </main>
+
+    <script id="studio-bootstrap-data" type="application/json">{"mode":"default"}</script>
+    <script src="/static/studio.js"></script>
+  </body>
+</html>

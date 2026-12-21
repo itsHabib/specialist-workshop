@@ -862,6 +862,11 @@ def cascade_page():
     return FileResponse(store.ROOT / "static" / "cascade.html")
 
 
+@app.get("/studio")
+def studio_page():
+    return FileResponse(store.ROOT / "static" / "studio.html")
+
+
 @app.get("/analytics")
 def analytics_page():
     return FileResponse(store.ROOT / "static/analytics.html")

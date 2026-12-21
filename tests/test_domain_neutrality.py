@@ -141,6 +141,18 @@ _V6_STRICT_FILES = (
     "tests/test_workshop_v9_reconciliation.py",
     "tests/test_workshop_v10_dominance.py",
     "tests/test_workshop_v10_governance.py",
+    "workshop/__main__.py",
+    "workshop/ast_xray.py",
+    "workshop/pipeline_ceiling.py",
+    "workshop/proof_carrying_edge.py",
+    "workshop/evaporate.py",
+    "workshop/studio_export.py",
+    "static/studio.html",
+    "static/studio.css",
+    "static/studio.js",
+    "tests/test_workshop_v12_xray_ceiling.py",
+    "tests/test_workshop_v12_compile_evaporate.py",
+    "tests/test_workshop_v12_studio_cli.py",
     "tests/test_domain_neutrality.py",
 )
 
@@ -187,7 +199,7 @@ def _tracked_files() -> list[Path]:
         files = [p for p in REPO_ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
 
     seen = {p.resolve() for p in files}
-    for sub in ("workshop", "tests", "experiments", "skills"):
+    for sub in ("workshop", "tests", "experiments", "skills", "static"):
         sub_dir = REPO_ROOT / sub
         if sub_dir.is_dir():
             for p in sub_dir.rglob("*"):

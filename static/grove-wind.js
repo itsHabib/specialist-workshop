@@ -136,7 +136,7 @@
         (i===value?'checked':'')+'>'+portrait(i)+'<span>'+name(i)+'</span></label>').join("")+'</fieldset>';
   }
   function table(scores,count) {
-    return '<table class="windTable"><caption>Every saved route · '+count+(count===1?' trip':' trips')+' each way</caption>'+
+    return '<table class="windTable"><caption>Landings by flyer · '+count+(count===1?' trip':' trips')+' each way</caption>'+
       '<thead><tr><th scope="col">Flyer</th><th scope="col">↑ Rising</th><th scope="col">↓ Sinking</th></tr></thead><tbody>'+
       scores.byPilot.map(row=>'<tr><th scope="row">'+portrait(row.pilot)+name(row.pilot)+'</th>'+
         ["up","down"].map(dir=>'<td><span class="'+(row[dir]?'made':'didnt')+'">'+

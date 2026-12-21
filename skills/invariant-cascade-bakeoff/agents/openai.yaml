@@ -1,0 +1,4 @@
+interface:
+  display_name: "Invariant Cascade Bakeoff"
+  short_description: "Guard hard invariants and benchmark 4-tier policy cascades"
+  default_prompt: "Use $invariant-cascade-bakeoff to wrap this decision pipeline in deterministic pre/post guards and run a leak-free 4-tier Occam baseline bakeoff."

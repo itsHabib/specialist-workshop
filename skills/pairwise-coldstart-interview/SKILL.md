@@ -1,48 +1,54 @@
 ---
 name: pairwise-coldstart-interview
+argument-hint: "[interview_events.jsonl or decision domain]"
+user_invocable: true
 description: Bootstrap cold-start Rule Lab and Specialist Workshop decision systems in 5 minutes using active pairwise card comparisons (A vs B vs Pass Both + 1-tap reason tags) to extract hard Tier-0 pre-mask guards and 50+ listwise ranking pairs before live traffic exists.
 ---
 
 # Pairwise Cold-Start Speed Interview
 
-Break the **Cold-Start Trap** on new ranking, recommendation, scheduling, or rule-tuning problems where zero historical counterfactual logs exist yet—and where asking a domain expert to write raw `if/else` weights in a blank file produces brittle, contradictory guesses.
+Break the **Cold-Start Trap** on new scheduling, routing, triage, or planning systems where zero historical counterfactual logs exist yet—and where asking a domain expert to type raw `if/else` weights into a blank file produces brittle, contradictory guesses.
 
-Reference implementation: `workshop/pairwise_coldstart.py` (`PairwiseColdStartEngine`, `InterviewEvent`, `compile_interview_to_counterfactuals`, `evaluate_coldstart_bakeoff`).
+Reference modules: `workshop/pairwise_coldstart.py` (`PairwiseColdStartEngine`, `InterviewEvent`, `compile_interview_to_counterfactuals`, `evaluate_coldstart_bakeoff`) and standalone auditor `python3 skills/pairwise-coldstart-interview/scripts/coldstart_audit.py`.
 
-## 1. Why Pairwise Speed Interviews Beat Blank-Page Rule Writing & 1–5 Star Ratings
+## 1. Why Pairwise Speed Interviews Beat Blank-Page Rule Weights
 
-1. **Humans are bad at absolute numbers, elite at side-by-side comparison:** Asking *"What weight from `0.0` to `1.0` should grip fatigue have?"* produces noise. Showing **Card A vs Card B** for the same concrete context (*"Tuesday, 35 min, solo garage"*) and asking *"Which one would you actually pick right now?"* extracts crisp, consistent preferences in `6–8 seconds` per pair.
-2. **5x denser supervision per minute:** `25–30` side-by-side comparisons take `~5 minutes` and yield `50–90` directed preference edges plus explicit hard-veto boundaries—enough to populate a `Tier 0` guard check, a `Tier 1` empirical preference table, and a warm-started `Tier 2` listwise GBDT (`MultiValidListwiseBoostedRanker` / `RegularizedColdStartRanker`) on Day 1.
-3. **Separates Hard Vetoes (Bread) from Taste / Trade-Offs (Filling):** Adding **`Pass Both`** + optional **1-tap diagnostic tags** cleanly splits *"Never show me this (inadmissible)"* from *"I prefer A over B in this context."*
+1. **Concrete side-by-side judgment beats abstract weights:** Asking *"What weight from `0.0` to `1.0` should queue age vs. region latency carry?"* produces noise. Showing **Card A vs Card B** for one concrete context (*"Peak backlog, 20-min SLA window, 1 degraded region"*) extracts crisp choices in `6–8 seconds` per pair.
+2. **5x denser Day-1 supervision:** `25–30` rounds take `~5 minutes` and yield `50–90` preference edges plus explicit hard-veto rules—enough to seed a `Tier 0` pre-mask, a `Tier 1` empirical win-rate table, and a warm-started `Tier 2` ranker (`MultiValidListwiseBoostedRanker` / `RegularizedColdStartRanker`).
+3. **Separates hard vetoes from contextual trade-offs:** Pairing **`Pass Both`** with 1-tap reason tags cleanly separates *"Never allow this option (inadmissible)"* from *"I prefer A over B in this operating regime."*
 
-## 2. Generating High-Signal Contrast Pairs (`25–30` Rounds)
+## 2. Three-Phase Contrast Schedule (`25–30` Rounds)
 
-Never show completely random garbage soup—every candidate in the interview must already come from **plausible structural archetypes** (`CandidateStrategyProposer` / `CandidateCard`):
+Sample every candidate card from plausible structural archetypes (`CandidateStrategyProposer` / `CandidateCard`), never random noise:
+1. **Rounds 1–8 — Space-Filling Archetypes:** Span major structural families across 2–3 representative contexts (e.g., batched schedule vs. staggered dispatch; local retry vs. cross-region failover; immediate escalation vs. staged triage).
+2. **Rounds 9–20 — Controlled 1-Factor Twins:** Hold `>= 75%–80%` of the card fixed and flip **one** lever between Card A and Card B (e.g., identical route and capacity, *strict FIFO queue* vs. *deadline-weighted priority*; or *concurrency cap 4* vs. *concurrency cap 8*) to eliminate feature confounding.
+3. **Rounds 21–30 — Active Uncertainty & Tie-Break Probing:** Fit a fast live Bradley-Terry or shallow GBDT scorer after Round 20 and probe high-uncertainty pairs where two preferred attributes pull in opposite directions.
 
-1. **Rounds 1–8 — Boundary & Archetype Sweep (Space-Filling):**
-   - Span the major structural families across 2–3 representative contexts (e.g., short sprint vs interval station vs heavy wave; conservative repair vs aggressive re-grade).
-2. **Rounds 9–20 — Controlled 1-Factor Contrast ("Controlled Twins"):**
-   - Hold `>= 75%–80%` of the card fixed and flip **one** meaningful lever between Card A and Card B (e.g., same movements & duration, *unbroken chipper* vs *EMOM with built-in rest*; or *135 lb cycling* vs *185 lb singles*).
-   - Controlled twins prevent feature confounding and immediately reveal which features drive real preference shifts.
-3. **Rounds 21–30 — Uncertainty / Tie-Break Probing (Active Disagreement):**
-   - Fit a fast live Bradley-Terry / shallow GBDT scorer after Round 20 and select pairs where top candidates have high uncertainty or where two features pull in opposite directions (e.g., *favorite movement* paired with *disliked time domain*).
+## 3. Zero-Friction 4-Action UI Contract (`<= 8s` per Pair)
 
-## 3. UI & Interaction Contract (Zero Friction)
+- **4 Rapid Actions (keyboard `←` / `→` / `=` / `↓` or tap):**
+  - **`Pick A` (`←`)** — `A > B` (both admissible; `A` preferred in this context).
+  - **`Pick B` (`→`)** — `B > A` (both admissible; `B` preferred in this context).
+  - **`Tie` (`=`)** — `objective_tie_actions = [A, B]` (`zero_tie_penalty=True` in listwise ranking).
+  - **`Pass Both` (`↓`)** — neither option is acceptable in this context.
+- **Optional 1-Tap Micro-Tags (Zero Typing):**
+  - **`Dose Nudge` (`dose_nudge`):** *"Right archetype, adjust threshold/quota"* — updates `T0.5` personal calibration without penalizing the archetype.
+  - **`Context Mismatch` (`context_mismatch`):** *"Wrong for high-load / tight-SLA state"* — records a conditional state-archetype interaction feature.
+  - **`Hard Veto` (`hard_veto`):** *"Never allow this predicate"* — proposes a `Tier 0` guard rule gated by the contradiction audit below.
 
-- **4 Rapid Actions per Pair (`<= 8s` per screen, keyboard `←` / `→` / `↓` / `=` + mobile tap):**
-  - **`Pick A` (`←`)** — `A > B` (both admissible; `A` wins in this context)
-  - **`Pick B` (`→`)** — `B > A` (both admissible; `B` wins in this context)
-  - **`Both Great / Tie` (`=`)** — `objective_tie_actions = [A, B]` (`zero_tie_penalty=True` in listwise GBDT!)
-  - **`Pass Both` (`↓`)** — neither candidate is acceptable in this context
-- **Optional 1-Tap Micro-Tags (Never Require Typing):**
-  - **Dose / Parameter Nudge** (*"Good structure, wrong weight/threshold"* -> updates `T0.5` personal calibration table without penalizing the structural archetype!)
-  - **State / Context Mismatch** (*"Not when fatigued / tight deadline"* -> attaches conditional state interaction feature)
-  - **Hard Veto Candidate** (*"Never allow this movement / action"* -> proposes a `Tier 0` guard rule, subject to false-veto check against any earlier `Pick A/B` selections!)
+## 4. Compiling into the Guard Sandwich, Policy X-Ray Proof & `@evaporate` Handoff
 
-## 4. Compiling Interview Logs into the Guard Sandwich
+```sh
+python3 skills/pairwise-coldstart-interview/scripts/coldstart_audit.py <interview_events.jsonl> --strict-vetoes
+python3 -m workshop xray <day1_policy.py>:<decide_fn> --actions <a0,a1,...> --out-policy day1_verified.json
+python3 -m workshop compile day1_verified.json --out-dir dist/day1_edge --targets py,mjs,go,c --verify-parity
+```
 
-Convert `interview_events.jsonl` directly into `counterfactual-data-engine` episodes via `compile_interview_to_counterfactuals`:
+1. **`<= 2%` Conflict & False-Veto Gate:** Audit `interview_events.jsonl` via `compile_interview_to_counterfactuals` or `coldstart_audit.py`. If a proposed `Hard Veto` predicate matches `> 2%` of chosen winners across `Pick A`/`Pick B`/`Tie` rounds, demote it from `Tier 0` `ConstraintGuard` to a soft negative ranking feature.
+2. **`DoseAnchorOffset` vs. Structural Decoupling:** Store scalar quota/threshold nudges in `T0.5` (`DoseAnchorOffset` / `TwinRevisionMemory` calibration table) while retaining the adjusted card as a positive archetype example.
+3. **Leave-5-Pairs-Out Warm-Start Bakeoff:** Run `evaluate_coldstart_bakeoff` (or `coldstart_audit.py`) comparing `T0` (default heuristic) vs `T1` (2D empirical win-rate table) vs `T2` (depth-2 regularized listwise/Bradley-Terry ranker) on held-out pairwise concordance before live rollout.
+4. **Finite-Cell X-Ray & Proof-Carrying Day-1 Bundle (`workshop/ast_xray.py`, `workshop/proof_carrying_edge.py`, `workshop/evaporate.py`):** Prove totality, `Tier 0` safety, and monotone action order across every threshold cell (`python3 -m workshop xray`) so Day-1 rules have zero accidental cliffs between controlled twins; compile `< 25 KB` `.py`/`.mjs`/`.go`/C99 `.h` bundles with OOD envelope alerts and exact Fisher `lgamma` drift canaries; and wrap any `Tier 3` fallback oracle in `@evaporate` once live traffic begins.
 
-1. **Conflict & False-Veto Check (`<= 2%`):** Before promoting any `Hard Veto` tag into `Tier 0` `ConstraintGuard`, check whether the user previously picked a card containing that same property. If it conflicts (`> 2%` contradiction rate), keep it as a strong negative ranking feature instead of a hard pre-mask!
-2. **Dose vs. Structure Decoupling:** When a user taps *"Good structure, bump load `115 -> 135`"*, store the parameter offset in `T0.5` (`TwinRevisionMemory` / `DoseAnchorOffset` personal anchor table) and record the **adjusted** card as a positive structural example.
-3. **Warm-Start Bakeoff (`Leave-5-Pairs-Out` CV):** Even on `30` interview pairs, run `evaluate_coldstart_bakeoff` to report pairwise concordance (`% of held-out pairs ranked in the human's order`) across `T0` (default heuristic), `T1` (2D category count table), and `T2` (shallow depth-2 regularized listwise GBDT / Bradley-Terry interaction scorer) so you verify real generalization before live use.
+## No-shell / prose-only fallback
+
+When running without shell execution: (1) run an interactive 15–25 round chat interview presenting two concrete cards per round (`A`, `B`, `Tie`, `Pass Both` + `Dose Nudge` / `Context Mismatch` / `Hard Veto`), making at least half the rounds controlled 1-factor twins; (2) demote any proposed hard veto that contradicts an earlier chosen card; and (3) emit the resulting `Tier 0` pre-mask predicates, `T0.5` parameter offsets, and monotone ranking table with explicit threshold boundary checks.

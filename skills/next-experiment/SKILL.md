@@ -1,5 +1,7 @@
 ---
 name: next-experiment
+argument-hint: "[stalled metric, comparison CSV, or pipeline]"
+user_invocable: true
 description: Use when a project is stuck, a score has plateaued, two changes tie, or someone asks what to try next, how much automation is possible, or whether one more question would help. Inspect local evidence, invent competing explanations and choose one experiment that could change the decision.
 ---
 
@@ -26,6 +28,8 @@ Choose the cheapest test whose possible results lead to different actions. Prefe
 
 - **Many capabilities are missing.** Before ranking work by task share, run `python3 scripts/blockers.py /path/to/blockers.csv` (`request,cohort,blockers,ungraded`, `--demo` for a synthetic sample) or `workshop.blocker_unlocks.rank_conjunctive_unlocks` to find single-capability keystones, optimal pairs, and cohort splits while keeping ungraded checks unresolved.
 - **Two proposals look weak.** Replay baseline, A, B and both on identical inputs. Look for cases only the pair repairs, and working cases only the pair breaks. In the directory containing this SKILL.md file, run `python3 scripts/compare.py /path/to/results.csv` on saved outcomes. The header is `case,base,a,b,both` with a unique case key and `1` for pass, `0` for failure or `?` for unknown in each remaining column. Use `--demo` to see a synthetic case. With only pass counts for the same fully graded cases, use `--totals N BASE A B BOTH` to bound joint gains and losses. See the [worked example](references/probes.md#when-you-have-only-totals).
+- **A multi-stage pipeline plateaus downstream.** Before retraining a downstream stage, compute stage-by-stage equivalence-bucket ceilings (`python3 -m workshop ceiling` / `workshop.pipeline_ceiling.diagnose_pipeline_ceiling`, or `python3 skills/policy-xray/scripts/policy_xray.py ceiling`) to quarantine high-cardinality identifier memorization, test whether an earlier stage dropped or overwrote a discriminating field, and check stage boundaries with `workshop.handoff_contracts.StageHandoffContractVerifier`.
+- **A hand-written rule module behaves erratically near boundaries.** Run symbolic AST threshold harvesting and finite-cell proving (`python3 -m workshop xray` / `workshop.ast_xray.xray_policy_function`, or `python3 skills/policy-xray/scripts/policy_xray.py xray`) to expose unreachable branches, IEEE-754 float rounding jumps, and non-monotone cliffs before proposing a learned replacement.
 - **Errors vanish after rerouting.** Follow earlier failures to their new destination. Replay one known bad result with only its route label changed. If the grade improves, [test the check itself](references/probes.md#did-the-problem-disappear-or-did-the-check-stop-running).
 - **Users keep repeating themselves.** [Trace the first loss of useful information](references/probes.md#did-the-caller-forget-something-the-user-already-told-us) with `python3 -m experiments.information_loss` or `python3 -m experiments.sequence_visibility` in a checkout. Try recovering the missing fact or fixing action resolution before asking again.
 - **A batch fails partway or hides future hints.** Project decision inputs with an explicit decision-time allowlist (`workshop.prefix_replay.allowlist_projector`) and vary hidden future archive fields to confirm candidates, scores and choices never move (`audit_future_invariance`). When isolating failing members of a batch (`workshop.bounded_repair.isolate_and_verify_obligations`), reset to a clean snapshot before every probe, verify the recombined kept items together because passing halves can fail together, and charge every set-aside item as remaining manual work.
@@ -37,3 +41,10 @@ Choose the cheapest test whose possible results lead to different actions. Prefe
 Lead with the recommendation and the fact that makes it worth doing. Include the strongest rival, the exact comparison and control, the outcome that would change your mind, and the next action for each result. Mark what was measured versus proposed. Keep the answer short enough to act on.
 
 For a team, give one lead the comparison and final decision. Split only independent checks that can return evidence against that same comparison. After a run, update the decision in the existing local record if authorized. If the result overturns the idea, retire it and follow the surviving explanation.
+
+## No-shell / prose-only fallback
+
+When running without shell execution:
+1. Write down the exact decision sentence (**If we saw [result], we would change our plan from [A] to [B]**) and discard any proposed probe where both outcomes lead to the same work.
+2. Separate paired per-case gains, regressions, joint rescues, and ungraded cases by hand; when only aggregate pass counts `(N, base, a, b, both)` exist, bound possible joint rescues as `[max(0, both - base - a - b), min(both, N - max(base, a, b))]` without inventing pairs.
+3. State two competing explanations with opposite observable predictions and recommend the single smallest open-set comparison that separates them across independent groups.

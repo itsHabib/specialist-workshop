@@ -1,0 +1,4 @@
+interface:
+  display_name: "Policy X-Ray"
+  short_description: "Prove branching rules, audit pipeline ceilings, and evaporate slow oracles"
+  default_prompt: "Use $policy-xray to harvest AST decision thresholds, expose dead branches or non-monotone cliffs, and audit multi-stage information ceilings."

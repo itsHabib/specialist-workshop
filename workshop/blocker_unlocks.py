@@ -310,10 +310,8 @@ def rank_conjunctive_unlocks(
         if "2" in c_opt and c_opt["2"][0] > 0:
             cohort_size2_optimal.append(c_opt["2"][1])
 
-    cohort_second_choice_diverges = any(
-        left.isdisjoint(right)
-        for idx, left in enumerate(cohort_size2_optimal)
-        for right in cohort_size2_optimal[idx + 1 :]
+    cohort_second_choice_diverges = len(cohort_size2_optimal) >= 2 and not bool(
+        set.intersection(*cohort_size2_optimal)
     )
 
     return {

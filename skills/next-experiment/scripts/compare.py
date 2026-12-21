@@ -89,12 +89,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("csv", nargs="?", help="case,base,a,b,both with 1, 0 or ? (use - for stdin)")
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--demo-clean", action="store_true", help="Alias for --demo (exits 0)")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--totals", type=int, nargs=5, metavar=("N", "BASE", "A", "B", "BOTH"),
                         help="pass counts for the same N fully graded cases in every version")
     args = parser.parse_args()
-    if sum([args.demo, args.csv is not None, args.totals is not None]) != 1:
-        parser.error("supply exactly one of --demo, --totals or a CSV file")
+    is_demo = bool(args.demo or args.demo_clean)
+    if sum([args.demo, args.demo_clean, args.csv is not None, args.totals is not None]) != 1:
+        parser.error("supply exactly one of --demo, --demo-clean, --totals or a CSV file")
     if args.totals:
         try:
             report = bounds(*args.totals)
@@ -111,20 +113,20 @@ def main():
             print(f"{low} to {high}  {title}")
         return
     try:
-        if args.demo:
+        if is_demo:
             result = compare(io.StringIO(DEMO))
         elif args.csv == "-":
             result = compare(sys.stdin)
         else:
             with open(args.csv, encoding="utf-8-sig", newline="") as stream:
                 result = compare(stream)
-    except (OSError, csv.Error, ValueError) as error:
+    except (OSError, UnicodeDecodeError, RecursionError, csv.Error, ValueError) as error:
         parser.error(str(error))
-    result["synthetic"] = args.demo
+    result["synthetic"] = is_demo
     if args.json:
         print(json.dumps(result, indent=2))
         return
-    print("Synthetic example" if args.demo else "Saved observations")
+    print("Synthetic example" if is_demo else "Saved observations")
     print(f"{result['complete']}/{result['cases']} complete. "
           f"{result['incomplete']} incomplete. Compare each arm only on observed pairs.")
     for arm, counts in result["arms"].items():

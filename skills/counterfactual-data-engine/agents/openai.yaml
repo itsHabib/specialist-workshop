@@ -1,0 +1,4 @@
+interface:
+  display_name: "Counterfactual Data Engine"
+  short_description: "Log leak-free candidate sets, repair pairs, and sealed group splits"
+  default_prompt: "Use $counterfactual-data-engine to audit or instrument this decision pipeline for leak-free counterfactual candidate sets and constraint-repair pairs."

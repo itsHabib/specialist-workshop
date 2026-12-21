@@ -94,9 +94,14 @@ async function check(browser,url,mobile) {
   await wind("exit").click();
   assert.deepEqual(await download("notebook"),JSON.parse(JSON.stringify(L.notebook(run))));
   await click("story");
+  assert.match(await get("#below").innerText(),/23 earlier landings/);
+  assert.match(await get("#panel").innerText(),/12 units higher/);
   await click("inspect","c273");
+  await click("beat",16);
+  assert.match(await get("#beatInfo").innerText(),/Copied unchanged/);
   await click("beat",17);
   assert.match(await get("#beatInfo").innerText(),/Your lesson/);
+  assert.match(await get("#beatInfo").innerText(),/in place of Level/);
   // Beat 19 has a different origin. Both edit actions must track the scrub.
   await get("#seek").evaluate(el=>{
     el.value="600";
@@ -189,6 +194,16 @@ async function check(browser,url,mobile) {
   assert.match(await moss.innerText(),/0 of 25 landed/);
   await moss.click();
   assert.match(await get(".inspect .eyebrow").innerText(),/Generation 3 · Flight 234/i);
+  for(const number of [274,189,1]){
+    await p.goto("about:blank");
+    await p.goto(url+"#flight-"+number);
+    assert.match(await get("#panel .eyebrow").first().innerText(),new RegExp("Flight "+number+"\\b","i"));
+    if(number===274){
+      await get("#below [data-do=story]").click();
+      assert.match(await get("#below").innerText(),/Ember’s first landing/);
+      assert.match(await get("#panel").innerText(),/Flight 189/i);
+    }
+  }
   assert.deepEqual(errors,[]);
   await p.close();
   console.log("Passed at "+width+"px");

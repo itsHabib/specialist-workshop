@@ -1183,5 +1183,16 @@
   decorate(document.body);
   ready();
   if(location.hash==="#windsock")windLab(true);
+  // A lesson can open a specific recorded flight from the reproducible sample.
+  // Only on load, so changing the hash cannot discard a learner's own run.
+  const requested=location.hash.match(/^#flight-([1-9]\d{0,2}|1000)$/);
+  if(requested){
+    sampleRoute();
+    round=9;
+    const c=run.list[Number(requested[1])-1];
+    const discovery=L.discoveries(run).indexOf(c);
+    if(discovery>=0)story(discovery);
+    else inspect(c);
+  }
   requestAnimationFrame(progress);
 })();

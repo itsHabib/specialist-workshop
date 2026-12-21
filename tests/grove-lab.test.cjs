@@ -65,6 +65,44 @@ test("a teaching claim survives removal of just the donor, preserving the local 
   assert.ok(L.discoveries(run,4).every(c=>c.generation<=4));
 });
 
+test("Flight 274 changed one of two copied beats, well after Lumi first landed",()=>{
+  const stories=L.discoveries(run), c=stories[0];
+  assert.equal(c.id,"c273");
+  const {parent,copied,changes,origins}=L.commandHistory(run,c);
+  assert.equal(parent.id,"c172");
+  assert.deepEqual(copied,[16,17]);
+  assert.deepEqual(changes,[17]);
+  assert.deepEqual(copied.map(i=>origins[i].id),["c0","c0"]);
+  assert.equal(L.origins(run,parent)[16].id,"c74");
+  assert.deepEqual(copied.map(i=>F.verbs[parent.genes[i]]),["Aim","Level"]);
+  assert.deepEqual(copied.map(i=>F.verbs[c.genes[i]]),["Aim","Glide"]);
+  assert.deepEqual(c.result.path.slice(0,18),parent.result.path.slice(0,18));
+  assert.ok(c.result.path[16][1]>c.result.path[17][1]);
+  assert.equal(parent.result.path[18][1]-c.result.path[18][1],12);
+  const {earlier,children,first}=L.landingHistory(run,c);
+  assert.equal(earlier,23);
+  assert.equal(children,0);
+  assert.equal(first.find(v=>v.pilot===c.pilot).id,"c63");
+  const ember=stories.find(v=>first.includes(v));
+  assert.equal(ember.id,"c188");
+  assert.equal(L.landingHistory(run,ember).earlier,0);
+  assert.equal(L.landingHistory(run,ember).children,16);
+});
+
+test("the recorder compares every copied command to the parent, even after contact",()=>{
+  for(const c of run.list) {
+    const {parent,copied,changes}=L.commandHistory(run,c);
+    if(!parent)assert.deepEqual(changes,[]);
+    else assert.deepEqual(parent.genes.map((n,i)=>changes.includes(i)?c.genes[i]:n),c.genes);
+    if(c.source==="cross")assert.deepEqual(copied,c.genes.flatMap((_,i)=>i>=c.start && i<c.start+c.span?[i]:[]));
+    else assert.deepEqual(copied,c.placements.flatMap(u=>L.skill(run,u.id).genes.map((_,i)=>u.start+i)));
+    if(copied.length)assert.deepEqual(changes,copied.filter(i=>parent.genes[i]!==c.genes[i]));
+  }
+  const interrupted=L.find(run,"c329");
+  assert.equal(L.completed(interrupted),9);
+  assert.deepEqual(L.commandHistory(run,interrupted).copied,[9,10,11]);
+});
+
 test("reopening a notebook recomputes outcomes even with an extra rock and transferred skills", () => {
   const altered=L.obstacle(run.world,500,150,76);
   const frozen=L.challenge(run,altered);

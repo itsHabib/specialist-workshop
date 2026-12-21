@@ -108,6 +108,25 @@
     return trace(candidate);
   }
 
+  // Copying and changing are separate facts. The recorder compares the whole
+  // program to its parent, including commands after a collision. A discovery
+  // below instead tests only the donor's contribution.
+  function commandHistory(run,c) {
+    const parent=c.parents.length?find(run,c.parents[0]):null;
+    const changes=parent?c.genes.flatMap((n,i)=>n!==parent.genes[i]?[i]:[]):[];
+    const copied=c.source==="cross" || c.placements.length?
+      Array.from({length:c.span},(_,i)=>c.start+i):[];
+    return {parent,changes,copied,origins:origins(run,c)};
+  }
+
+  function landingHistory(run,c) {
+    const index=run.list.indexOf(c);
+    const earlier=run.list.filter((v,i)=>i<index && v.pilot===c.pilot && v.result.success).length;
+    const children=run.list.filter(v=>v.parents.includes(c.id)).length;
+    const first=run.options.active.map(pilot=>run.list.find(v=>v.pilot===pilot && v.result.success)).filter(Boolean);
+    return {earlier,children,first};
+  }
+
   // Remove only the donor's contribution. In a composition, keep the first
   // (local) half in both flights. This check never feeds back into the search.
   function contrast(run,c) {
@@ -276,7 +295,8 @@
     };
   }
   const api={train,transfer,packet,unpack,notebook,reopen,asModule,origins,discoveries,practiceStroke,assign,crossing,
-    measure,pairs,newMoves,champion,find,skill,completed,best,contrast,borrow,obstacle,challenge,relayWorlds};
+    measure,pairs,newMoves,champion,find,skill,completed,best,contrast,commandHistory,landingHistory,
+    borrow,obstacle,challenge,relayWorlds};
   if(node)module.exports=api;
   else globalThis.GroveLab=api;
 })();

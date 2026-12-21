@@ -322,10 +322,11 @@
   }
   function callout(c) {
     const {before,taught,changed}=L.contrast(run,c);
+    const flight="Flight "+format(idNum(c));
+    const source=taught.length && taught.length===changed.length?"Your lesson":c.teacher!==null?names[c.teacher]:null;
+    const heading=source?source+" helped on "+flight:names[c.pilot]+" improved "+flight;
     const rescue=!before.result.success && c.result.success;
-    if(rescue && taught.length && changed.length===taught.length)return "Your lesson saved "+names[c.pilot];
-    if(rescue)return c.teacher===null?names[c.pilot]+" found a way through":names[c.teacher]+" helped "+names[c.pilot]+" land";
-    return c.teacher!==null?names[c.pilot]+" borrowed from "+names[c.teacher]:names[c.pilot]+" improved a route";
+    return btn("story","<span>"+heading+"<small>Watch the "+(rescue?"rescue":"change")+"</small></span>"+icon("next"),"play","discovery",0);
   }
   function resultCard(a,b,w) {
     const carried=L.origins(run,w).filter((o,i)=>o.source==="demo" && i<L.completed(w)).length;
@@ -376,7 +377,7 @@
         c.result.energy.toFixed(1)+" energy · "+Math.round(c.result.gap)+" from center":stops[c.result.stop],
         (c.id===w.id?tag("Leader","gold"):"")+icon("next"))).join(""),"roster"),"team");
     const side=resultCard(a,b,w)+
-      (example?btn("story","<span>"+callout(example)+"<small>Watch the "+(example.result.success&&!L.contrast(run,example).before.result.success?"rescue":"change")+"</small></span>"+icon("next"),"play","discovery",0):"")+
+      (example?callout(example):"")+
       crew+grid(btn("save","Save brain","download","secondary")+btn("new","What’s next?","arrow","primary"),"pair");
     const deck=playback(btn("thousand","Fly all 1,000","spark","mini secondary"))+chart(9);
     const tail=(dormant?recoveryNote():"")+experiments()+grid(
@@ -405,17 +406,37 @@
     const origin=taught.length===changed.length && taught.length>0?
       (after.teacher===null?"The lesson supplied the change.":other+" passed part of your lesson to "+who+"."):
       after.teacher!==null?who+" borrowed from "+other+".":who+" tested a new maneuver.";
-    const change=changed.length===1?
-      "On beat "+(changed[0]+1)+", "+who+" replaced "+F.verbs[before.genes[changed[0]]]+" with "+F.verbs[after.genes[changed[0]]]+".":
-      changed.length+" of 24 commands changed. Every other command stayed the same.";
-    return origin+" "+change;
+    if(changed.length!==1)return origin+" "+changed.length+" of 24 commands changed. Every other command stayed the same.";
+    const i=changed[0], from=F.verbs[before.genes[i]], to=F.verbs[after.genes[i]];
+    const beat=" On beat "+(i+1)+", ";
+    // Y increases downward. Compare the end of this beat on both paths,
+    // before any later gust or command can change the gap again.
+    const path=after.result.path;
+    if(from==="Level" && to==="Glide" && i>0 && i<L.completed(before) && i<L.completed(after)){
+      const previous=path[i-1][1]-path[i][1], level=path[i][1]-before.result.path[i+1][1];
+      const glide=path[i][1]-path[i+1][1], higher=+(glide-level).toFixed(1);
+      if(previous>level && level>0 && higher>0)return origin+beat+"Level slowed "+who+"’s climb. "+
+        "Glide kept more upward speed, carrying "+who+" "+higher+" "+(higher===1?"unit":"units")+" higher.";
+    }
+    return origin+beat+who+" replaced "+from+" with "+to+".";
+  }
+  function storyHistory(c,stories) {
+    const {earlier,children,first}=L.landingHistory(run,c);
+    const previous=first.includes(c)?names[c.pilot]+"’s first landing in this run.":
+      names[c.pilot]+" had "+earlier+" earlier "+(earlier===1?"landing":"landings")+" in this run.";
+    const later=(children?children+" later "+(children===1?"flight":"flights"):"No later flight")+
+      " used Flight "+format(idNum(c))+" as a parent or donor.";
+    const next=stories.findIndex(v=>v!==c && first.includes(v));
+    const link=next<0?"":btn("story","See "+names[stories[next].pilot]+"’s first landing · Flight "+
+      format(idNum(stories[next])),"play","text",next);
+    return grid("<p>"+previous+" "+later+"</p>"+link,"row actionsLine");
   }
   function story(index=0,after=true) {
     const stories=L.discoveries(run);
     storyIndex=(index+stories.length)%stories.length;
     const c=stories[storyIndex], q=L.contrast(run,c), ghost=after?q.before:q.after, hero=after?q.after:q.before;
     const save=c.result.success && !q.before.result.success;
-    const heading=save?(q.changed.length===1?"One beat saved "+names[c.pilot]+".":callout(c)+"."):names[c.pilot]+" found a better route.";
+    const heading=save?(q.changed.length===1?"One beat made the difference.":names[c.pilot]+" landed this time."):names[c.pilot]+" improved this flight.";
     const keys=grid(key(after?"Without":"With","dash")+key(after?"With change":"Without change","",c.pilot)+key("Changed beats","gold"),"row keyRow");
     const info=(trial,label)=>grid('<span class="grow"><strong>'+label+'</strong><small>'+
       (["rock","edge"].includes(trial.result.stop)?trial.result.time.toFixed(2)+"s flown":trial.result.gap.toFixed(1)+" from center")+
@@ -425,14 +446,14 @@
     const control=grid(info(q.before,"Without the change")+info(c,"With the change")+radius,"stack noteBox");
     const detail=grid(q.changed.map(i=>grid('<b>Beat '+(i+1)+'</b><span>'+F.verbs[q.before.genes[i]]+' '+icon("arrow")+' '+F.verbs[c.genes[i]]+'</span>','diff')).join(""),"diffList");
     const donor=c.teacher!==null && c.parents.find(id=>L.find(run,id).pilot===c.teacher);
-    const extra=grid(head("Changed commands",tag("Flight "+format(idNum(c))))+detail+
+    const extra=grid(head("Changed commands",tag("Flight "+format(idNum(c))))+detail+storyHistory(c,stories)+
       grid((donor?btn("inspect","See "+names[c.teacher]+"’s flight","thread","text",donor):"")+
       btn("inspect","Inspect the parent","back","text",q.base.id)+
       (c.source==="compose"&&c.teacher!==null?'<small>The comparison keeps the first half of the combination. Only the borrowed half is removed.</small>':""),"row actionsLine"),"paper");
     const nav=grid(btn("story","","prev","circle",storyIndex-1,'aria-label="Previous discovery"')+
       '<small>Discovery '+(storyIndex+1)+' of '+stories.length+'</small>'+
       btn("story","","next","circle",storyIndex+1,'aria-label="Next discovery"'),"between");
-    const side=back()+title(roundName(c.generation), "spark",heading,describeChange(q))+control+
+    const side=back()+title(roundName(c.generation)+" · Flight "+format(idNum(c)), "spark",heading,describeChange(q))+control+
       switcher("undo",["Without","With change"],after?1:0)+btn("inspect","Inspect flight "+format(idNum(c)),"target","primary",c.id)+nav;
     show("story",{world,hero,ghost,highlight:q.changed},side,playback()+keys,
       note((after?"With":"Without")+" · "+stops[hero.result.stop],"route"),extra,heading);
@@ -456,19 +477,26 @@
           '<small>'+(i===0?"Parent":"Donor")+'</small>'+icon("next"),"","lineButton",id);
     }).join(""),"group");
   }
-  function commands(c) {
-    const origins=L.origins(run,c), changed=c.parents.length?L.find(run,c.parents[0]):null;
+  function beatChange({parent,changes,copied},i) {
+    if(!parent)return "";
+    const previous=F.verbs[parent.genes[i]];
+    if(copied.includes(i))return changes.includes(i)?"Copied in place of "+previous+".":
+      "Copied unchanged. The parent already had "+previous+".";
+    return changes.includes(i)?"Changed from "+previous+".":"Same as the parent.";
+  }
+  function commands(c,history) {
     const beats=grid(c.genes.map((n,i)=>{
-      const o=origins[i], alt=changed && changed.genes[i]!==n;
-      const text="Beat "+(i+1)+", "+F.verbs[n]+", "+(o.source==="demo"?"lesson":names[o.pilot])+(i>=c.result.path.length-1?", unreached":"");
+      const o=history.origins[i], alt=history.changes.includes(i);
+      const text="Beat "+(i+1)+", "+F.verbs[n]+", "+(o.source==="demo"?"lesson":names[o.pilot])+
+        (i>=c.result.path.length-1?", unreached":i>=L.completed(c)?", interrupted":"")+". "+beatChange(history,i);
       return btn("beat",'<span>'+(i+1)+'</span>'+icon(verbs[n])+'<i></i>',"",
         "beat bird"+o.pilot+(i>=c.result.path.length-1?" future":"")+(alt?" changed":"")+(o.source==="demo"?" taught":""),
         i,'aria-label="'+text+'" title="'+text+'"');
     }).join(""),"beats");
     return grid(head("24 commands",btn("edit","Change a command","edit","text"))+beats+
-      grid('<small>Pick a beat to see who contributed it.</small><div class="row legend">'+
+      grid('<small>Pick a beat to trace it.'+(history.parent?" Underlined commands differ from the parent.":"")+'</small><div class="row legend">'+
         active.map(i=>'<span class="bird'+i+'"><i class="brandDot"></i>'+names[i]+'</span>').join("")+
-        (run.lesson?'<span>✦ Lesson</span>':"")+'</div>',"between beatCaption"),"recorder");
+        (run.lesson?'<span>✦ Lesson source</span>':"")+'</div>',"between beatCaption"),"recorder");
   }
 
   function highlightBeat() {
@@ -491,13 +519,13 @@
     }else {
       scene.highlight=[idx];
       const o=scene.origins[idx];
-      const origin=o.source==="demo"?"Your lesson":o.source==="prior"?"From memory":names[o.pilot]+(o.source==="explore"?" explored":" changed this beat");
+      const origin=o.source==="demo"?"Your lesson":o.source==="prior"?"From memory":names[o.pilot]+(o.source==="explore"?" explored":" tried this command");
       const link=o.id && o.id!==c.id?btn("parent","Flight "+format(idNum(L.find(run,o.id))),"thread","text",o.id):"";
-      $("beatInfo").innerHTML="<div>"+origin+" "+link+'</div>'+btn("edit","Try another command","edit","text",idx);
+      $("beatInfo").innerHTML="<div>"+origin+" "+link+'</div><div>'+beatChange(scene,idx)+'</div>'+btn("edit","Try another command","edit","text",idx);
     }
   }
-  function inspectionFooter(c) {
-    const inherited=L.origins(run,c).slice(0,L.completed(c)).filter(o=>o.source==="demo").length;
+  function inspectionFooter(c,{origins,copied,changes}) {
+    const inherited=origins.slice(0,L.completed(c)).filter(o=>o.source==="demo").length;
     const used=c.placements.map(u=>{
       const s=L.skill(run,u.id);
       return moveLink(s,(c.uses.includes(u)?"Used":"Interrupted")+" at beat "+(u.start+1));
@@ -505,7 +533,9 @@
     const learned=run.skills.filter(s=>s.candidateId===c.id);
     const copies=run.list.filter(other=>other.parents.includes(c.id));
     const births=copies.length?btn("children","See "+copies.length+" direct "+(copies.length===1?"descendant":"descendants"),"thread","text",c.id):"";
-    const summary='<p>'+sourceText(c)+"."+(run.lesson?" "+inherited+" completed "+(inherited===1?"command traces":"commands trace")+" back to your lesson.":"")+"</p>";
+    const edits=copied.length?" Of "+copied.length+" copied "+(copied.length===1?"command":"commands")+
+      ", "+changes.length+" differed from the parent.":"";
+    const summary='<p>'+sourceText(c)+"."+edits+(run.lesson?" "+inherited+" completed "+(inherited===1?"command traces":"commands trace")+" back to your lesson.":"")+"</p>";
     return grid(grid(head("Flight history")+summary+births+parentLinks(c),"stack")+
       grid(head("Moves",btn("moves","Full library","layers","text"))+
         (used.length||learned.length?used.join("")+learned.map(s=>moveLink(s,"Discovered here")).join(""):'<p>No recorded move was inserted or discovered on this flight.</p>'),"stack"),"paper columns");
@@ -516,16 +546,15 @@
       inspected={path:[],wave:round};
     } else if(record && selected && c!==selected)inspected.path.push(selected);
     selected=c;
-    const parent=c.parents.length?L.find(run,c.parents[0]):null;
+    const history=L.commandHistory(run,c), parent=history.parent;
     const details=grid(stat(score(c.result),"Points")+stat(c.result.energy.toFixed(1),"Energy")+stat(c.result.time.toFixed(2)+"s","Time"),"metrics");
     const headline=title(roundName(c.generation)+" · Flight "+format(idNum(c)),"target",names[c.pilot]+"’s flight.",sourceText(c)+". "+stops[c.result.stop]+(c.result.success||c.result.stop==="miss"?" "+c.result.gap.toFixed(1)+" from the center.":" on beat "+(c.result.path.length-1)+"."));
     const side=back(inspected.path.length?"Previous flight":originPage==="story"?"Discovery":originPage==="wave"?"Generation":"Results","up")+
       headline+details+grid('<h3 id="beatsNow">Beat 1</h3><div id="beatInfo" aria-live="polite">Choose a beat below the sky to trace or change it.</div>',"stack noteBox")+
       (parent?grid(key("Parent","dash")+key("Flight "+format(idNum(c)),"",c.pilot),"row keyRow"):"")+
       grid(btn("catalog","All flights","grid","secondary","all")+btn("save","Save brain","download","primary"),"pair");
-    const changes=parent?c.genes.flatMap((n,i)=>n===parent.genes[i]?[]:[i]):[];
-    show("inspect",{world,hero:c,ghost:parent,changes,origins:L.origins(run,c)},side,
-      playback()+commands(c),note(names[c.pilot]+" · "+stops[c.result.stop],"route"),inspectionFooter(c),names[c.pilot]+". "+sourceText(c)+". "+stops[c.result.stop]);
+    show("inspect",{world,hero:c,ghost:parent,...history},side,
+      playback()+commands(c,history),note(names[c.pilot]+" · "+stops[c.result.stop],"route"),inspectionFooter(c,history),names[c.pilot]+". "+sourceText(c)+". "+stops[c.result.stop]);
     start(1,null,0,autoplay);
     snap();
   }
@@ -867,7 +896,7 @@
     const deck=playback()+grid(head("Choose a sky",'<small>+ Gain · − Loss · ✓ Both · × Neither</small>')+casesGrid,"recorder");
     const tail=grid(head("What changed?")+
       '<p>Only the terrain and wind change between test skies. A gain means only the later route landed. A loss means only the earlier one did. These are fixed checks. Replaying them shows the same cases.</p>'+
-      '<small>Open the downloaded data in Specialist Workshop with <code>python3 -m decision_workshop lab compare Grove-pairs.json --out comparison</code>.</small>',"stack paper");
+      '<small>Optional analysis requires a local Specialist Workshop checkout. Put Grove-pairs.json in the repository root and run <code>python3 -m decision_workshop lab compare Grove-pairs.json --out comparison</code> there.</small>',"stack paper");
     show("exam",{world:w,hero:{...last,result:b},ghost:{...first,result:a}},side,deck,note("Sky "+(index+1)+" · "+caseLabels[outcome],"wind"),tail,desc);
     start(1.28);snap();
   }

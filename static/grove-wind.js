@@ -263,7 +263,7 @@
         "One flyer can do both.":"The wind reversed.";
       const shortcut=step==="solo"&&summary.directed===summary.fixed?
         button("keepSolo","Keep "+name(rule.up)+" for both directions","secondary wide"):"";
-      const explain=step==="solo"?'<p><b>The repaired windsock now shows direction.</b> Check the <a href="#windLog">flight log</a>, then pick a flyer for each direction.</p>':"";
+      const explain=step==="solo"?'<p><b>The repaired windsock now shows direction.</b> Check the <a href="#windLog">flight log</a>, then pick a flyer for each direction. Those two picks are your rule.</p>':"";
       return panel(stepName(step==="solo"?"rule":editFrom),step==="solo"?title:"Revise your rule.",status+shortcut+
         '<form>'+explain+selector(trials[0],"up",draft?.up)+selector(trials[1],"down",draft?.down)+
         '<button type="submit" class="primary wide">'+(step==="edit"?"Replay this test":"Fly my rule")+' →</button></form>');
@@ -286,7 +286,7 @@
         'You predicted “'+forecastOptions[predictionId]+'”. '+(observed===predictionId?'That matches the flights. ':
         'The result was “'+forecastOptions[observed]+'”. ');
       const note='<p>'+predictionText+advice(s)+'</p>';
-      const more=step==="check"?'<p>Keep the same flyers and gardens. Double the steady wind on every trip.</p>'+nextTest("storm"):
+      const more=step==="check"?'<p>Keep the same flyers and gardens. Double the wind strength on every trip. Local gusts stay the same.</p>'+nextTest("storm"):
         '<p>In light wind, this rule landed '+previous.landed+' times. In strong wind it landed '+s.landed+' times. These are the same eight gardens.</p>'+
         '<div class="windPredict"><h3>'+questions.train+'</h3><div>'+
           button("train","↑ "+name(rule.up)+" in rising air","secondary",'data-key="up"')+
@@ -367,7 +367,7 @@
       const forward=options.next?next("next",options.nextLabel||"Try another case"):next("again","Start again");
       return panel("06 · Your flight plan",got+" of 32 delivered.",
         '<p><b>'+choices[rollout]+'</b> '+phrase+'</p>'+log+'<p>'+cost+'</p>'+
-        '<p class="sub">These are replays of gardens you’ve seen. Test the plan somewhere new before trusting it elsewhere.</p>'+
+        '<p class="sub">You’ve seen these gardens. Try your plan in fresh gardens before trusting it on other trips.</p>'+
         forward+button("program","Save my flight plan ↓")+
         '<div class="windActions">'+button("revise","Switch differently")+button("another","Practice again")+'</div>');
     }
@@ -389,7 +389,7 @@
       const back=options.exit?button("exit","← "+(options.exitLabel||"Results"),"text"):"";
       root.innerHTML=(back?'<div class="windBack">'+back+'</div>':"")+(start?intro():results())+
         '<p role="alert" tabindex="-1"></p>'+
-        '<p class="windFine">The flock starts with its best routes from 1,000 practice flights. These checks use fixed gardens. Repeating a check shows the same trips.</p>';
+        '<p class="windFine">The flock shared 1,000 practice flights in its home garden. Each flyer kept its best route. Repeating a test uses the same trips.</p>';
       root.querySelectorAll("[data-bird]").forEach(el=>A.portrait(el,Number(el.dataset.bird)));
       const heading=root.querySelector("h2");
       heading.id=titleId;heading.tabIndex=-1;

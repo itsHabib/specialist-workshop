@@ -62,7 +62,10 @@ async function check(browser,url,mobile) {
   assert.match(await get(".windPanel").innerText(),/replayed/);
   await wind("edit").click();
   await get('[name="up"][value="1"]').check();
+  await wind("visit",'[data-id="12"]').click();
+  assert.equal(await get('[name="up"][value="1"]').isChecked(),true);
   await get(".windLab form button").click();
+  assert.match(await get("#windTitle").innerText(),/16 of 16/);
   await wind("predict",'[data-id="0"]').click();
   assert.match(await get("#windTitle").innerText(),/6 of 16/);
   await wind("edit").click();
@@ -204,6 +207,30 @@ async function check(browser,url,mobile) {
       assert.match(await get("#panel").innerText(),/Flight 189/i);
     }
   }
+  const signals=await p.evaluate(()=>{
+    const world=GroveFlight.world(), run=GroveLab.train({world,seed:1,active:[0,1,2,3],
+      demo:{pilot:0,genes:GroveFlight.teach(world,0,GroveLab.practiceStroke(0))}});
+    const root=document.createElement("section");
+    document.body.append(root);
+    const values=[];
+    const host=GroveWind.mount(root,run,{still:true,onView(step,score){
+      if(step==="train"||step==="deploy")values.push([step,score.weather,score.landed,score.total]);
+    }});
+    const click=selector=>root.querySelector(selector).click();
+    click('[data-wind="send"][data-id="1"]');
+    for(const dir of ["up","down"])click('[name="'+dir+'"][value="1"]');
+    click('form button');
+    click('[data-wind="predict"]');
+    click('[data-wind="predict"]');
+    click('[data-wind="train"][data-key="down"]');
+    click('[data-wind="home"][data-key="light"]');
+    click('[data-wind="deploy"][data-key="strong"]');
+    click('[data-wind="conditions"][data-key="light"]');
+    host.destroy();root.remove();
+    return values;
+  });
+  assert.deepEqual(signals,[["train","strong",1,2],["train","light",0,2],
+    ["deploy","strong",19,32],["deploy","light",19,32]]);
   assert.deepEqual(errors,[]);
   await p.close();
   console.log("Passed at "+width+"px");

@@ -155,9 +155,9 @@
     return "";
   }
 
-  function numbers(summary) {
+  function numbers(summary,switched=false) {
     const item=(amount,label)=>'<div><b>'+amount+'</b><span>'+label+'</span></div>';
-    return '<div class="windNumbers">'+item(summary.landed,"Your rule")+item(summary.fixed,"Best single flyer")+
+    return '<div class="windNumbers">'+item(summary.landed,"Your rule")+item(summary.fixed,switched?"Best row total":"Best single flyer")+
       item(summary.directed,"Best by direction")+item(summary.possible,"At least one flyer landed")+'</div>';
   }
   function destinations(summary,at) {
@@ -375,9 +375,12 @@
       if(step==="train")return homeComparison();
       const choosing=step==="solo"||step==="edit";
       const s=summary;
-      const intro=choosing&&s.total===2?'Each flyer tried its route twice. Only the wind reversed. A single flyer needs two landings in the same row.':
+      const switched=step==="deploy"&&(rollout==="always"||(weather==="strong"&&rollout==="strong"));
+      const intro=switched?name(drill.pilot)+' uses the new route in '+(drill.direction==="up"?"rising":"sinking")+
+        ' air and the old route in the opposite direction. The best row can use both routes. The last count covers trips where at least one flyer landed.':
+        choosing&&s.total===2?'Each flyer tried its route twice. Only the wind reversed. A single flyer needs two landings in the same row.':
         'Compare your landings with the best single flyer, then the best choice for each direction. The last count includes every trip at least one flyer could finish.';
-      const scores=choosing&&s.total===2?"":numbers(s);
+      const scores=choosing&&s.total===2?"":numbers(s,switched);
       const pane=choosing?choice():step==="deploy"?rolloutPanel():verdict();
       return '<div class="windResults">'+replay()+pane+
         '<div id="windLog" tabindex="-1" class="windEvidence paper"><div><h3>Flight log'+(s.total===16?' · '+(Math.abs(trials[0].world.breeze)===2?'Strong':'Light')+' wind':'')+'</h3><p>'+intro+'</p>'+scores+'</div>'+
@@ -389,7 +392,7 @@
       const back=options.exit?button("exit","← "+(options.exitLabel||"Results"),"text"):"";
       root.innerHTML=(back?'<div class="windBack">'+back+'</div>':"")+(start?intro():results())+
         '<p role="alert" tabindex="-1"></p>'+
-        '<p class="windFine">The flock shared 1,000 practice flights in its home garden. Each flyer kept its best route. Repeating a test uses the same trips.</p>';
+        '<p class="windFine">The flock shared 1,000 practice flights in its home garden. A route is a list of 24 moves. The wind changes where those moves take the flyer. Repeating a test uses the same trips.</p>';
       root.querySelectorAll("[data-bird]").forEach(el=>A.portrait(el,Number(el.dataset.bird)));
       const heading=root.querySelector("h2");
       heading.id=titleId;heading.tabIndex=-1;
@@ -402,7 +405,8 @@
         if(root.getBoundingClientRect().top<0)root.scrollIntoView({block:"start"});
       }
       // The displayed replay can show just one wind strength out of the 32 scored trips.
-      const score=step==="deploy"?{landed:totals()[rollout].reduce((a,b)=>a+b),total:32,weather,replay:summary}:summary;
+      const score=home?{landed:home.flights.filter(c=>c.result.success).length,total:2,weather:homeWind,picks:home.flights}:
+        step==="deploy"?{landed:totals()[rollout].reduce((a,b)=>a+b),total:32,weather,replay:summary}:summary;
       options.onView?.(step,score);
     }
     function submit(e) {
@@ -429,6 +433,10 @@
           root.querySelector('[data-wind="home"][aria-pressed="true"]').focus({preventScroll:true});
           break;
         case "visit":
+          if(step==="edit"){
+            const fields=new FormData(root.querySelector("form"));
+            draft={up:Number(fields.get("up")),down:Number(fields.get("down"))};
+          }
           visit=i;
           const token=(step==="edit"?editFrom:step)+"-"+(step==="deploy"?weather+"-":"")+i;
           if(!inspected.includes(token))inspected.push(token);

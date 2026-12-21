@@ -867,6 +867,11 @@ def studio_page():
     return FileResponse(store.ROOT / "static" / "studio.html")
 
 
+@app.get("/grove")
+def grove_page():
+    return FileResponse(store.ROOT / "static" / "grove.html")
+
+
 @app.get("/analytics")
 def analytics_page():
     return FileResponse(store.ROOT / "static/analytics.html")

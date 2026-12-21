@@ -1,5 +1,7 @@
 # Specialist Workshop
 
+**[Teach a flock to fly](docs/GROVE.md)** · Draw a route around a rock. Watch 1,000 flights, undo a borrowed move and see which flyers can still land when the wind changes. Open `/grove` on the local app or run `python3 -m workshop grove --out Grove.html` for the offline version.
+
 **[Build an interactive lab](docs/INTERACTIVE-LABS.md)** · Start with your own goal using `python3 -m decision_workshop lab init --help`. Compare existing runs with [a five-case example](docs/INTERACTIVE-LABS.md#start-with-two-recorded-runs). When totals tie, [look for a gain and a regression in the same group](docs/INTERACTIVE-LABS.md#stress-a-decision-that-looks-unchanged). For a fitted rule, run `python3 -m decision_workshop lab demo --out my-lab` and open `my-lab/index.html`. Pick a strategy, find its largest loss and try a decision before seeing the answer. The [craft-lab skill](skills/craft-lab/SKILL.md) helps an agent design its own experiments.
 
 **[What should we try next?](skills/next-experiment/SKILL.md)** Give an agent one line, `Use $next-experiment on this project.` It will look for competing explanations and propose the cheapest test that could change your decision. [Use it with or without installation](docs/AGENT-ADOPTION.md#start-with-one-question).

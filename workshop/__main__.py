@@ -1,4 +1,4 @@
-"""Unified flagship CLI for Specialist Workshop: xray, ceiling, compile, evaporate-demo, studio."""
+"""Unified flagship CLI for Specialist Workshop: xray, ceiling, compile, evaporate-demo, studio, grove."""
 
 from __future__ import annotations
 
@@ -203,6 +203,13 @@ def _cmd_studio(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_grove(args: argparse.Namespace) -> int:
+    from workshop.grove_export import export_grove
+
+    print(json.dumps(export_grove(args.out), indent=2, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m workshop",
@@ -247,6 +254,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_stud = sub.add_parser("studio", help="Export the zero-server offline Proof & Evaporation HTML Studio")
     p_stud.add_argument("--out", default="studio-standalone.html", help="Output standalone HTML path")
     p_stud.set_defaults(func=_cmd_studio)
+
+    p_grove = sub.add_parser("grove", help="Export the Grove flight experiment as one offline HTML file")
+    p_grove.add_argument("--out", default="Grove.html", help="Output standalone HTML path")
+    p_grove.set_defaults(func=_cmd_grove)
 
     return parser
 

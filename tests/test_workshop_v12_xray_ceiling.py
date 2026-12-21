@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
+import math
 from pathlib import Path
 import sys
+import tempfile
+import types
 from typing import Any
 
 import pytest
@@ -34,7 +38,12 @@ from workshop.pipeline_ceiling import (
     StageCeilingRow,
     diagnose_pipeline_ceiling,
 )
-from workshop.rule_prover import CellSpaceOverflowError, FeatureAxis, MonotoneSpec
+from workshop.rule_prover import (
+    CellSpaceOverflowError,
+    FeatureAxis,
+    MonotoneSpec,
+    PolicyProofCertificate,
+)
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -885,22 +894,22 @@ def test_pipeline_ceiling_binary_filter_net_gain_witness_and_upper_bound_invaria
     # Rejecting the mixed bucket removes 5 negatives AND loses 5 positives (net win delta = 0),
     # so final ceiling is 5/10 = 0.50 and filter_verdict MUST be "impossible" (never "attainable_in_sample").
     witness_records: list[dict[str, Any]] = []
-    for i in range(5):
+    for _ in range(5):
         witness_records.append(
             {
                 "target_action": "EXPEDITE",
                 "stage_states": {
-                    "intake": {"bucket": "shared", "row": f"pos_{i}"},
+                    "intake": {"bucket": "shared", "polarity": "pos"},
                     "collapsed": {"bucket": "shared"},
                 },
             }
         )
-    for j in range(5):
+    for _ in range(5):
         witness_records.append(
             {
                 "target_action": "DEFER",
                 "stage_states": {
-                    "intake": {"bucket": "shared", "row": f"neg_{j}"},
+                    "intake": {"bucket": "shared", "polarity": "neg"},
                     "collapsed": {"bucket": "shared"},
                 },
             }
@@ -972,5 +981,1221 @@ def test_xray_two_hop_transitive_helpers_trace_live_and_shadowed_branches() -> N
     )
     assert closure_report.initial_certificate.verified is True
     assert closure_report.dead_branch_lines == ()
+
+
+# ---------------------------------------------------------------------------
+# 3. Hardening Regression Suite: Affine Inversion, Scope Multi-Constants,
+#    Fail-Closed Unharvested Splits, Polyglot Arithmetic, Multi-Stage Rescue,
+#    and Anti-Memorization High-Cardinality ID Quarantine
+# ---------------------------------------------------------------------------
+
+
+def test_xray_affine_float_equality_and_nextafter_ieee754_witnesses() -> None:
+    def _float_spike_policy(x: float) -> str:
+        if x * 10 == 2:
+            return "B"
+        return "A"
+
+    assert _float_spike_policy(0.2) == "B"
+    assert _float_spike_policy(0.3) == "A"
+
+    report = xray_policy_function(
+        _float_spike_policy,
+        action_order=("A", "B"),
+        monotone_specs=(MonotoneSpec("x", "non_decreasing"),),
+        repair=True,
+    )
+    by_name = {h.name: h for h in report.harvested_axes}
+    assert by_name["x"].kind == "numeric"
+    assert 0.2 in by_name["x"].raw_thresholds
+    assert report.dead_branch_lines == ()
+    assert report.initial_certificate.monotonicity_ok is False
+    assert report.initial_certificate.verified is False
+    assert len(report.non_monotone_cliffs) >= 1
+    assert report.non_monotone_cliffs[0]["action_low"] == "B"
+    assert report.non_monotone_cliffs[0]["action_high"] == "A"
+
+    # IEEE-754 rounding witness: `(1 / 49) * 49 == 0.9999999999999999 != 1`,
+    # whereas `math.nextafter(1 / 49, math.inf) * 49 == 1.0 == 1`.
+    assert (1.0 / 49.0) * 49.0 != 1
+    assert math.nextafter(1.0 / 49.0, math.inf) * 49.0 == 1
+
+    def _ieee_ulp_spike(x: float) -> str:
+        if x * 49 == 1:
+            return "B"
+        return "A"
+
+    ulp_report = xray_policy_function(
+        _ieee_ulp_spike,
+        action_order=("A", "B"),
+        monotone_specs=(MonotoneSpec("x", "non_decreasing"),),
+    )
+    assert ulp_report.dead_branch_lines == ()
+    assert ulp_report.initial_certificate.verified is False
+    assert len(ulp_report.non_monotone_cliffs) >= 1
+
+
+def test_xray_affine_single_feature_constant_folding_int_cast_and_abs() -> None:
+    def _scaled_load_route(load: Any) -> str:
+        if load * 2 > 150:
+            return "SHED"
+        return "SERVE"
+
+    rep_load = xray_policy_function(
+        _scaled_load_route,
+        action_order=("SERVE", "SHED"),
+        monotone_specs=(MonotoneSpec("load", "non_decreasing"),),
+    )
+    load_axis = {h.name: h for h in rep_load.harvested_axes}["load"]
+    assert load_axis.kind == "numeric"
+    assert 75.0 in load_axis.raw_thresholds
+    assert rep_load.dead_branch_lines == ()
+    assert rep_load.initial_certificate.verified is True
+
+    # Single-assignment affine local alias + compile-time constant arithmetic folding (`LIMIT * 2`).
+    base_limit = 75
+
+    def _aliased_scaled_route(load: float, margin: float) -> str:
+        scaled = load * 2
+        if scaled > base_limit * 2:
+            return "SHED"
+        if 100 - margin >= 95:
+            return "SERVE"
+        if (margin + 10) / 4 >= 5:
+            return "SHED"
+        return "SERVE"
+
+    rep_alias = xray_policy_function(
+        _aliased_scaled_route,
+        action_order=("SERVE", "SHED"),
+        monotone_specs=(
+            MonotoneSpec("load", "non_decreasing"),
+            MonotoneSpec("margin", "non_decreasing"),
+        ),
+    )
+    alias_axes = {h.name: h for h in rep_alias.harvested_axes}
+    assert 75.0 in alias_axes["load"].raw_thresholds
+    assert 5 in alias_axes["margin"].raw_thresholds
+    assert 10.0 in alias_axes["margin"].raw_thresholds
+    assert rep_alias.dead_branch_lines == ()
+    assert rep_alias.initial_certificate.verified is True
+
+    # `abs(a * feat + b)` solves both +c and -c; `int(feat) > 50` includes 49, 50, 51 so 50.5 vs 51.0 is split!
+    def _int_and_abs_policy(x: float, drift: float) -> str:
+        if abs(2 * drift - 6) >= 4:
+            return "SHED"
+        if int(x) > 50:
+            return "SHED"
+        return "SERVE"
+
+    _, ia_axes = harvest_python_cell_space(_int_and_abs_policy)
+    ia_by_name = {h.name: h for h in ia_axes}
+    assert {49, 50, 51}.issubset(set(ia_by_name["x"].raw_thresholds))
+    assert {1.0, 5.0}.issubset(set(ia_by_name["drift"].raw_thresholds))
+    assert any(50 < v < 51 for v in ia_by_name["x"].values)
+    assert 51 in ia_by_name["x"].values
+
+
+def test_xray_branch_reassigned_local_multi_constants_harvest_all_splits() -> None:
+    def _vip_dynamic_limit(vip: bool, score: int) -> str:
+        limit = 50
+        if vip:
+            limit = 80
+        if score >= limit:
+            return "EXPEDITE"
+        return "NORMAL"
+
+    # At score=65: vip=False -> EXPEDITE, vip=True -> NORMAL (violates vip non_decreasing!).
+    report = xray_policy_function(
+        _vip_dynamic_limit,
+        action_order=("NORMAL", "EXPEDITE"),
+        monotone_specs=(
+            MonotoneSpec("score", "non_decreasing"),
+            MonotoneSpec("vip", "non_decreasing"),
+        ),
+        repair=True,
+    )
+    by_name = {h.name: h for h in report.harvested_axes}
+    assert by_name["score"].raw_thresholds == (50, 80)
+    assert any(50 < v < 80 for v in by_name["score"].values)
+    assert report.initial_certificate.verified is False
+    assert any(c["feature"] == "vip" for c in report.non_monotone_cliffs)
+    assert report.repaired_result is not None
+    assert report.repaired_result.verified is True
+
+
+def test_xray_fail_closed_on_unharvested_multi_feature_nonlinear_and_unknown_calls() -> None:
+    def _sum_policy(a: float, b: float) -> str:
+        t = a + b
+        if t == 0.37:
+            return "DEFER"
+        if t > 10:
+            return "CRITICAL"
+        return "NORMAL"
+
+    def _product_policy(x: float, y: float) -> str:
+        if x * y > 5:
+            return "CRITICAL"
+        return "NORMAL"
+
+    def _modulo_policy(x: int) -> str:
+        if x % 3 == 0:
+            return "DEFER"
+        return "NORMAL"
+
+    def _opaque_transform(val: float) -> float:
+        return math.sin(val)
+
+    def _unknown_call_policy(x: float) -> str:
+        if math.sin(x) > 0.999999:
+            return "DEFER"
+        if _opaque_transform(x) > 2.0:
+            return "CRITICAL"
+        return "NORMAL"
+
+    for bad_fn in (_sum_policy, _product_policy, _modulo_policy, _unknown_call_policy):
+        rep = xray_policy_function(
+            bad_fn,
+            action_order=ROUTE_ACTION_ORDER,
+            monotone_specs=(),
+            repair=True,
+        )
+        assert len(rep.unharvested_conditions) >= 1
+        assert rep.initial_certificate.verified is False
+        assert any(cx.kind == "unharvested_condition" for cx in rep.initial_certificate.counterexamples)
+        # Certificate must remain cryptographically well-formed and round-trip cleanly.
+        reloaded_cert = PolicyProofCertificate.from_dict(rep.initial_certificate.to_dict())
+        assert reloaded_cert.verified is False
+        # Must NOT synthesize a falsely-"verified" CEGIS table over an incomplete 1D grid!
+        assert rep.repaired_result is None
+        assert rep.changed_cell_count == 0
+        # Branches sitting under unharvested conditions (like `t == 0.37`) must NOT be falsely accused as dead!
+        assert rep.dead_branch_lines == ()
+        assert len(rep.to_dict()["unharvested_conditions"]) >= 1
+
+
+def test_xray_module_attribute_helpers_one_line_dead_branches_and_none_guards() -> None:
+    # 1. Cross-module `mod.helper(...)` attribute call resolution.
+    with tempfile.TemporaryDirectory() as tmp:
+        base = Path(tmp)
+        helper_path = base / "ext_helper_rules.py"
+        helper_path.write_text(
+            "EXT_SCALE = 2\n"
+            "EXT_LIMIT = 150\n"
+            "def is_overloaded(load_val: float) -> bool:\n"
+            "    return load_val * EXT_SCALE > EXT_LIMIT\n",
+            encoding="utf-8",
+        )
+        policy_path = base / "ext_policy_entry.py"
+        policy_path.write_text(
+            "import ext_helper_rules as rules_mod\n"
+            "def decide(load: float) -> str:\n"
+            "    if rules_mod.is_overloaded(load):\n"
+            "        return 'CRITICAL'\n"
+            "    return 'NORMAL'\n",
+            encoding="utf-8",
+        )
+        sys.path.insert(0, str(base))
+        try:
+            spec = importlib.util.spec_from_file_location("_tmp_ext_policy_entry", str(policy_path))
+            assert spec is not None and spec.loader is not None
+            mod_obj = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mod_obj)
+
+            ext_report = xray_policy_function(
+                mod_obj.decide,
+                action_order=ROUTE_ACTION_ORDER,
+                monotone_specs=(MonotoneSpec("load", "non_decreasing"),),
+            )
+            ext_axes = {h.name: h for h in ext_report.harvested_axes}
+            assert 75.0 in ext_axes["load"].raw_thresholds
+            assert ext_report.dead_branch_lines == ()
+            assert ext_report.initial_certificate.verified is True
+        finally:
+            sys.path.remove(str(base))
+            sys.modules.pop("ext_helper_rules", None)
+            sys.modules.pop("_tmp_ext_policy_entry", None)
+
+    # Also verify same-file namespace attribute call `ns.helper(...)` with dead-branch tracing.
+    def _ns_check(x: int) -> bool:
+        if x > 90 and x < 10: return True  # one-line dead branch inside namespace helper
+        return x >= 60
+
+    ns = types.SimpleNamespace(check=_ns_check)
+
+    def _ns_policy(x: int) -> str:
+        if ns.check(x):
+            return "EXPEDITE"
+        return "NORMAL"
+
+    ns_rep = xray_policy_function(
+        _ns_policy,
+        action_order=ROUTE_ACTION_ORDER,
+        monotone_specs=(MonotoneSpec("x", "non_decreasing"),),
+    )
+    assert ns_rep.initial_certificate.verified is True
+    assert len(ns_rep.dead_branch_lines) == 1
+
+    # 2. Accurate single-line `if x > 80: return "CRITICAL"` shadowed after `if x > 50: return "EXPEDITE"`.
+    def _single_line_shadow_policy(x: int) -> str:
+        if x > 50: return "EXPEDITE"
+        if x > 80: return "CRITICAL"  # single-line shadowed dead branch
+        return "NORMAL"
+
+    one_line_rep = xray_policy_function(
+        _single_line_shadow_policy,
+        action_order=ROUTE_ACTION_ORDER,
+        monotone_specs=(MonotoneSpec("x", "non_decreasing"),),
+    )
+    assert len(one_line_rep.dead_branch_lines) == 1
+    src_lines = Path(__file__).read_text(encoding="utf-8").splitlines()
+    assert "single-line shadowed dead branch" in src_lines[one_line_rep.dead_branch_lines[0] - 1]
+
+    # 3. Defensive `is None` and `is not None` guard branches on non-None axes must NOT trigger false dead branches.
+    def _defensive_none_guarded(score: int | None, quota: int | None) -> str:
+        if score is None: return "DEFER"
+        if quota is not None:
+            if score >= 70 and quota >= 10:
+                return "CRITICAL"
+        else:
+            return "DEFER"
+        return "NORMAL"
+
+    none_rep = xray_policy_function(
+        _defensive_none_guarded,
+        action_order=ROUTE_ACTION_ORDER,
+        monotone_specs=(
+            MonotoneSpec("score", "non_decreasing"),
+            MonotoneSpec("quota", "non_decreasing"),
+        ),
+    )
+    assert none_rep.unharvested_conditions == ()
+    assert none_rep.dead_branch_lines == ()
+    assert none_rep.initial_certificate.verified is True
+
+
+def test_harvest_polyglot_underscores_constant_arithmetic_loops_and_go_idioms() -> None:
+    go_code = """
+    package router
+
+    const (
+        baseTimeout = 5 * 1000
+        burstCap    = 10_000
+    )
+
+    func RouteRequest(req Request) string {
+        metaVal, ok := req.Headers["trace"]
+        if !ok {
+            return "DEFER"
+        }
+        parsed, err := parseHeader(metaVal)
+        if err != nil || !isHealthy(parsed) {
+            return "DEFER"
+        }
+        for i := 0; i < 10; i++ {
+            if i < 3 {
+                continue
+            }
+        }
+        for idx, item := range req.Items {
+            if idx == 0 && item == "" {
+                continue
+            }
+        }
+        if req.LatencyMs > baseTimeout || req.PayloadBytes >= burstCap {
+            return "CRITICAL"
+        }
+        if req.AgeSec >= 10 * 60 && req.Score > 100 + 25 {
+            return "EXPEDITE"
+        }
+        if req.LatencyMs > 5 * unknownDynamicLimit() {
+            return "CRITICAL"
+        }
+        return "NORMAL"
+    }
+    """
+    _, go_axes = harvest_polyglot_thresholds(go_code, language="go")
+    go_by_name = {h.name: h for h in go_axes}
+
+    assert "i" not in go_by_name
+    assert "idx" not in go_by_name
+    assert "ok" not in go_by_name
+    assert "err" not in go_by_name
+    assert "isHealthy" not in go_by_name
+    assert "parseHeader" not in go_by_name
+    # Partial prefix `5` from `5 * unknownDynamicLimit()` must NEVER be harvested!
+    assert go_by_name["LatencyMs"].raw_thresholds == (5000,)
+    assert go_by_name["PayloadBytes"].raw_thresholds == (10000,)
+    assert go_by_name["AgeSec"].raw_thresholds == (600,)
+    assert go_by_name["Score"].raw_thresholds == (125,)
+
+    js_code = """
+    const SLA_MS = 5 * 1000;
+    const MAX_QUEUE = 10_000;
+    function evaluateRoute(ctx) {
+      for (let i = 0; i < 10; i++) {
+        if (i < 2) continue;
+      }
+      if (!verifySignature(ctx)) {
+        return "DEFER";
+      }
+      if (ctx.latency > SLA_MS || ctx.queueDepth >= MAX_QUEUE) {
+        return "CRITICAL";
+      }
+      if (ctx.windowSec > 10 * 60 || ctx.credits >= 100 + 25) {
+        return "EXPEDITE";
+      }
+      if (ctx.latency > 5 * unknownFn()) {
+        return "CRITICAL";
+      }
+      return "NORMAL";
+    }
+    """
+    _, js_axes = harvest_polyglot_thresholds(js_code, language="js")
+    js_by_name = {h.name: h for h in js_axes}
+
+    assert "i" not in js_by_name
+    assert "verifySignature" not in js_by_name
+    assert js_by_name["latency"].raw_thresholds == (5000,)
+    assert js_by_name["queueDepth"].raw_thresholds == (10000,)
+    assert js_by_name["windowSec"].raw_thresholds == (600,)
+    assert js_by_name["credits"].raw_thresholds == (125,)
+
+
+def test_pipeline_ceiling_multi_version_upstream_field_rescue() -> None:
+    # `raw` has noisy `x` (50% ceiling: always 0 regardless of target),
+    # `mid` overwrites `x` with refined label-bearing `x` (100% ceiling),
+    # `final` drops `x` (collapsing to 50% ceiling).
+    records: list[dict[str, Any]] = []
+    for idx in range(20):
+        label = "ALLOW" if idx % 2 == 0 else "BLOCK"
+        noisy_x = idx % 2 if idx < 10 else ((idx + 1) % 2)  # 50% match on bucket 0 and 50% on bucket 1!
+        refined_x = 1 if label == "ALLOW" else 0
+        records.append(
+            {
+                "target_action": label,
+                "stage_states": {
+                    "raw": {"group": "all", "x": noisy_x},
+                    "mid": {"group": "all", "x": refined_x},
+                    "final": {"group": "all"},
+                },
+            }
+        )
+
+    report = diagnose_pipeline_ceiling(records, target_accuracy=0.95)
+    assert report.stages[0].attainable_accuracy == pytest.approx(0.50)
+    assert report.stages[1].attainable_accuracy == pytest.approx(1.00)
+    assert report.stages[2].attainable_accuracy == pytest.approx(0.50)
+    assert report.bottleneck_stage == "final"
+
+    rescue_by_fields = {c.fields: c for c in report.top_field_rescues}
+    assert ("mid.x",) in rescue_by_fields
+    assert ("raw.x",) in rescue_by_fields
+    assert report.top_field_rescues[0].fields == ("mid.x",)
+    assert report.top_field_rescues[0].restored_accuracy == pytest.approx(1.00)
+    assert report.top_field_rescues[0].clears_target is True
+    assert rescue_by_fields[("raw.x",)].restored_accuracy == pytest.approx(0.50)
+
+
+def test_pipeline_ceiling_quarantines_high_cardinality_ids_and_prefers_compact_buckets() -> None:
+    # 1. Unique `request_id` at intake ("req-0", "req-1", ...) dropped at `sanitize`,
+    # while real 2-bucket `signal` is dropped at `compact`.
+    # Even with label noise on 2 cases (true generalizing ceiling = 18/20 = 0.90),
+    # `request_id` must NOT fabricate a 100% Stage-0 memorization ceiling or rank #1 in rescues!
+    records: list[dict[str, Any]] = []
+    for idx in range(20):
+        sig = "high" if idx < 10 else "low"
+        # 9/10 consistent in each signal bucket -> true generalizing ceiling is 18/20 = 0.90.
+        if idx < 10:
+            action = "EXPEDITE" if idx < 9 else "NORMAL"
+        else:
+            action = "NORMAL" if idx < 19 else "EXPEDITE"
+        records.append(
+            {
+                "target_action": action,
+                "stage_states": {
+                    "intake": {"request_id": f"req-{idx}", "signal": sig, "const_k": 1},
+                    "sanitize": {"signal": sig, "const_k": 1},
+                    "compact": {"const_k": 1},
+                },
+            }
+        )
+
+    report = diagnose_pipeline_ceiling(records, target_accuracy=0.85)
+    assert report.quarantined_fields == ("request_id",)
+    # Stage 0 (`intake`) and Stage 1 (`sanitize`) both reflect the true 90% generalizing ceiling, NOT 100%!
+    assert report.stages[0].attainable_accuracy == pytest.approx(0.90)
+    assert report.stages[1].attainable_accuracy == pytest.approx(0.90)
+    assert report.stages[2].attainable_accuracy == pytest.approx(0.50)
+    # `compact` (which dropped `signal`) is the true BOTTLENECK, never `sanitize` (which dropped `request_id`)!
+    assert report.bottleneck_stage == "compact"
+    assert all("request_id" not in c.fields for c in report.top_field_rescues)
+    assert report.top_field_rescues[0].fields == ("signal",)
+    assert report.top_field_rescues[0].restored_accuracy == pytest.approx(0.90)
+    assert "request_id" in report.format_text()
+    assert report.to_dict()["quarantined_fields"] == ["request_id"]
+
+    # Opting out explicitly (`quarantine_high_cardinality_ids=False`) restores raw memorization behavior.
+    raw_mem = diagnose_pipeline_ceiling(
+        records,
+        target_accuracy=0.85,
+        quarantine_high_cardinality_ids=False,
+    )
+    assert raw_mem.quarantined_fields == ()
+    assert raw_mem.stages[0].attainable_accuracy == pytest.approx(1.00)
+
+    # 2. Among non-quarantined rescues tied on accuracy and arity, fewer induced buckets outranks alphabetical order!
+    tie_records: list[dict[str, Any]] = []
+    for idx in range(20):
+        is_fast = idx < 10
+        action = "FAST" if is_fast else "SLOW"
+        # `a_fragmented` splits into 5 buckets of 4 cases each; `z_compact` splits into 2 buckets of 10 cases each!
+        frag_bucket = f"b_{idx // 4}"  # b_0, b_1 (FAST), b_2 (Wait: make pure 4-buckets so accuracy is 1.0!)
+        # Make 24 cases so 6 buckets of 4 (`a_fragmented`) and 2 buckets of 12 (`z_compact`) both achieve 100%!
+        tie_records.append((idx, action, frag_bucket))
+
+    tie_cases: list[dict[str, Any]] = []
+    for idx in range(24):
+        is_fast = idx < 12
+        action = "FAST" if is_fast else "SLOW"
+        frag_val = f"frag_{idx // 4}"  # 6 pure buckets of 4 cases each (0..2 FAST, 3..5 SLOW)
+        compact_val = "comp_fast" if is_fast else "comp_slow"  # 2 pure buckets of 12 cases each
+        tie_cases.append(
+            {
+                "target_action": action,
+                "stage_states": {
+                    "intake": {"a_fragmented": frag_val, "z_compact": compact_val, "base": 1},
+                    "final": {"base": 1},
+                },
+            }
+        )
+
+    tie_rep = diagnose_pipeline_ceiling(tie_cases, target_accuracy=0.95)
+    assert tie_rep.quarantined_fields == ()
+    assert tie_rep.top_field_rescues[0].fields == ("z_compact",)
+    assert tie_rep.top_field_rescues[0].distinct_buckets == 2
+    assert tie_rep.top_field_rescues[1].fields == ("a_fragmented",)
+    assert tie_rep.top_field_rescues[1].distinct_buckets == 6
+
+
+def test_pipeline_ceiling_filter_impossibility_verdict_bounded_combos_and_format_text() -> None:
+    # 1. Single collapsed bucket with (1 positive, 9 negatives) at target=0.80, max_positive_loss=0:
+    # Unconstrained plurality predicts negative on all 10 cases (90% >= 80%),
+    # whereas zero-positive-loss binary filter bounds prove target is IMPOSSIBLE!
+    filter_cases: list[dict[str, Any]] = [
+        {
+            "target_action": "EXPEDITE",
+            "stage_states": {
+                "intake": {"group": "g", "kind": "pos"},
+                "final": {"group": "g"},
+            },
+        }
+    ]
+    for _ in range(9):
+        filter_cases.append(
+            {
+                "target_action": "DEFER",
+                "stage_states": {
+                    "intake": {"group": "g", "kind": "neg"},
+                    "final": {"group": "g"},
+                },
+            }
+        )
+
+    f_rep = diagnose_pipeline_ceiling(
+        filter_cases,
+        target_accuracy=0.80,
+        binary_positive_label="EXPEDITE",
+        max_positive_loss=0,
+    )
+    assert f_rep.final_ceiling_accuracy == pytest.approx(0.90)
+    assert f_rep.stages[-1].filter_verdict == "impossible"
+    assert f_rep.verdict == "impossible_filter_bounds"
+    assert f_rep.target_mathematically_impossible is True
+    rendered_f = f_rep.format_text()
+    assert "IMPOSSIBLE" in rendered_f
+    assert "ATTAINABLE" not in rendered_f
+
+    # 2. Bounded combinatorics (`max_rescue_combinations`):
+    wide_cases = [
+        {
+            "target_action": "A" if idx % 2 == 0 else "B",
+            "stage_states": {
+                "intake": {**{f"f_{k}": (idx + k) % 2 for k in range(12)}, "keep": 1},
+                "final": {"keep": 1},
+            },
+        }
+        for idx in range(8)
+    ]
+    # Budget=20 allows all 12 arity-1 rescues (`comb(12, 1) == 12 <= 20`) and cleanly caps arity-2 (`12 + 66 > 20`).
+    capped_rep = diagnose_pipeline_ceiling(
+        wide_cases,
+        target_accuracy=0.95,
+        max_rescue_arity=3,
+        max_rescue_combinations=20,
+    )
+    assert len(capped_rep.top_field_rescues) == 12
+    assert all(len(c.fields) == 1 for c in capped_rep.top_field_rescues)
+
+    with pytest.raises(ValueError, match="max_rescue_combinations"):
+        diagnose_pipeline_ceiling(wide_cases, max_rescue_combinations=5)
+
+    # 3. `format_text()` prints BOTH best 1-field rescue (non-clearing) AND minimal target-clearing multi-field rescue!
+    xor_cases: list[dict[str, Any]] = []
+    for a_val, b_val, act in ((0, 0, "A"), (0, 1, "B"), (1, 0, "B"), (1, 1, "A")):
+        for _ in range(4):
+            xor_cases.append(
+                {
+                    "target_action": act,
+                    "stage_states": {
+                        "intake": {"bit_a": a_val, "bit_b": b_val, "const": 1},
+                        "final": {"const": 1},
+                    },
+                }
+            )
+    xor_rep = diagnose_pipeline_ceiling(xor_cases, target_accuracy=0.95, max_rescue_arity=2)
+    xor_txt = xor_rep.format_text()
+    assert "Top 1-field rescue:" in xor_txt
+    assert "clears_target=False" in xor_txt
+    assert "Minimal target-clearing rescue (2-field):" in xor_txt
+    assert "clears_target=True" in xor_txt
+
+
+def test_xray_ieee754_cancellation_except_handlers_and_comprehensions_fail_closed() -> None:
+    """Astra Round-2 + Fable Round-2 regression: float absorption `(x+1e16)-1e16`, `except` bodies, and comprehensions."""
+    # 1. Astra IEEE-754 absorption witness: returns B at 0.9 and A at 1.125!
+    def _float_cancel(x: float) -> str:
+        if 0.75 < x < 1.5 and (x + 1e16) - 1e16 == 0:
+            return "B"
+        return "A"
+
+    assert _float_cancel(0.9) == "B"
+    assert _float_cancel(1.125) == "A"
+    rep_cancel = xray_policy_function(
+        _float_cancel,
+        action_order=("A", "B"),
+        monotone_specs=(MonotoneSpec("x", "non_decreasing"),),
+    )
+    assert rep_cancel.dead_branch_lines == ()
+    assert len(rep_cancel.unharvested_conditions) >= 1
+    assert rep_cancel.initial_certificate.verified is False
+    assert rep_cancel.repaired_result is None
+    assert rep_cancel.verified_policy is None
+
+    # 2. Fable ExceptHandler witness: thresholds inside `except` are harvested, and unharvested conditions fail closed.
+    def _except_threshold(ctx: dict[str, Any]) -> str:
+        try:
+            if ctx.get("urgent", False):
+                return "CRITICAL"
+        except RuntimeError:
+            if ctx.get("amount", 0) > 100:
+                return "EXPEDITE"
+        return "NORMAL"
+
+    _, exc_axes = harvest_python_cell_space(_except_threshold)
+    exc_by_name = {h.name: h for h in exc_axes}
+    assert "amount" in exc_by_name
+    assert 100 in exc_by_name["amount"].raw_thresholds
+
+    # 3. Fable comprehension witness: constant table harvests thresholds; dynamic table fails closed!
+    const_bands = ((50, "DEFER"), (100, "NORMAL"))
+
+    def _const_comp(ctx: dict[str, Any]) -> str:
+        if ctx.get("paused", False):
+            return "DEFER"
+        return next((act for lim, act in const_bands if ctx.get("amount", 0) <= lim), "EXPEDITE")
+
+    rep_const_comp = xray_policy_function(
+        _const_comp,
+        action_order=("DEFER", "NORMAL", "EXPEDITE"),
+        monotone_specs=(MonotoneSpec("amount", "non_decreasing"),),
+    )
+    comp_by_name = {h.name: h for h in rep_const_comp.harvested_axes}
+    assert {50, 100}.issubset(set(comp_by_name["amount"].raw_thresholds))
+    assert rep_const_comp.initial_certificate.verified is True
+
+    def _dyn_comp(ctx: dict[str, Any]) -> str:
+        if ctx.get("paused", False):
+            return "DEFER"
+        return next((act for lim, act in iter(const_bands) if ctx.get("amount", 0) <= lim), "EXPEDITE")
+
+    rep_dyn_comp = xray_policy_function(
+        _dyn_comp,
+        action_order=("DEFER", "NORMAL", "EXPEDITE"),
+    )
+    assert len(rep_dyn_comp.unharvested_conditions) >= 1
+    assert rep_dyn_comp.initial_certificate.verified is False
+
+    # 4. Astra `abs((x + 1e16) - 1e16) == 0` wrapped non-affine float absorption fails closed!
+    def _abs_float_cancel(x: float) -> str:
+        if 0.75 < x < 1.5 and abs((x + 1e16) - 1e16) == 0:
+            return "B"
+        return "A"
+
+    assert _abs_float_cancel(0.9) == "B"
+    assert _abs_float_cancel(1.125) == "A"
+    rep_abs_cancel = xray_policy_function(
+        _abs_float_cancel,
+        action_order=("A", "B"),
+        monotone_specs=(MonotoneSpec("x", "non_decreasing"),),
+    )
+    assert rep_abs_cancel.dead_branch_lines == ()
+    assert len(rep_abs_cancel.unharvested_conditions) >= 1
+    assert rep_abs_cancel.initial_certificate.verified is False
+    assert rep_abs_cancel.verified_policy is None
+
+    # 5. Fable feature-bearing comprehension element `sum(row["x"] * w for w in (1, 2, 3)) > 10` fails closed!
+    def _sum_comp_policy(row: dict[str, Any]) -> str:
+        if row["x"] > 100:
+            return "DENY"
+        if sum(row["x"] * w for w in (1, 2, 3)) > 10:
+            return "DENY"
+        return "ALLOW"
+
+    rep_sum_comp = xray_policy_function(
+        _sum_comp_policy,
+        action_order=("ALLOW", "DENY"),
+    )
+    assert len(rep_sum_comp.unharvested_conditions) >= 1
+    assert rep_sum_comp.initial_certificate.verified is False
+    assert rep_sum_comp.verified_policy is None
+
+    # 6. Fable mid-try local binding overwritten before end of try (`v = row["x"]; risky(); v = 0` -> `except: if v > 5`)!
+    def _risky_call() -> None:
+        return None
+
+    def _mid_try_binding(row: dict[str, Any]) -> str:
+        v = 0
+        try:
+            v = row["x"]
+            _risky_call()
+            v = 0
+        except RuntimeError:
+            if v > 5:
+                return "DENY"
+        return "ALLOW"
+
+    _, mid_axes = harvest_python_cell_space(_mid_try_binding)
+    mid_by_name = {h.name: h for h in mid_axes}
+    assert 5 in mid_by_name["x"].raw_thresholds
+
+
+def test_pipeline_ceiling_stage_name_collision_and_exact_knapsack_positive_loss() -> None:
+    """Astra Round-2 regression: literal `raw.x` collision avoidance and exact 0/1 knapsack filter verdict."""
+    # 1. Literal `raw.x` (50% noisy) alongside multi-stage `x` (`raw` has 100% signal, `mid` clobbers `x` to constant 0)
+    collision_cases: list[dict[str, Any]] = []
+    for idx in range(8):
+        label = "POS" if idx % 2 == 0 else "NEG"
+        collision_cases.append(
+            {
+                "target_action": label,
+                "stage_states": {
+                    "raw": {"raw.x": idx // 4, "x": idx % 2, "k": 1},
+                    "mid": {"raw.x": idx // 4, "x": 0, "k": 1},
+                    "final": {"k": 1},
+                },
+            }
+        )
+    col_rep = diagnose_pipeline_ceiling(collision_cases, target_accuracy=0.95)
+    assert col_rep.top_field_rescues[0].restored_accuracy == 1.0
+    assert col_rep.top_field_rescues[0].clears_target is True
+    assert col_rep.top_field_rescues[0].fields == ("raw::x",)
+
+    # 2. Two buckets each with 2 positives and 4 negatives (12 total), max_positive_loss=3, target=7/12:
+    # Rejecting both loses 4 > 3 positives; rejecting at most one yields 6/12 < 7/12 -> impossible!
+    knap_cases: list[dict[str, Any]] = []
+    for b_id in (0, 1):
+        for _ in range(2):
+            knap_cases.append(
+                {
+                    "target_action": "POS",
+                    "stage_states": {
+                        "intake": {"bucket": b_id, "keep": 1},
+                        "final": {"keep": 1},
+                    },
+                }
+            )
+        for _ in range(4):
+            knap_cases.append(
+                {
+                    "target_action": "NEG",
+                    "stage_states": {
+                        "intake": {"bucket": b_id, "keep": 1},
+                        "final": {"keep": 1},
+                    },
+                }
+            )
+    knap_rep = diagnose_pipeline_ceiling(
+        knap_cases,
+        target_accuracy=7.0 / 12.0,
+        binary_positive_label="POS",
+        max_positive_loss=3,
+    )
+    assert knap_rep.top_field_rescues[0].fields == ("bucket",)
+    assert knap_rep.top_field_rescues[0].clears_target is False
+    knap_direct = diagnose_pipeline_ceiling(
+        [
+            {"target_action": r["target_action"], "stage_states": {"only": r["stage_states"]["intake"]}}
+            for r in knap_cases
+        ],
+        target_accuracy=7.0 / 12.0,
+        binary_positive_label="POS",
+        max_positive_loss=3,
+    )
+    assert knap_direct.verdict == "unresolved_filter_bounds"
+
+
+def test_round4_truthiness_absorption_walrus_nested_try_and_multiclass_filter() -> None:
+    """Astra & Fable Round-4 regression witnesses across ast_xray and pipeline_ceiling."""
+    # 1. Truthiness `not abs((x + 1e16) - 1e16)` and unit-scale `abs((x + 1.0) - 1.0) == 0` fail closed!
+    def _truthy_abs_cancel(x: float) -> str:
+        if 0.75 < x < 1.5 and not abs((x + 1e16) - 1e16):
+            return "B"
+        return "A"
+
+    assert _truthy_abs_cancel(0.9) == "B"
+    rep_truthy = xray_policy_function(_truthy_abs_cancel, action_order=("A", "B"))
+    assert len(rep_truthy.unharvested_conditions) >= 1
+    assert rep_truthy.initial_certificate.verified is False
+    assert rep_truthy.verified_policy is None
+
+    def _unit_abs_cancel(x: float) -> str:
+        if 5e-17 < x < 4e-16 and abs((x + 1.0) - 1.0) == 0:
+            return "B"
+        return "A"
+
+    assert _unit_abs_cancel(1e-16) == "B"
+    assert _unit_abs_cancel(3e-16) == "A"
+    rep_unit = xray_policy_function(_unit_abs_cancel, action_order=("A", "B"))
+    assert len(rep_unit.unharvested_conditions) >= 1
+    assert rep_unit.initial_certificate.verified is False
+    assert rep_unit.verified_policy is None
+
+    # 2. PEP 572 walrus assignment `[v := row["x"] for _ in (1,)]` leaks `v` to enclosing scope!
+    def _comp_walrus_policy(row: dict[str, Any]) -> str:
+        v = 0.0
+        _ = [v := row["x"] for _ in (1,)]
+        if 6.0 < v < 8.0:
+            return "B"
+        return "A"
+
+    _, walrus_axes = harvest_python_cell_space(_comp_walrus_policy)
+    walrus_by_name = {h.name: h for h in walrus_axes}
+    assert 6.0 in walrus_by_name["x"].raw_thresholds
+    assert 8.0 in walrus_by_name["x"].raw_thresholds
+    rep_walrus = xray_policy_function(_comp_walrus_policy, action_order=("A", "B"))
+    assert rep_walrus.unharvested_conditions == ()
+
+    # 3. Nested `if` inside `try:` assigning `v = row["x"]` before `raise` or overwriting `v = 0` reaches `except`!
+    def _maybe_fail() -> None:
+        return None
+
+    def _nested_try_raise(row: dict[str, Any]) -> str:
+        v = 0.0
+        try:
+            if row["flag"]:
+                v = row["x"]
+                raise RuntimeError("boom")
+        except RuntimeError:
+            if 6.0 < v < 8.0:
+                return "B"
+        return "A"
+
+    def _nested_try_overwrite(row: dict[str, Any]) -> str:
+        v = 0
+        try:
+            if row["flag"]:
+                v = row["x"]
+                _maybe_fail()
+                v = 0
+        except RuntimeError:
+            if v > 5:
+                return "DENY"
+        return "ALLOW"
+
+    _, n_raise_axes = harvest_python_cell_space(_nested_try_raise)
+    n_raise_by_name = {h.name: h for h in n_raise_axes}
+    assert 6.0 in n_raise_by_name["x"].raw_thresholds
+    assert 8.0 in n_raise_by_name["x"].raw_thresholds
+
+    _, n_over_axes = harvest_python_cell_space(_nested_try_overwrite)
+    n_over_by_name = {h.name: h for h in n_over_axes}
+    assert 5 in n_over_by_name["x"].raw_thresholds
+
+    # 4. Multi-class `PAAA` and `BBCC` buckets with `binary_positive_label="P"`, `max_positive_loss=0`:
+    # Preserving every `P` yields at most 1 + 2 = 3/8 wins, so target 5/8 is `impossible_filter_bounds`!
+    paaa_bbcc_cases = [
+        {"target_action": lbl, "stage_states": {"only": {"bucket": 0}}}
+        for lbl in ("P", "A", "A", "A")
+    ] + [
+        {"target_action": lbl, "stage_states": {"only": {"bucket": 1}}}
+        for lbl in ("B", "B", "C", "C")
+    ]
+    mc_rep = diagnose_pipeline_ceiling(
+        paaa_bbcc_cases,
+        target_accuracy=5.0 / 8.0,
+        binary_positive_label="P",
+        max_positive_loss=0,
+    )
+    assert mc_rep.verdict == "impossible_filter_bounds"
+    assert mc_rep.target_mathematically_impossible is True
+
+    # 5. `5 < x < 6 and 100 - x >= 95` is reachable at `x = 5.000000000000003` (IEEE-754 multi-ulp rounding window)!
+    def _sub_rounding_window(x: float) -> str:
+        if 5.0 < x < 6.0 and 100 - x >= 95:
+            return "B"
+        return "A"
+
+    assert _sub_rounding_window(5.000000000000003) == "B"
+    rep_sub_win = xray_policy_function(_sub_rounding_window, action_order=("A", "B"))
+    assert rep_sub_win.dead_branch_lines == ()
+    assert rep_sub_win.initial_certificate.verified is True
+    assert rep_sub_win.verified_policy is not None
+    assert rep_sub_win.verified_policy.evaluate({"x": 5.000000000000003}) == "B"
+
+    # 6. Affine-vs-affine `2 * x + 1.0 > x + 1.0` where offsets cancel fails closed instead of ignoring empty roots!
+    def _affine_vs_affine_cancel(x: float) -> str:
+        if 2 * x + 1.0 > x + 1.0:
+            return "B"
+        return "A"
+
+    rep_aff_cancel = xray_policy_function(_affine_vs_affine_cancel, action_order=("A", "B"))
+    assert len(rep_aff_cancel.unharvested_conditions) >= 1
+    assert rep_aff_cancel.initial_certificate.verified is False
+    assert rep_aff_cancel.verified_policy is None
+
+    # 7. Sequential comprehension walrus `[v := v + 1 for _ in (0, 1)]` unrolls twice -> `x = 4.5` hits `6 < v < 8`!
+    def _seq_comp_walrus(row: dict[str, Any]) -> str:
+        v = row["x"]
+        _ = [v := v + 1 for _ in (0, 1)]
+        if 6.0 < v < 8.0:
+            return "B"
+        return "A"
+
+    assert _seq_comp_walrus({"x": 4.5}) == "B"
+    rep_seq_w = xray_policy_function(_seq_comp_walrus, action_order=("A", "B"))
+    assert rep_seq_w.unharvested_conditions == ()
+    assert rep_seq_w.verified_policy is not None
+    assert rep_seq_w.verified_policy.evaluate({"x": 4.5}) == "B"
+
+    # 8. Handler assigning `v = row["x"]` and raising before `v = 0` reaches `finally:` (`6 < v < 8`)!
+    def _handler_raise_to_finally(row: dict[str, Any]) -> str:
+        v = 0.0
+        out = "A"
+        try:
+            if row["flag"]:
+                raise RuntimeError("step1")
+        except RuntimeError:
+            v = row["x"]
+            if row["flag2"]:
+                raise ValueError("step2")
+            v = 0.0
+        finally:
+            if 6.0 < v < 8.0:
+                out = "B"
+        return out
+
+    _, fin_axes = harvest_python_cell_space(_handler_raise_to_finally)
+    fin_by_name = {h.name: h for h in fin_axes}
+    assert 6.0 in fin_by_name["x"].raw_thresholds
+    assert 8.0 in fin_by_name["x"].raw_thresholds
+
+    # 9. Equal-slope float cancellation (`x + 1.0 > x` and `(x + 1.0) - x > 0`) fails closed!
+    def _eq_slope_cmp(x: float) -> str:
+        if float(1 << 53) < x < float((1 << 53) + 24) and x + 1.0 > x:
+            return "B"
+        return "A"
+
+    def _eq_slope_sub(x: float) -> str:
+        if float(1 << 53) < x < float((1 << 53) + 24) and (x + 1.0) - x > 0:
+            return "B"
+        return "A"
+
+    for fn_eq in (_eq_slope_cmp, _eq_slope_sub):
+        assert fn_eq(float((1 << 53) + 2)) == "B"
+        rep_eq = xray_policy_function(fn_eq, action_order=("A", "B"))
+        assert len(rep_eq.unharvested_conditions) >= 1
+        assert rep_eq.initial_certificate.verified is False
+        assert rep_eq.verified_policy is None
+
+    # 10. Conditional walrus `[(v := 0) if i else 0 for i in (0,)]` preserves prior `v = x` when `i == 0`!
+    def _cond_walrus_comp(row: dict[str, Any]) -> str:
+        v = row["x"]
+        _ = [(v := 0.0) if i else 0.0 for i in (0,)]
+        if 0.0 < row["x"] < 10.0 and 6.0 < v < 8.0:
+            return "B"
+        return "A"
+
+    assert _cond_walrus_comp({"x": 7.0}) == "B"
+    rep_cw = xray_policy_function(_cond_walrus_comp, action_order=("A", "B"))
+    assert rep_cw.dead_branch_lines == ()
+    assert rep_cw.verified_policy is not None
+    assert rep_cw.verified_policy.evaluate({"x": 7.0}) == "B"
+
+    # 11. Non-monotone IEEE-754 saw-tooth `2 * x + 4.0 >= x + 5.0` at `x = 1 - 5 * 2**-53` (`0.9999999999999994`)!
+    def _sawtooth_affine_cmp(x: float) -> str:
+        if 2 * x + 4.0 >= x + 5.0:
+            return "B"
+        return "A"
+
+    probe_saw = 1.0 - 5.0 * (2.0**-53)
+    assert _sawtooth_affine_cmp(probe_saw) == "B"
+    assert _sawtooth_affine_cmp(1.0 - 4.0 * (2.0**-53)) == "A"
+    rep_saw = xray_policy_function(_sawtooth_affine_cmp, action_order=("A", "B"))
+    assert rep_saw.unharvested_conditions == ()
+    assert rep_saw.verified_policy is not None
+    assert rep_saw.verified_policy.evaluate({"x": probe_saw}) == "B"
+    assert rep_saw.verified_policy.evaluate({"x": 1.0 - 4.0 * (2.0**-53)}) == "A"
+
+    # 12. High-slope `23 * x >= 22 * x + 1048576` at `x = 1048575.9999999969`!
+    def _high_slope_cmp(x: float) -> str:
+        if 23.0 * x >= 22.0 * x + 1048576.0:
+            return "B"
+        return "A"
+
+    probe_hs = 1048575.9999999969
+    assert _high_slope_cmp(probe_hs) == "B"
+    rep_hs = xray_policy_function(_high_slope_cmp, action_order=("A", "B"))
+    assert rep_hs.unharvested_conditions == ()
+    assert rep_hs.verified_policy is not None
+    assert rep_hs.verified_policy.evaluate({"x": probe_hs}) == "B"
+
+    # 13. `IfExp` test walrus `1 if (v := v + 1) else 1` evaluates test ONCE (`x = 5.5` -> `v = 6.5` in `6 < v < 8`)!
+    def _ifexp_test_walrus(row: dict[str, Any]) -> str:
+        v = row["x"]
+        _ = 1 if (v := v + 1.0) else 1
+        if 0.0 < row["x"] < 10.0 and 6.0 < v < 8.0:
+            return "B"
+        return "A"
+
+    assert _ifexp_test_walrus({"x": 5.5}) == "B"
+    rep_iew = xray_policy_function(_ifexp_test_walrus, action_order=("A", "B"))
+    assert rep_iew.dead_branch_lines == ()
+    assert rep_iew.verified_policy is not None
+    assert rep_iew.verified_policy.evaluate({"x": 5.5}) == "B"
+
+    # 14. Short-circuited chained comparison `0 < x < (v := 0)` preserves `v = x` when `x = -7 < 0`!
+    def _chained_cmp_short_circuit(row: dict[str, Any]) -> str:
+        v = row["x"]
+        _ = 0.0 < row["x"] < (v := 0.0)
+        if -10.0 < row["x"] < 0.0 and -8.0 < v < -6.0:
+            return "B"
+        return "A"
+
+    assert _chained_cmp_short_circuit({"x": -7.0}) == "B"
+    rep_cc = xray_policy_function(_chained_cmp_short_circuit, action_order=("A", "B"))
+    assert rep_cc.dead_branch_lines == ()
+    assert rep_cc.verified_policy is not None
+    assert rep_cc.verified_policy.evaluate({"x": -7.0}) == "B"
+
+    # 15. Very high slope*root `1089 * x >= 1087 * x + 3145728.0` never misclassifies `1572864.0 - 9 * 2**-32`!
+    def _very_high_slope_cmp(x: float) -> str:
+        if 1089 * x >= 1087 * x + 3145728.0:
+            return "B"
+        return "A"
+
+    w_vhs = 1572864.0 - 9.0 * (2.0**-32)
+    assert _very_high_slope_cmp(w_vhs) == "B"
+    rep_vhs = xray_policy_function(_very_high_slope_cmp, action_order=("A", "B"))
+    if rep_vhs.verified_policy is not None:
+        assert rep_vhs.verified_policy.evaluate({"x": w_vhs}) == "B"
+    else:
+        assert len(rep_vhs.unharvested_conditions) >= 1
+        assert rep_vhs.initial_certificate.verified is False
+
+    # 16. Value-returning `BoolOp` (`v = row["x"] or 0`) preserves `row["x"]` operand value!
+    def _boolop_value_fallback(row: dict[str, Any]) -> str:
+        v = row["x"] or 0.0
+        if 0.0 < row["x"] < 10.0 and 6.0 < v < 8.0:
+            return "B"
+        return "A"
+
+    assert _boolop_value_fallback({"x": 7.0}) == "B"
+    rep_bvf = xray_policy_function(_boolop_value_fallback, action_order=("A", "B"))
+    assert rep_bvf.dead_branch_lines == ()
+    assert rep_bvf.verified_policy is not None
+    assert rep_bvf.verified_policy.evaluate({"x": 7.0}) == "B"
+
+    # 17. `v + 2**53 == 2**53` distinguishing `int(1)` vs `float(1.0)` fails closed in `xray_policy_function`!
+    c_2p53 = 1 << 53
+
+    def _int_vs_float_xray(row: dict[str, Any]) -> str:
+        v = row["x"] or 0
+        if v == 1 and v + c_2p53 == c_2p53:
+            return "B"
+        return "A"
+
+    assert _int_vs_float_xray({"x": 1}) == "A"
+    assert _int_vs_float_xray({"x": 1.0}) == "B"
+    rep_ivf = xray_policy_function(_int_vs_float_xray, action_order=("A", "B"))
+    assert len(rep_ivf.unharvested_conditions) >= 1
+    assert rep_ivf.initial_certificate.verified is False
+    assert rep_ivf.verified_policy is None
+
+    # 18. `int(...)` wrap: `int(x + 1024.0) >= 1025` certifies `1.0 - 2**-44`, and `int(1089*x - 1087*x)` fails closed!
+    def _int_wrap_monotone(x: float) -> str:
+        if int(x + 1024.0) >= 1025:
+            return "B"
+        return "A"
+
+    w_iwm = 1.0 - (2.0**-44)
+    assert _int_wrap_monotone(w_iwm) == "B"
+    rep_iwm = xray_policy_function(_int_wrap_monotone, action_order=("A", "B"))
+    assert rep_iwm.verified_policy is not None
+    assert rep_iwm.verified_policy.evaluate({"x": w_iwm}) == "B"
+
+    def _int_wrap_high_slope(x: float) -> str:
+        if int(1089 * x - 1087 * x) >= 3145728:
+            return "B"
+        return "A"
+
+    w_iwhs = 1572864.0 - 9.0 * (2.0**-32)
+    assert _int_wrap_high_slope(w_iwhs) == "B"
+    rep_iwhs = xray_policy_function(_int_wrap_high_slope, action_order=("A", "B"))
+    if rep_iwhs.verified_policy is not None:
+        assert rep_iwhs.verified_policy.evaluate({"x": w_iwhs}) == "B"
+    else:
+        assert len(rep_iwhs.unharvested_conditions) >= 1
+        assert rep_iwhs.initial_certificate.verified is False
+
+    # 19. `if (v := v + 1.0) != 0.0:` evaluates walrus ONCE despite `_classify_none_guard` pre-check!
+    def _if_cmp_walrus_once(row: dict[str, Any]) -> str:
+        v = row["x"]
+        if (v := v + 1.0) != 0.0:
+            if 0.0 < row["x"] < 10.0 and 6.0 < v < 8.0:
+                return "B"
+        return "A"
+
+    assert _if_cmp_walrus_once({"x": 5.5}) == "B"
+    assert _if_cmp_walrus_once({"x": 6.5}) == "B"
+    rep_icw = xray_policy_function(_if_cmp_walrus_once, action_order=("A", "B"))
+    assert rep_icw.dead_branch_lines == ()
+    assert rep_icw.verified_policy is not None
+    assert rep_icw.verified_policy.evaluate({"x": 5.5}) == "B"
+    assert rep_icw.verified_policy.evaluate({"x": 6.5}) == "B"
+
+    # 20. `int(x + float(2**56)) >= float(2**56) + 16` at `x = 9.0` & `int(float(x)) >= 2**54 + 9` at `2**54 + 10` / `+ 11`!
+    c_2p56_f = float(1 << 56)
+
+    def _int_multi_jump_cmp(x: float) -> str:
+        if int(x + c_2p56_f) >= c_2p56_f + 16.0:
+            return "B"
+        return "A"
+
+    assert _int_multi_jump_cmp(9.0) == "B"
+    assert _int_multi_jump_cmp(7.0) == "A"
+    rep_imj = xray_policy_function(_int_multi_jump_cmp, action_order=("A", "B"))
+    assert rep_imj.verified_policy is not None
+    assert rep_imj.verified_policy.evaluate({"x": 9.0}) == "B"
+    assert rep_imj.verified_policy.evaluate({"x": 7.0}) == "A"
+
+    c_2p54_9 = (1 << 54) + 9
+
+    def _int_float_large_int(x: int) -> str:
+        if int(float(x)) >= c_2p54_9:
+            return "B"
+        return "A"
+
+    assert _int_float_large_int((1 << 54) + 10) == "A"
+    assert _int_float_large_int((1 << 54) + 11) == "B"
+    rep_ifli = xray_policy_function(_int_float_large_int, action_order=("A", "B"))
+    assert rep_ifli.verified_policy is not None
+    assert rep_ifli.verified_policy.evaluate({"x": (1 << 54) + 10}) == "A"
+    assert rep_ifli.verified_policy.evaluate({"x": (1 << 54) + 11}) == "B"
+
+    # 21. Fractional-root mixed int/float `3 * x + c == c + 20` (`c = 3 * 2**53`, `7` vs `7.0`) fails closed!
+    c_3_2p53 = 3 * (1 << 53)
+
+    def _frac_root_int_vs_float(row: dict[str, Any]) -> str:
+        x = row["x"]
+        if 3 * x + c_3_2p53 == c_3_2p53 + 20:
+            return "B"
+        return "A"
+
+    assert _frac_root_int_vs_float({"x": 7}) == "A"
+    assert _frac_root_int_vs_float({"x": 7.0}) == "B"
+    rep_fr = xray_policy_function(_frac_root_int_vs_float, action_order=("A", "B"))
+    assert len(rep_fr.unharvested_conditions) >= 1
+    assert rep_fr.verified_policy is None
+
+    # 22. `xray_policy_function` propagates unharvested `tier0_invariant` conditions (`x == 1 and x + 2**53 == 2**53`)!
+    def _simple_eq_one(row: dict[str, Any]) -> str:
+        return "B" if row["x"] == 1 else "A"
+
+    def _inv_unharvested_float_absorb(row: dict[str, Any], act: str) -> tuple[bool, str]:
+        return (not (row["x"] == 1 and row["x"] + c_2p53 == c_2p53 and act == "B"), "float_absorb_inv")
+
+    rep_inv_unh = xray_policy_function(
+        _simple_eq_one,
+        action_order=("A", "B"),
+        tier0_invariant=_inv_unharvested_float_absorb,
+    )
+    assert len(rep_inv_unh.unharvested_conditions) >= 1
+    assert rep_inv_unh.initial_certificate.verified is False
+    assert rep_inv_unh.verified_policy is None
+
+    # 23. Exact integer outer offset `int(float(x)) + 2**60 >= 2**60 + 2**54 + 9` preserves exact comparison!
+    def _int_float_large_outer_offset(x: int) -> str:
+        offset = 1152921504606846976  # 2**60
+        target = 1170935903116328969  # offset + 2**54 + 9
+        if int(float(x)) + offset >= target:
+            return "B"
+        return "A"
+
+    assert _int_float_large_outer_offset((1 << 54) + 10) == "A"
+    assert _int_float_large_outer_offset((1 << 54) + 11) == "B"
+    rep_iflo = xray_policy_function(_int_float_large_outer_offset, action_order=("A", "B"))
+    assert rep_iflo.verified_policy is not None
+    assert rep_iflo.verified_policy.evaluate({"x": (1 << 54) + 10}) == "A"
+    assert rep_iflo.verified_policy.evaluate({"x": (1 << 54) + 11}) == "B"
+
+    # 24. `abs(float(x) - float(2**53)) >= 17.0` & `x - 2**53 > 17.0` clamp at `abs` vertex and harvest exact int preimages!
+    c_2p53_f = float(1 << 53)
+
+    def _abs_float_near_vertex_large_int(x: int) -> str:
+        return "B" if abs(float(x) - c_2p53_f) >= 17.0 else "A"
+
+    assert _abs_float_near_vertex_large_int((1 << 53) + 17) == "A"
+    assert _abs_float_near_vertex_large_int((1 << 53) + 18) == "B"
+    assert _abs_float_near_vertex_large_int((1 << 53) - 16) == "A"
+    assert _abs_float_near_vertex_large_int((1 << 53) - 17) == "B"
+    rep_aflv = xray_policy_function(_abs_float_near_vertex_large_int, action_order=("A", "B"))
+    assert rep_aflv.verified_policy is not None
+    assert rep_aflv.verified_policy.evaluate({"x": (1 << 53) + 17}) == "A"
+    assert rep_aflv.verified_policy.evaluate({"x": (1 << 53) + 18}) == "B"
+    assert rep_aflv.verified_policy.evaluate({"x": (1 << 53) - 16}) == "A"
+    assert rep_aflv.verified_policy.evaluate({"x": (1 << 53) - 17}) == "B"
+
+    def _sub_int_cmp_float_large_int(x: int) -> str:
+        return "B" if x - c_2p53 > 17.0 else "A"
+
+    assert _sub_int_cmp_float_large_int((1 << 53) + 17) == "A"
+    assert _sub_int_cmp_float_large_int((1 << 53) + 18) == "B"
+    rep_sicf = xray_policy_function(_sub_int_cmp_float_large_int, action_order=("A", "B"))
+    assert rep_sicf.verified_policy is not None
+    assert rep_sicf.verified_policy.evaluate({"x": (1 << 53) + 17}) == "A"
+    assert rep_sicf.verified_policy.evaluate({"x": (1 << 53) + 18}) == "B"
+
+    # 25. IEEE-754 ordinal float bisection resolves adjacent float64 transitions across wide `2**75` outer-offset windows!
+    def _wide_window_ordinal_bisect(x: float) -> str:
+        offset = 37778931862957161709568  # 2**75
+        base = 1.8014398509481984e16  # 2**54
+        limit = 37778949877355671191553  # 2**75 + 2**54 + 1
+        return "B" if int(3.0 * x + base) + offset >= limit else "A"
+
+    assert _wide_window_ordinal_bisect(0.6666666666666666) == "A"
+    assert _wide_window_ordinal_bisect(0.6666666666666667) == "A"
+    assert _wide_window_ordinal_bisect(0.6666666666666669) == "B"
+    rep_wwob = xray_policy_function(_wide_window_ordinal_bisect, action_order=("A", "B"))
+    assert rep_wwob.verified_policy is not None
+    assert rep_wwob.verified_policy.evaluate({"x": 0.6666666666666666}) == "A"
+    assert rep_wwob.verified_policy.evaluate({"x": 0.6666666666666667}) == "A"
+    assert rep_wwob.verified_policy.evaluate({"x": 0.6666666666666669}) == "B"
+
+
+
+
+
+
 
 

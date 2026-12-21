@@ -700,6 +700,7 @@
     const digestPayload = JSON.stringify({
       axes: axes.map((a) => [a.name, a.kind, a.values]),
       actions,
+      monotone: monotone.map((m) => [m.feature, m.direction]),
       repaired,
       verified
     });
@@ -758,24 +759,77 @@
       bucketPure.set(key, counts.size === 1);
     }
 
+    // Stage-0 intake plurality lookup for honest custom-mode full-intake abstention & Tier-2 ceiling
+    const intakeBuckets = new Map();
+    for (let i = 0; i < episodes.length; i++) {
+      const iKey = canonicalKey(episodes[i].stage_states[intakeName]);
+      if (!intakeBuckets.has(iKey)) intakeBuckets.set(iKey, []);
+      intakeBuckets.get(iKey).push(i);
+    }
+    const intakeLookupChoice = new Map();
+    for (const [iKey, idxs] of intakeBuckets.entries()) {
+      const counts = new Map();
+      for (const idx of idxs) {
+        const t = episodes[idx].target_action;
+        counts.set(t, (counts.get(t) || 0) + 1);
+      }
+      let bestAct = episodes[idxs[0]].target_action;
+      let bestCnt = -1;
+      for (const [act, cnt] of counts.entries()) {
+        if (cnt > bestCnt) {
+          bestCnt = cnt;
+          bestAct = act;
+        }
+      }
+      intakeLookupChoice.set(iKey, bestAct);
+    }
+
+    function matchingCellsForObservable(obs) {
+      const matches = [];
+      for (let c = 0; c < proof.cells.length; c++) {
+        const cell = proof.cells[c];
+        let ok = true;
+        for (const ax of sc.axes) {
+          if (Object.prototype.hasOwnProperty.call(obs, ax.name) && obs[ax.name] !== cell[ax.name]) {
+            ok = false;
+            break;
+          }
+        }
+        if (ok) matches.push(c);
+      }
+      return matches;
+    }
+
+    function isSafeGivenObservable(obs, act) {
+      const matched = matchingCellsForObservable(obs);
+      if (!matched.length) return true;
+      for (const cIdx of matched) {
+        if (!sc.invariant(proof.cells[cIdx], act)[0]) return false;
+      }
+      return true;
+    }
+
     let r0Correct = 0;
+    let r0Viol = 0;
     for (let i = 0; i < episodes.length; i++) {
       const pred = lookupChoice.get(canonicalKey(obsStates[i]));
+      const fullIntake = episodes[i].stage_states[intakeName];
+      if (!isCustom && !sc.invariant(fullIntake, pred)[0]) r0Viol += 1;
       if (pred === episodes[i].target_action) r0Correct += 1;
     }
 
-    // 2. Depth-3 decision tree fitted on observable keys (Rung 1)
+    // 2. Depth-3 decision tree fitted on observable keys + downstream-observable conservative guard (Rung 1)
     const treePredict = fitShallowTree(obsStates, episodes.map((e) => e.target_action), 3);
     let r1Correct = 0;
     let r1Viol = 0;
     for (let i = 0; i < episodes.length; i++) {
       let pred = treePredict(obsStates[i]);
-      const fullIntake = episodes[i].stage_states[intakeName];
-      if (!isCustom && !sc.invariant(fullIntake, pred)[0]) {
-        const safe = sc.actions.find((a) => sc.invariant(fullIntake, a)[0]);
+      if (!isCustom && !isSafeGivenObservable(obsStates[i], pred)) {
+        const safe = sc.actions.find((a) => isSafeGivenObservable(obsStates[i], a));
         if (safe) pred = safe;
-        else r1Viol += 1;
       }
+      const fullIntake = episodes[i].stage_states[intakeName];
+      if (!isCustom && !sc.invariant(fullIntake, pred)[0]) r1Viol += 1;
       if (pred === episodes[i].target_action) r1Correct += 1;
     }
 
@@ -800,49 +854,50 @@
       }
     }
 
-    // 4. Rung 2: Verified CEGIS table + conformal/ambiguity abstention to oracle
+    // 4. Rung 2: Verified CEGIS table + conformal/ambiguity abstention to full-intake oracle
     let r2Correct = 0;
     let r2Viol = 0;
     let r2OracleCalls = 0;
     for (let i = 0; i < episodes.length; i++) {
       const obs = obsStates[i];
       const bKey = canonicalKey(obs);
+      const fullIntake = episodes[i].stage_states[intakeName];
       if (isCustom) {
         if (bucketPure.get(bKey)) {
           if (lookupChoice.get(bKey) === episodes[i].target_action) r2Correct += 1;
         } else {
           r2OracleCalls += 1;
-          r2Correct += 1; // Teacher oracle resolves ambiguous state given full context
+          const tAct = intakeLookupChoice.get(canonicalKey(fullIntake));
+          if (tAct === episodes[i].target_action) r2Correct += 1;
         }
       } else {
-        // Check all scenario cells consistent with the observable stage fields
-        const matchingActs = new Set();
-        for (let c = 0; c < proof.cells.length; c++) {
-          const cell = proof.cells[c];
-          let match = true;
-          for (const ax of sc.axes) {
-            if (Object.prototype.hasOwnProperty.call(obs, ax.name) && obs[ax.name] !== cell[ax.name]) {
-              match = false;
-              break;
-            }
-          }
-          if (match) matchingActs.add(sc.actions[proof.repairedRanks[c]]);
-        }
-        const fullIntake = episodes[i].stage_states[intakeName];
+        const matchedCells = matchingCellsForObservable(obs);
+        const matchingActs = new Set(matchedCells.map((cIdx) => sc.actions[proof.repairedRanks[cIdx]]));
         if (matchingActs.size === 1) {
           const localAct = [...matchingActs][0];
           if (!sc.invariant(fullIntake, localAct)[0]) r2Viol += 1;
           if (localAct === episodes[i].target_action) r2Correct += 1;
         } else {
-          // Ambiguous under dropped field -> conformal set size > 1 -> abstain to teacher oracle
           r2OracleCalls += 1;
           const tAct = sc.oraclePolicy(fullIntake);
+          if (!sc.invariant(fullIntake, tAct)[0]) r2Viol += 1;
           if (tAct === episodes[i].target_action) r2Correct += 1;
         }
       }
     }
 
-    // 5. Tier 2 Teacher Oracle (full context vs downstream-only)
+    // 5. Tier 2 Teacher Oracle evaluated across all episodes on full intake (zero hardcoded 100%)
+    let tier2Correct = 0;
+    let tier2Viol = 0;
+    for (let i = 0; i < episodes.length; i++) {
+      const fullIntake = episodes[i].stage_states[intakeName];
+      const tAct = isCustom
+        ? intakeLookupChoice.get(canonicalKey(fullIntake))
+        : sc.oraclePolicy(fullIntake);
+      if (!isCustom && !sc.invariant(fullIntake, tAct)[0]) tier2Viol += 1;
+      if (tAct === episodes[i].target_action) tier2Correct += 1;
+    }
+
     const n = episodes.length;
     const evapShare = (n - r2OracleCalls) / n;
     return {
@@ -852,37 +907,37 @@
         [
           isCustom ? "Depth-1 stump baseline" : "Legacy heuristic",
           `${((legCorrect / n) * 100).toFixed(1)}%`,
-          isCustom ? "--" : String(legViol),
+          isCustom ? "n/a" : String(legViol),
           "0.0%",
-          "0.02 ms"
+          "100.0%"
         ],
         [
           "Rung 0 · Stage lookup table",
           `${((r0Correct / n) * 100).toFixed(1)}%`,
-          "0",
+          isCustom ? "n/a" : String(r0Viol),
           "0.0%",
-          "0.02 ms"
+          "100.0%"
         ],
         [
           "Rung 1 · Depth-3 tree + guard",
           `${((r1Correct / n) * 100).toFixed(1)}%`,
-          String(r1Viol),
+          isCustom ? "n/a" : String(r1Viol),
           "0.0%",
-          "0.04 ms"
+          "100.0%"
         ],
         [
           "Rung 2 · Proof table + conformal abstain",
           `${((r2Correct / n) * 100).toFixed(1)}%`,
-          String(r2Viol),
+          isCustom ? "n/a" : String(r2Viol),
           `${((r2OracleCalls / n) * 100).toFixed(1)}%`,
-          "0.05 ms"
+          `${(evapShare * 100).toFixed(1)}%`
         ],
         [
           "Tier 2 · Full-intake teacher oracle",
+          `${((tier2Correct / n) * 100).toFixed(1)}%`,
+          isCustom ? "n/a" : String(tier2Viol),
           "100.0%",
-          "0",
-          "100.0%",
-          "1,400 ms"
+          "0.0%"
         ]
       ]
     };
@@ -988,6 +1043,9 @@
         "        self.p_threshold = float(p_threshold)",
         "        self._hist = []",
         "        self.fallback_to_teacher = False",
+        "    def reset(self):",
+        "        self._hist = []",
+        "        self.fallback_to_teacher = False",
         "    def observe(self, ood_alert):",
         "        self._hist.append(1 if bool(ood_alert) else 0)",
         "        if len(self._hist) > self.window_size * 2:",
@@ -1036,6 +1094,9 @@
         "    if (!Number.isInteger(windowSize) || windowSize < 2) throw new RangeError('windowSize >= 2');",
         "    if (typeof pThreshold !== 'number' || !(pThreshold > 0 && pThreshold < 1)) throw new RangeError('pThreshold in (0,1)');",
         "    this.windowSize = windowSize; this.pThreshold = pThreshold; this.hist = []; this.fallbackToTeacher = false;",
+        "  }",
+        "  reset() {",
+        "    this.hist = []; this.fallbackToTeacher = false;",
         "  }",
         "  observe(oodAlert) {",
         "    this.hist.push(oodAlert ? 1 : 0);",
@@ -1103,6 +1164,44 @@
         "    return s > 1.0 ? 1.0 : (s < 0.0 ? 0.0 : s);",
         "}",
         "",
+        "#define WORKSHOP_CANARY_MAX_WIN 256",
+        "typedef struct {",
+        "    int window_size;",
+        "    double p_threshold;",
+        "    int count;",
+        "    int fallback_to_teacher;",
+        "    unsigned char hist[WORKSHOP_CANARY_MAX_WIN * 2];",
+        "} WorkshopDriftCanary;",
+        "",
+        "static inline int workshop_canary_init(WorkshopDriftCanary *c, int window_size, double p_threshold) {",
+        "    if (c == NULL || window_size < 2 || window_size > WORKSHOP_CANARY_MAX_WIN || !(p_threshold > 0.0 && p_threshold <= 1.0)) return 0;",
+        "    c->window_size = window_size;",
+        "    c->p_threshold = p_threshold;",
+        "    c->count = 0;",
+        "    c->fallback_to_teacher = 0;",
+        "    return 1;",
+        "}",
+        "static inline void workshop_canary_reset(WorkshopDriftCanary *c) {",
+        "    if (c != NULL) { c->count = 0; c->fallback_to_teacher = 0; }",
+        "}",
+        "static inline int workshop_canary_observe(WorkshopDriftCanary *c, int ood_alert) {",
+        "    if (c == NULL || c->window_size < 2 || c->window_size > WORKSHOP_CANARY_MAX_WIN || c->count > c->window_size * 2) return 0;",
+        "    int cap = c->window_size * 2;",
+        "    if (c->count == cap) {",
+        "        for (int i = 1; i < cap; i++) c->hist[i - 1] = c->hist[i];",
+        "        c->hist[cap - 1] = ood_alert ? 1 : 0;",
+        "    } else {",
+        "        c->hist[c->count++] = ood_alert ? 1 : 0;",
+        "    }",
+        "    if (c->count < c->window_size + 4) return c->fallback_to_teacher;",
+        "    int sb = 0, sr = 0, r_len = c->count - c->window_size;",
+        "    for (int i = 0; i < c->window_size; i++) sb += c->hist[i];",
+        "    for (int i = c->window_size; i < c->count; i++) sr += c->hist[i];",
+        "    double p = workshop_fisher_upper_p(c->window_size, sb, r_len, sr);",
+        "    if (sr * c->window_size > sb * r_len && p <= c->p_threshold) c->fallback_to_teacher = 1;",
+        "    return c->fallback_to_teacher;",
+        "}",
+        "",
         "static inline WorkshopDecision workshop_decide(const WorkshopState *st) {",
         "    if (st == NULL) {",
         "        WorkshopDecision null_out = { WORKSHOP_ACTIONS[WORKSHOP_RANKS[0]], 0, 1 };",
@@ -1120,6 +1219,7 @@
     }
 
     if (target === "gotest") {
+      const lastCell = proof.cells[proof.cells.length - 1];
       return [
         `package ${pkg}_test`,
         "",
@@ -1134,14 +1234,37 @@
         "\tos.Exit(m.Run())",
         "}",
         "",
-        "func TestSealedCertificateAndTotality(t *testing.T) {",
+        "func TestCertificateOODAndCanaryLock(t *testing.T) {",
         `\tif ${pkg}.CertificateSHA256 != ${goStr(cert)} {`,
         `\t\tt.Fatalf("TAMPERED_CERTIFICATE: got %s", ${pkg}.CertificateSHA256)`,
         "\t}",
-        `\tsample := map[string]any{${axes.map((a) => `${goStr(a.name)}: ${goLiteral(a.values[0])}`).join(", ")}}`,
-        `\tres := ${pkg}.Decide(sample)`,
-        '\tif res.Action == "" || res.OODAlert {',
-        '\t\tt.Fatalf("unexpected in-domain failure: %+v", res)',
+        `\ts0 := map[string]any{${axes.map((a) => `${goStr(a.name)}: ${goLiteral(a.values[0])}`).join(", ")}}`,
+        `\ts1 := map[string]any{${axes.map((a) => `${goStr(a.name)}: ${goLiteral(lastCell[a.name])}`).join(", ")}}`,
+        `\tfor _, st := range []map[string]any{s0, s1} {`,
+        `\t\tres := ${pkg}.Decide(st)`,
+        '\t\tif res.Action == "" || res.OODAlert {',
+        '\t\t\tt.Fatalf("unexpected in-domain failure: %+v", res)',
+        "\t\t}",
+        "\t}",
+        `\tif !${pkg}.Decide(map[string]any{}).OODAlert {`,
+        '\t\tt.Fatalf("empty map must set OODAlert=true")',
+        "\t}",
+        `\tcanary, err := ${pkg}.NewDriftCanary(8, 0.05)`,
+        "\tif err != nil {",
+        '\t\tt.Fatalf("NewDriftCanary failed: %v", err)',
+        "\t}",
+        "\tfor i := 0; i < 8; i++ {",
+        "\t\tcanary.Observe(false)",
+        "\t}",
+        "\tfor i := 0; i < 8; i++ {",
+        "\t\tcanary.Observe(true)",
+        "\t}",
+        "\tif !canary.FallbackToTeacher {",
+        '\t\tt.Fatalf("expected drift canary to latch after OOD step-change")',
+        "\t}",
+        "\tcanary.Reset()",
+        "\tif canary.FallbackToTeacher {",
+        '\t\tt.Fatalf("expected Reset() to clear drift latch")',
         "\t}",
         "}",
         ""
@@ -1152,7 +1275,10 @@
       `// Package ${pkg} is an auto-compiled proof-carrying edge evaluator (zero dependencies).`,
       `package ${pkg}`,
       "",
-      'import "math"',
+      "import (",
+      '\t"errors"',
+      '\t"math"',
+      ")",
       "",
       `const CertificateSHA256 = ${goStr(cert)}`,
       "",
@@ -1170,9 +1296,28 @@
       "\tswitch n := v.(type) {",
       "\tcase float64:",
       "\t\treturn n, !math.IsNaN(n) && !math.IsInf(n, 0)",
+      "\tcase float32:",
+      "\t\tf := float64(n)",
+      "\t\treturn f, !math.IsNaN(f) && !math.IsInf(f, 0)",
       "\tcase int:",
       "\t\treturn float64(n), true",
+      "\tcase int8:",
+      "\t\treturn float64(n), true",
+      "\tcase int16:",
+      "\t\treturn float64(n), true",
+      "\tcase int32:",
+      "\t\treturn float64(n), true",
       "\tcase int64:",
+      "\t\treturn float64(n), true",
+      "\tcase uint:",
+      "\t\treturn float64(n), true",
+      "\tcase uint8:",
+      "\t\treturn float64(n), true",
+      "\tcase uint16:",
+      "\t\treturn float64(n), true",
+      "\tcase uint32:",
+      "\t\treturn float64(n), true",
+      "\tcase uint64:",
       "\t\treturn float64(n), true",
       "\tdefault:",
       "\t\treturn 0, false",
@@ -1207,6 +1352,52 @@
       "\t\t}",
       "\t}",
       "\treturn math.Min(1.0, math.Max(0.0, s))",
+      "}",
+      "",
+      "type DriftCanary struct {",
+      "\tWindowSize        int",
+      "\tPThreshold        float64",
+      "\tFallbackToTeacher bool",
+      "\thist              []int",
+      "}",
+      "",
+      "func NewDriftCanary(windowSize int, pThreshold float64) (*DriftCanary, error) {",
+      "\tif windowSize < 2 || math.IsNaN(pThreshold) || !(pThreshold > 0 && pThreshold <= 1.0) {",
+      '\t\treturn nil, errors.New("invalid DriftCanary parameters")',
+      "\t}",
+      "\treturn &DriftCanary{WindowSize: windowSize, PThreshold: pThreshold}, nil",
+      "}",
+      "",
+      "func (c *DriftCanary) Reset() {",
+      "\tc.hist = nil",
+      "\tc.FallbackToTeacher = false",
+      "}",
+      "",
+      "func (c *DriftCanary) Observe(oodAlert bool) (bool, float64) {",
+      "\tv := 0",
+      "\tif oodAlert {",
+      "\t\tv = 1",
+      "\t}",
+      "\tc.hist = append(c.hist, v)",
+      "\tif len(c.hist) > c.WindowSize*2 {",
+      "\t\tc.hist = c.hist[len(c.hist)-c.WindowSize*2:]",
+      "\t}",
+      "\tif len(c.hist) < c.WindowSize+4 {",
+      "\t\treturn c.FallbackToTeacher, 1.0",
+      "\t}",
+      "\tsb, sr := 0, 0",
+      "\tfor _, x := range c.hist[:c.WindowSize] {",
+      "\t\tsb += x",
+      "\t}",
+      "\tr := c.hist[c.WindowSize:]",
+      "\tfor _, x := range r {",
+      "\t\tsr += x",
+      "\t}",
+      "\tp := FisherUpperP(c.WindowSize, sb, len(r), sr)",
+      "\tif sr*c.WindowSize > sb*len(r) && p <= c.PThreshold {",
+      "\t\tc.FallbackToTeacher = true",
+      "\t}",
+      "\treturn c.FallbackToTeacher, p",
       "}",
       "",
       "func Decide(state map[string]any) Decision {",
@@ -1513,12 +1704,13 @@
       rescueTitle.textContent = app.restoreDropped
         ? `Field '${sc.droppedField}' restored across downstream stages`
         : `Stop tuning downstream: '${sc.droppedField}' was dropped upstream`;
+      const intakeCeilPct = `${(ceiling.rows[0].accuracy * 100).toFixed(1)}%`;
       rescueDetail.textContent = app.restoreDropped
-        ? "A 0.02 ms lookup table now hits 100.0% ceiling accuracy with 0 invariant violations."
-        : `Retaining '${sc.droppedField}' lifts the hard ceiling from ${(ceiling.finalAcc * 100).toFixed(1)}% to 100.0%.`;
+        ? `A stage lookup table now hits ${(ceiling.finalAcc * 100).toFixed(1)}% ceiling accuracy on replayed episodes.`
+        : `Retaining '${sc.droppedField}' lifts the hard ceiling from ${(ceiling.finalAcc * 100).toFixed(1)}% to ${intakeCeilPct}.`;
       rescueBtn.textContent = app.restoreDropped
         ? `Drop '${sc.droppedField}' again`
-        : `Restore '${sc.droppedField}' (+${((1 - ceiling.finalAcc) * 100).toFixed(1)}%)`;
+        : `Restore '${sc.droppedField}' (+${((ceiling.rows[0].accuracy - ceiling.finalAcc) * 100).toFixed(1)}%)`;
     }
 
     const tbody = document.getElementById("ladder-tbody");
@@ -1654,7 +1846,7 @@
       canaryBadge.className = "pill pill-bad";
       canaryBadge.textContent = "DRIFT REVERTED";
       canaryBar.className = "canary-bar alert";
-      canaryBar.textContent = `Fisher step-change triggered (baseline OOD ${baseBad}/${app.baseWindow.length} vs recent ${recBad}/${app.recentWindow.length}, p=${pVal.toExponential(2)} <= 0.01). Reverted to teacher oracle in < 1 ms.`;
+      canaryBar.textContent = `Fisher step-change triggered (baseline OOD ${baseBad}/${app.baseWindow.length} vs recent ${recBad}/${app.recentWindow.length}, p=${pVal.toExponential(2)} <= 0.01). Reverted to teacher oracle.`;
     } else {
       canaryBadge.className = "pill pill-ok";
       canaryBadge.textContent = "CANARY QUIET";
@@ -1708,6 +1900,7 @@
     document.getElementById("compiled-code").textContent = src;
     document.getElementById("compiler-meta").textContent = `${bytes.toLocaleString()} bytes (budget: 15,000 B) · SHA-256 ${proof.certHash.slice(0, 16)}...`;
     const sizeBadge = document.getElementById("size-badge");
+    sizeBadge.className = bytes <= 15000 ? "pill pill-ok" : "pill pill-bad";
     sizeBadge.textContent = `${(bytes / 1024).toFixed(1)} KB / 15 KB`;
   }
 
@@ -1743,10 +1936,44 @@
       const raw = document.getElementById("custom-jsonl-input").value.trim();
       const status = document.getElementById("custom-status");
       try {
-        const parsed = raw.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-        if (!parsed.length || !parsed[0].stage_states || !parsed[0].target_action) {
-          throw new Error("Each line needs stage_states and target_action");
+        const lines = raw.split("\n").map((l) => l.trim()).filter(Boolean);
+        if (!lines.length) {
+          throw new Error("Paste at least one JSONL episode line");
         }
+        let expectedStages = null;
+        const parsed = lines.map((lineText, lineIdx) => {
+          let row;
+          try {
+            row = JSON.parse(lineText);
+          } catch (parseErr) {
+            throw new Error(`Line ${lineIdx + 1}: ${parseErr.message}`);
+          }
+          if (!row || typeof row !== "object" || Array.isArray(row)) {
+            throw new Error(`Line ${lineIdx + 1}: expected JSON object`);
+          }
+          if (!row.stage_states || typeof row.stage_states !== "object" || Array.isArray(row.stage_states)) {
+            throw new Error(`Line ${lineIdx + 1}: missing stage_states object`);
+          }
+          const stageKeys = Object.keys(row.stage_states);
+          if (!stageKeys.length) {
+            throw new Error(`Line ${lineIdx + 1}: stage_states must contain at least one stage`);
+          }
+          for (const sk of stageKeys) {
+            const sv = row.stage_states[sk];
+            if (!sv || typeof sv !== "object" || Array.isArray(sv)) {
+              throw new Error(`Line ${lineIdx + 1}: stage '${sk}' must map to an object`);
+            }
+          }
+          if (expectedStages === null) {
+            expectedStages = stageKeys.join("|");
+          } else if (stageKeys.join("|") !== expectedStages) {
+            throw new Error(`Line ${lineIdx + 1}: stage names must match line 1 (${expectedStages})`);
+          }
+          if (typeof row.target_action !== "string" || !row.target_action.trim()) {
+            throw new Error(`Line ${lineIdx + 1}: target_action must be a non-empty string`);
+          }
+          return row;
+        });
         app.customEpisodes = parsed;
         status.textContent = `Loaded ${parsed.length} custom episodes.`;
         renderAll();

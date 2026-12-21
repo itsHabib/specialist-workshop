@@ -5,16 +5,18 @@ modules across Python (``.py``), ECMAScript modules (``.mjs``), Go (``.go``),
 and zero-malloc ISO C99 headers (``.h``), each embedding:
 1. Exact ``CellSpace`` bucket lookup with out-of-domain (``ood_alert``)
    detection and clamped safe fallback indexing.
-2. Reproducible ``PolicyProofCertificate`` SHA-256 digest binding.
+2. Reproducible ``PolicyProofCertificate`` SHA-256 digest binding and standalone
+   ``certificate.json`` verification.
 3. Zero-dependency rolling drift canary using ``lgamma`` exact hypergeometric
-   upper-tail step-change tests.
-4. Sealed ``workshop.contract_lock`` property + planted-mutant bundle
-   verification and four-language execution parity checks.
+   upper-tail step-change tests with ``reset`` support.
+4. Sealed ``workshop.contract_lock`` all-target artifact hash locking, property
+   and planted-mutant verification, and four-language execution parity checks.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
+import hashlib
 import json
 import math
 import os
@@ -27,8 +29,15 @@ import tempfile
 from typing import Any, Mapping, Sequence
 
 from .cegis_repair import VerifiedEdgePolicy
-from .contract_lock import seal_contract, verify_contract
-from .rule_prover import CellSpace, FeatureAxis
+from .contract_lock import (
+    ContractTamperError,
+    _digest as _contract_digest,
+    _generated as _contract_generated,
+    _spec as _load_contract_spec,
+    seal_contract,
+    verify_contract,
+)
+from .rule_prover import CellSpace, FeatureAxis, PolicyProofCertificate
 
 
 MAX_PROOF_EDGE_BYTES = 25_000
@@ -36,6 +45,67 @@ MAX_PROOF_ACTION_COUNT = 65_535
 _SUPPORTED_TARGETS = ("py", "mjs", "go", "c")
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GO_MODULE_RE = re.compile(r"^[A-Za-z0-9._~-]+(?:/[A-Za-z0-9._~-]+)*$")
+
+_GO_RESERVED_KEYWORDS = frozenset({
+    "break",
+    "case",
+    "chan",
+    "const",
+    "continue",
+    "default",
+    "defer",
+    "else",
+    "fallthrough",
+    "for",
+    "func",
+    "go",
+    "goto",
+    "if",
+    "import",
+    "interface",
+    "map",
+    "package",
+    "range",
+    "return",
+    "select",
+    "struct",
+    "switch",
+    "type",
+    "var",
+})
+
+_GO_BUILD_TAG_SUFFIXES = (
+    "_linux",
+    "_darwin",
+    "_windows",
+    "_freebsd",
+    "_openbsd",
+    "_netbsd",
+    "_dragonfly",
+    "_solaris",
+    "_illumos",
+    "_aix",
+    "_android",
+    "_ios",
+    "_plan9",
+    "_zos",
+    "_js",
+    "_wasip1",
+    "_amd64",
+    "_arm64",
+    "_386",
+    "_arm",
+    "_wasm",
+    "_ppc64",
+    "_ppc64le",
+    "_mips",
+    "_mipsle",
+    "_mips64",
+    "_mips64le",
+    "_riscv64",
+    "_s390x",
+    "_loong64",
+)
 
 
 @dataclass(frozen=True)
@@ -49,9 +119,10 @@ class ProofCarryingBundleReport:
     byte_sizes: dict[str, int]
     contract_path: str
     lock_path: str
+    certificate_path: str = ""
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        out = {
             "out_dir": self.out_dir,
             "certificate_sha256": self.certificate_sha256,
             "contract_lock_sha256": self.contract_lock_sha256,
@@ -60,6 +131,9 @@ class ProofCarryingBundleReport:
             "contract_path": self.contract_path,
             "lock_path": self.lock_path,
         }
+        if self.certificate_path:
+            out["certificate_path"] = self.certificate_path
+        return out
 
 
 def _fmt_float(value: int | float) -> str:
@@ -157,16 +231,99 @@ def _validate_go_module(go_module: str) -> str:
     return go_module
 
 
-def _validate_policy_and_params(
+def _validate_go_package_name(package_name: str) -> None:
+    if not isinstance(package_name, str) or not _IDENT_RE.fullmatch(package_name):
+        raise ValueError(f"package_name must be a valid identifier, got {package_name!r}")
+    if package_name == "_" or package_name in _GO_RESERVED_KEYWORDS:
+        raise ValueError(
+            f"package_name must not be '_' or a Go reserved keyword, got {package_name!r}"
+        )
+
+
+def _validate_bundle_stem(stem: str) -> None:
+    if not isinstance(stem, str) or not _IDENT_RE.fullmatch(stem):
+        raise ValueError(f"stem must be a valid identifier, got {stem!r}")
+    if stem == "_" or stem in _GO_RESERVED_KEYWORDS:
+        raise ValueError(f"stem must not be '_' or a Go reserved keyword, got {stem!r}")
+    if stem == "contract":
+        raise ValueError("stem must not be 'contract' because bundle emits contract.py")
+    if stem.endswith("_test"):
+        raise ValueError(
+            f"stem must not end with '_test' (Go test-only file suffix), got {stem!r}"
+        )
+    for suffix in _GO_BUILD_TAG_SUFFIXES:
+        if stem.endswith(suffix):
+            raise ValueError(
+                f"stem must not end with Go OS/arch build-tag suffix {suffix!r}, got {stem!r}"
+            )
+
+
+def _validate_numeric_axis_float64(axis: FeatureAxis) -> tuple[tuple[float, ...], tuple[int, ...]]:
+    """Verify every numeric axis point is finite, exact for ints, and strictly ordered in IEEE-754 float64."""
+    if axis.lo is None or axis.hi is None:
+        raise ValueError(f"numeric axis {axis.name!r} is missing bounds")
+
+    raw_declared = (axis.lo, *axis.thresholds, axis.hi)
+    for point in (*raw_declared, *axis.values):
+        if isinstance(point, bool) or not isinstance(point, (int, float)):
+            raise ValueError(f"numeric axis {axis.name!r} contains non-numeric point {point!r}")
+        try:
+            fp = float(point)
+        except OverflowError as exc:
+            raise ValueError(
+                f"numeric axis {axis.name!r} point {point!r} overflows IEEE-754 float64"
+            ) from exc
+        if not math.isfinite(fp):
+            raise ValueError(
+                f"numeric axis {axis.name!r} point {point!r} is not finite in IEEE-754 float64"
+            )
+        if type(point) is int and (abs(point) > (1 << 53) - 1 or int(fp) != point):
+            raise ValueError(
+                f"numeric axis {axis.name!r} integer point {point!r} exceeds exact IEEE-754 "
+                "float64 safe-integer precision and is not distinctly representable across "
+                "cross-language targets"
+            )
+
+    float_values = tuple(float(v) for v in axis.values)
+    for idx in range(len(float_values) - 1):
+        if not (float_values[idx] < float_values[idx + 1]):
+            raise ValueError(
+                f"numeric axis {axis.name!r} points {axis.values[idx]!r} and "
+                f"{axis.values[idx + 1]!r} collapse and are not distinctly representable in "
+                "IEEE-754 float64 across cross-language targets"
+            )
+
+    boundaries = (
+        (float(axis.lo),)
+        if axis.lo == axis.hi
+        else tuple(float(x) for x in (axis.lo, *axis.thresholds, axis.hi))
+    )
+    for idx in range(len(boundaries) - 1):
+        if not (boundaries[idx] < boundaries[idx + 1]):
+            raise ValueError(
+                f"numeric axis {axis.name!r} boundaries collapse in IEEE-754 float64 across "
+                "cross-language targets"
+            )
+
+    val_to_pos = {fv: idx for idx, fv in enumerate(float_values)}
+    if len(val_to_pos) != len(axis.values):
+        raise ValueError(
+            f"numeric axis {axis.name!r} representative values are not distinct in IEEE-754 float64"
+        )
+    boundary_pos = tuple(val_to_pos[b] for b in boundaries)
+    return boundaries, boundary_pos
+
+
+def _validate_compile_inputs(
     policy: VerifiedEdgePolicy,
     *,
     package_name: str,
     drift_p_threshold: float,
+    max_target_bytes: int = MAX_PROOF_EDGE_BYTES,
 ) -> None:
     if not isinstance(policy, VerifiedEdgePolicy):
         raise TypeError(f"policy must be a VerifiedEdgePolicy, got {type(policy).__name__}")
-    if not isinstance(package_name, str) or not _IDENT_RE.fullmatch(package_name):
-        raise ValueError(f"package_name must be a valid identifier, got {package_name!r}")
+    _validate_go_package_name(package_name)
     if (
         isinstance(drift_p_threshold, bool)
         or not isinstance(drift_p_threshold, (int, float))
@@ -174,6 +331,8 @@ def _validate_policy_and_params(
         or not (0.0 < float(drift_p_threshold) < 1.0)
     ):
         raise ValueError(f"drift_p_threshold must be in (0, 1), got {drift_p_threshold!r}")
+    if isinstance(max_target_bytes, bool) or not isinstance(max_target_bytes, int) or max_target_bytes < 1:
+        raise ValueError(f"max_target_bytes must be a positive integer, got {max_target_bytes!r}")
     n_actions = len(policy.certificate.action_order)
     if n_actions > MAX_PROOF_ACTION_COUNT:
         raise ValueError(
@@ -183,13 +342,32 @@ def _validate_policy_and_params(
         _validate_clean_text(act, f"action_order[{idx}]")
     for axis in policy.cell_space.axes:
         _validate_clean_text(axis.name, f"axis.name {axis.name!r}")
-        if axis.kind == "categorical":
+        if axis.kind == "numeric":
+            _validate_numeric_axis_float64(axis)
+        elif axis.kind == "categorical":
             if not all(type(v) is str for v in axis.values):
                 raise ValueError(
                     f"categorical axis {axis.name!r} must use string labels for portable compilation"
                 )
             for v_idx, cat_val in enumerate(axis.values):
                 _validate_clean_text(cat_val, f"axis {axis.name!r} value[{v_idx}]")
+        elif axis.kind != "boolean":
+            raise ValueError(f"unsupported axis kind: {axis.kind!r}")
+
+
+def _validate_policy_and_params(
+    policy: VerifiedEdgePolicy,
+    *,
+    package_name: str,
+    drift_p_threshold: float,
+    max_target_bytes: int = MAX_PROOF_EDGE_BYTES,
+) -> None:
+    _validate_compile_inputs(
+        policy,
+        package_name=package_name,
+        drift_p_threshold=drift_p_threshold,
+        max_target_bytes=max_target_bytes,
+    )
 
 
 def _extract_policy_ir(policy: VerifiedEdgePolicy) -> dict[str, Any]:
@@ -202,14 +380,7 @@ def _extract_policy_ir(policy: VerifiedEdgePolicy) -> dict[str, Any]:
     axes_ir: list[dict[str, Any]] = []
     for axis in space.axes:
         if axis.kind == "numeric":
-            assert axis.lo is not None and axis.hi is not None
-            boundaries = (
-                (float(axis.lo),)
-                if axis.lo == axis.hi
-                else tuple(float(x) for x in (axis.lo, *axis.thresholds, axis.hi))
-            )
-            val_to_pos = {float(v): idx for idx, v in enumerate(axis.values)}
-            boundary_pos = tuple(val_to_pos[b] for b in boundaries)
+            boundaries, boundary_pos = _validate_numeric_axis_float64(axis)
             axes_ir.append({
                 "name": axis.name,
                 "kind": "numeric",
@@ -250,6 +421,11 @@ def _extract_policy_ir(policy: VerifiedEdgePolicy) -> dict[str, Any]:
 
 def classify_cell_state(cell_space: CellSpace, state: Any) -> tuple[int, bool]:
     """Compute ``(clamped_cell_index, ood_alert)`` matching all 4 compiled edge targets."""
+    numeric_meta: dict[str, tuple[tuple[float, ...], tuple[int, ...]]] = {}
+    for axis in cell_space.axes:
+        if axis.kind == "numeric":
+            numeric_meta[axis.name] = _validate_numeric_axis_float64(axis)
+
     if not isinstance(state, Mapping):
         idx = 0
         for axis in cell_space.axes:
@@ -267,42 +443,35 @@ def classify_cell_state(cell_space: CellSpace, state: Any) -> tuple[int, bool]:
         raw = state.get(axis.name) if present else None
 
         if axis.kind == "numeric":
-            assert axis.lo is not None and axis.hi is not None
-            lo_f = float(axis.lo)
-            hi_f = float(axis.hi)
+            boundaries, boundary_pos = numeric_meta[axis.name]
+            lo_f = boundaries[0]
+            hi_f = boundaries[-1]
             if (not present) or isinstance(raw, bool) or not isinstance(raw, (int, float)):
                 ood_alert = True
                 bucket = 0
             else:
-                try:
-                    fval = float(raw)
-                except OverflowError:
-                    fval = math.inf if raw > 0 else -math.inf
-                if math.isnan(fval) or fval < lo_f:
+                if type(raw) is float and math.isnan(raw):
                     ood_alert = True
                     bucket = 0
-                elif fval > hi_f:
+                elif raw < lo_f:
+                    ood_alert = True
+                    bucket = 0
+                elif raw > hi_f:
                     ood_alert = True
                     bucket = size - 1
                 else:
-                    boundaries = (
-                        (lo_f,)
-                        if lo_f == hi_f
-                        else tuple(float(x) for x in (axis.lo, *axis.thresholds, axis.hi))
-                    )
-                    val_to_pos = {float(v): idx for idx, v in enumerate(axis.values)}
                     lo_i = 0
                     hi_i = len(boundaries) - 1
                     while lo_i < hi_i:
                         mid = (lo_i + hi_i) >> 1
-                        if boundaries[mid] < fval:
+                        if boundaries[mid] < raw:
                             lo_i = mid + 1
                         else:
                             hi_i = mid
-                    if boundaries[lo_i] == fval:
-                        bucket = val_to_pos[boundaries[lo_i]]
+                    if boundaries[lo_i] == raw:
+                        bucket = boundary_pos[lo_i]
                     else:
-                        bucket = val_to_pos[boundaries[lo_i]] - 1
+                        bucket = boundary_pos[lo_i] - 1
         elif axis.kind == "categorical":
             other_idx = axis.values.index("__other__") if "__other__" in axis.values else -1
             if present and type(raw) is str and raw in axis.values:
@@ -376,23 +545,21 @@ def _axis_bucket(axis: dict, state: object) -> tuple[int, bool]:
             return 0, True
         bounds = axis["boundaries"]
         bpos = axis["boundary_pos"]
-        try:
-            fv = float(val)
-        except OverflowError:
-            return (axis["size"] - 1 if val > 0 else 0), True
-        if math.isnan(fv) or fv < bounds[0]:
+        if type(val) is float and math.isnan(val):
             return 0, True
-        if fv > bounds[-1]:
+        if val < bounds[0]:
+            return 0, True
+        if val > bounds[-1]:
             return axis["size"] - 1, True
         lo_i = 0
         hi_i = len(bounds) - 1
         while lo_i < hi_i:
             mid = (lo_i + hi_i) >> 1
-            if bounds[mid] < fv:
+            if bounds[mid] < val:
                 lo_i = mid + 1
             else:
                 hi_i = mid
-        if bounds[lo_i] == fv:
+        if bounds[lo_i] == val:
             return bpos[lo_i], False
         return bpos[lo_i] - 1, False
     if kind == "categorical":
@@ -461,6 +628,10 @@ class RollingDriftCanary:
         self._history: list[int] = []
         self.fallback_to_teacher = False
 
+    def reset(self) -> None:
+        self._history.clear()
+        self.fallback_to_teacher = False
+
     def observe(self, ood_alert: bool) -> dict:
         self._history.append(1 if bool(ood_alert) else 0)
         cap = self.window_size * 2
@@ -497,7 +668,7 @@ if __name__ == "__main__":
     _payload = json.loads(sys.stdin.read())
     _res = decide(_payload["case"])
     sys.stdout.write(
-        json.dumps({{"output": _res["action"]}}, separators=(",", ":"), allow_nan=False) + "\\n"
+        json.dumps({{"output": _res}}, separators=(",", ":"), allow_nan=False) + "\\n"
     )
 '''
 
@@ -653,6 +824,11 @@ export class RollingDriftCanary {{
     this.fallbackToTeacher = false;
   }}
 
+  reset() {{
+    this._history = [];
+    this.fallbackToTeacher = false;
+  }}
+
   observe(oodAlert) {{
     this._history.push(oodAlert ? 1 : 0);
     const cap = this.windowSize * 2;
@@ -688,11 +864,11 @@ export class RollingDriftCanary {{
 """
 
 
-def _emit_go_target(ir: dict[str, Any], package_name: str, drift_p_threshold: float) -> str:
+def _emit_go_target_raw(ir: dict[str, Any], package_name: str, drift_p_threshold: float) -> str:
+    _ = drift_p_threshold
     cert_go = _go_string(ir["certificate_sha256"])
     actions_go = ", ".join(_go_string(a) for a in ir["action_order"])
     ranks_go = ", ".join(str(r) for r in ir["ranks"])
-    p_go = _fmt_float(drift_p_threshold)
 
     axis_lines: list[str] = []
     for i, axis in enumerate(ir["axes"]):
@@ -721,10 +897,14 @@ def _emit_go_target(ir: dict[str, Any], package_name: str, drift_p_threshold: fl
     axis_body = "\n".join(axis_lines)
 
     go_rank_type = "uint8" if len(ir["action_order"]) <= 256 else "uint16"
-    src = f"""// Code generated by workshop.proof_carrying_edge; DO NOT EDIT.
+    return f"""// Code generated by workshop.proof_carrying_edge; DO NOT EDIT.
 package {package_name}
 
-import "math"
+import (
+	"encoding/json"
+	"errors"
+	"math"
+)
 
 const CertificateSHA256 = {cert_go}
 
@@ -751,12 +931,26 @@ func toFloat64(raw any) (float64, bool) {{
 		return float64(v), true
 	case int32:
 		return float64(v), true
+	case int16:
+		return float64(v), true
+	case int8:
+		return float64(v), true
 	case uint:
 		return float64(v), true
 	case uint64:
 		return float64(v), true
 	case uint32:
 		return float64(v), true
+	case uint16:
+		return float64(v), true
+	case uint8:
+		return float64(v), true
+	case json.Number:
+		fv, err := v.Float64()
+		if err != nil && !math.IsInf(fv, 0) {{
+			return 0, false
+		}}
+		return fv, true
 	}}
 	return 0, false
 }}
@@ -906,23 +1100,50 @@ type DriftCanary struct {{
 	history           []int
 }}
 
-func NewDriftCanary(windowSize int, pThreshold float64) *DriftCanary {{
-	ws := windowSize
-	if ws < 2 {{
-		ws = 20
+func NewDriftCanaryChecked(windowSize int, pThreshold float64) (*DriftCanary, error) {{
+	if windowSize < 2 {{
+		return nil, errors.New("windowSize must be >= 2")
 	}}
-	pt := pThreshold
-	if !(pt > 0.0 && pt < 1.0) {{
-		pt = {p_go}
+	if math.IsInf(pThreshold, 0) || !(pThreshold > 0.0 && pThreshold < 1.0) {{
+		return nil, errors.New("pThreshold must be finite and in (0, 1)")
 	}}
 	return &DriftCanary{{
-		windowSize: ws,
-		pThreshold: pt,
-		history:    make([]int, 0, ws*2),
+		windowSize: windowSize,
+		pThreshold: pThreshold,
+		history:    make([]int, 0, windowSize*2),
+	}}, nil
+}}
+
+func NewDriftCanary(windowSize int, pThreshold float64) *DriftCanary {{
+	c, err := NewDriftCanaryChecked(windowSize, pThreshold)
+	if err != nil {{
+		panic(err)
 	}}
+	return c
+}}
+
+func (c *DriftCanary) Validate() error {{
+	if c == nil || c.windowSize < 2 {{
+		return errors.New("invalid DriftCanary windowSize")
+	}}
+	if math.IsInf(c.pThreshold, 0) || !(c.pThreshold > 0.0 && c.pThreshold < 1.0) {{
+		return errors.New("invalid DriftCanary pThreshold")
+	}}
+	return nil
+}}
+
+func (c *DriftCanary) Reset() {{
+	if c == nil {{
+		return
+	}}
+	c.history = c.history[:0]
+	c.FallbackToTeacher = false
 }}
 
 func (c *DriftCanary) Observe(oodAlert bool) (stepChange bool, pValue float64) {{
+	if c.Validate() != nil {{
+		return false, 1.0
+	}}
 	flag := 0
 	if oodAlert {{
 		flag = 1
@@ -962,7 +1183,10 @@ func (c *DriftCanary) Observe(oodAlert bool) (stepChange bool, pValue float64) {
 	return alert, pVal
 }}
 """
-    return _maybe_gofmt(src)
+
+
+def _emit_go_target(ir: dict[str, Any], package_name: str, drift_p_threshold: float) -> str:
+    return _maybe_gofmt(_emit_go_target_raw(ir, package_name, drift_p_threshold))
 
 
 def _maybe_gofmt(src: str) -> str:
@@ -984,11 +1208,11 @@ def _emit_c99_target(
     ir: dict[str, Any],
     drift_p_threshold: float,
 ) -> str:
+    _ = drift_p_threshold
     field_names = _c_field_names(policy.cell_space.axes)
     cert_c = _c_string(ir["certificate_sha256"])
     actions_c = ", ".join(_c_string(a) for a in ir["action_order"])
     ranks_c = ", ".join(str(r) for r in ir["ranks"])
-    p_c = _fmt_float(drift_p_threshold)
 
     struct_fields: list[str] = []
     const_arrays: list[str] = []
@@ -1053,6 +1277,7 @@ def _emit_c99_target(
 #define WORKSHOP_PROOF_EDGE_H
 
 #include <math.h>
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
@@ -1076,7 +1301,7 @@ typedef struct {{
 typedef struct {{
   int window_size;
   double p_threshold;
-  int count;
+  uint32_t count;
   int fallback_to_teacher;
   unsigned char history[WORKSHOP_CANARY_MAX_WINDOW * 2];
 }} WorkshopDriftCanary;
@@ -1211,64 +1436,93 @@ static inline double _workshop_fisher_upper_p(int n0, int a0, int n1, int a1) {{
   return p_val;
 }}
 
-static inline void workshop_canary_init(WorkshopDriftCanary *c, int window_size, double p_threshold) {{
-  int ws = window_size;
-  if (c == NULL) return;
-  if (ws < 2) ws = 20;
-  if (ws > WORKSHOP_CANARY_MAX_WINDOW) ws = WORKSHOP_CANARY_MAX_WINDOW;
-  c->window_size = ws;
-  c->p_threshold = (p_threshold > 0.0 && p_threshold < 1.0) ? p_threshold : {p_c};
-  c->count = 0;
+static inline bool workshop_canary_init(WorkshopDriftCanary *c, int window_size, double p_threshold) {{
+  if (c == NULL) {{
+    return false;
+  }}
+  if (
+      window_size < 2
+      || window_size > WORKSHOP_CANARY_MAX_WINDOW
+      || isinf(p_threshold)
+      || !(p_threshold > 0.0 && p_threshold < 1.0)
+  ) {{
+    c->window_size = 0;
+    c->p_threshold = 0.0;
+    c->count = 0U;
+    c->fallback_to_teacher = 0;
+    return false;
+  }}
+  c->window_size = window_size;
+  c->p_threshold = p_threshold;
+  c->count = 0U;
   c->fallback_to_teacher = 0;
+  memset(c->history, 0, sizeof(c->history));
+  return true;
 }}
 
-static inline int workshop_canary_observe(WorkshopDriftCanary *c, int ood_alert, double *out_p_value) {{
-  int cap;
-  int min_recent;
+static inline bool workshop_canary_reset(WorkshopDriftCanary *c) {{
+  if (
+      !c
+      || c->window_size < 2
+      || c->window_size > WORKSHOP_CANARY_MAX_WINDOW
+      || isinf(c->p_threshold)
+      || !(c->p_threshold > 0.0 && c->p_threshold < 1.0)
+  ) {{
+    return false;
+  }}
+  c->count = 0U;
+  c->fallback_to_teacher = 0;
+  memset(c->history, 0, sizeof(c->history));
+  return true;
+}}
+
+static inline bool workshop_canary_observe(WorkshopDriftCanary *c, int ood_alert, double *out_p_value) {{
+  uint32_t cap;
+  uint32_t min_recent;
   int a0 = 0;
   int a1 = 0;
-  int n0;
-  int n1;
-  int i;
+  uint32_t n0;
+  uint32_t n1;
+  uint32_t i;
   double r0;
   double r1;
   double p_val = 1.0;
-  int alert = 0;
-  if (c == NULL) {{
-    if (out_p_value != NULL) *out_p_value = 1.0;
-    return 0;
-  }}
+  bool alert = false;
   if (
-      c->window_size < 2
+      !c
+      || c->window_size < 2
       || c->window_size > WORKSHOP_CANARY_MAX_WINDOW
+      || isinf(c->p_threshold)
       || !(c->p_threshold > 0.0 && c->p_threshold < 1.0)
+      || c->count > (uint32_t)(c->window_size * 2)
   ) {{
-    workshop_canary_init(c, 20, {p_c});
+    if (out_p_value != NULL) *out_p_value = 1.0;
+    return false;
   }}
-  cap = c->window_size * 2;
+  cap = (uint32_t)(c->window_size * 2);
   if (c->count < cap) {{
     c->history[c->count] = (unsigned char)(ood_alert ? 1 : 0);
-    c->count += 1;
+    c->count += 1U;
   }} else {{
-    memmove(c->history, c->history + 1, (size_t)(cap - 1));
-    c->history[cap - 1] = (unsigned char)(ood_alert ? 1 : 0);
+    memmove(c->history, c->history + 1, (size_t)(cap - 1U));
+    c->history[cap - 1U] = (unsigned char)(ood_alert ? 1 : 0);
   }}
-  min_recent = c->window_size >> 1;
-  if (min_recent < 4) min_recent = 4;
-  if (c->count < c->window_size + min_recent) {{
+  min_recent = (uint32_t)(c->window_size >> 1);
+  if (min_recent < 4U) min_recent = 4U;
+  if (c->count < (uint32_t)c->window_size + min_recent) {{
     if (out_p_value != NULL) *out_p_value = 1.0;
-    return 0;
+    return false;
   }}
-  n0 = c->window_size;
-  n1 = c->count - c->window_size;
-  for (i = 0; i < n0; i++) a0 += (int)c->history[i];
+  n0 = (uint32_t)c->window_size;
+  n1 = c->count - n0;
+  for (i = 0U; i < n0; i++) a0 += (int)c->history[i];
   for (i = n0; i < c->count; i++) a1 += (int)c->history[i];
   r0 = (double)a0 / (double)n0;
   r1 = (double)a1 / (double)n1;
   if (r1 > r0) {{
-    p_val = _workshop_fisher_upper_p(n0, a0, n1, a1);
+    p_val = _workshop_fisher_upper_p((int)n0, a0, (int)n1, a1);
     if (p_val <= c->p_threshold) {{
-      alert = 1;
+      alert = true;
       c->fallback_to_teacher = 1;
     }}
   }}
@@ -1286,12 +1540,14 @@ def compile_verified_policy_target(
     target: str,
     package_name: str = "edgepolicy",
     drift_p_threshold: float = 0.01,
+    max_target_bytes: int = MAX_PROOF_EDGE_BYTES,
 ) -> str:
     """Compile ``policy`` into a standalone zero-dependency ``py``, ``mjs``, ``go``, or ``c`` module."""
-    _validate_policy_and_params(
+    _validate_compile_inputs(
         policy,
         package_name=package_name,
         drift_p_threshold=drift_p_threshold,
+        max_target_bytes=max_target_bytes,
     )
     norm_target = target.strip().lower() if isinstance(target, str) else ""
     if norm_target not in _SUPPORTED_TARGETS:
@@ -1308,9 +1564,9 @@ def compile_verified_policy_target(
         src = _emit_c99_target(policy, ir, float(drift_p_threshold))
 
     size = len(src.encode("utf-8"))
-    if size >= MAX_PROOF_EDGE_BYTES:
+    if size >= max_target_bytes:
         raise ValueError(
-            f"compiled {norm_target} target size {size} exceeds MAX_PROOF_EDGE_BYTES={MAX_PROOF_EDGE_BYTES}"
+            f"compiled {norm_target} target size {size} exceeds max_target_bytes={max_target_bytes}"
         )
     return src
 
@@ -1320,25 +1576,22 @@ def _emit_bundle_contract_py(policy: VerifiedEdgePolicy, ir: dict[str, Any]) -> 
     axes_spec = []
     for axis in space.axes:
         if axis.kind == "numeric":
-            assert axis.lo is not None and axis.hi is not None
-            boundaries = (
-                (float(axis.lo),)
-                if axis.lo == axis.hi
-                else tuple(float(x) for x in (axis.lo, *axis.thresholds, axis.hi))
-            )
-            val_to_pos = {float(v): idx for idx, v in enumerate(axis.values)}
+            boundaries, boundary_pos = _validate_numeric_axis_float64(axis)
             axes_spec.append({
                 "name": axis.name,
                 "kind": "numeric",
                 "values": tuple(float(v) for v in axis.values),
                 "boundaries": boundaries,
-                "boundary_pos": tuple(val_to_pos[b] for b in boundaries),
+                "boundary_pos": boundary_pos,
             })
         elif axis.kind == "categorical":
+            cats = tuple(str(v) for v in axis.values)
+            other_idx = cats.index("__other__") if "__other__" in cats else -1
             axes_spec.append({
                 "name": axis.name,
                 "kind": "categorical",
-                "values": tuple(str(v) for v in axis.values),
+                "values": cats,
+                "other_idx": other_idx,
             })
         else:
             axes_spec.append({
@@ -1348,7 +1601,7 @@ def _emit_bundle_contract_py(policy: VerifiedEdgePolicy, ir: dict[str, Any]) -> 
             })
 
     cell_count = space.cell_count
-    cases_count = max(64, cell_count + 22)
+    cases_count = max(72, cell_count + 24)
     min_witnesses = 50
     if len(ir["action_order"]) <= 256:
         certified_ranks_expr = f"tuple(bytes.fromhex({bytes(ir['ranks']).hex()!r}))"
@@ -1367,6 +1620,7 @@ CASES = {cases_count}
 MIN_WITNESSES = {min_witnesses}
 UNPACK_ARGS = False
 
+CERTIFICATE_SHA256 = {ir["certificate_sha256"]!r}
 ACTION_ORDER = {ir["action_order"]!r}
 ACTION_RANK = {{name: idx for idx, name in enumerate(ACTION_ORDER)}}
 MONOTONE_SPECS = {ir["monotone_specs"]!r}
@@ -1391,85 +1645,147 @@ def _cell_at(index: int) -> dict:
     return {{ax["name"]: out[ax["name"]] for ax in AXES}}
 
 
-def _index_if_valid(case: object) -> int | None:
-    if not isinstance(case, dict) or len(case) != len(AXES):
-        return None
+def _classify_case(case: object) -> tuple[int, bool]:
+    if not isinstance(case, dict):
+        idx = 0
+        for ax in AXES:
+            fb = ax["other_idx"] if (ax["kind"] == "categorical" and ax["other_idx"] >= 0) else 0
+            idx = idx * len(ax["values"]) + fb
+        return idx, True
+
     idx = 0
+    ood = False
     for ax in AXES:
         name = ax["name"]
+        vals = ax["values"]
+        size = len(vals)
         if name not in case:
-            return None
+            ood = True
+            fb = ax["other_idx"] if (ax["kind"] == "categorical" and ax["other_idx"] >= 0) else 0
+            idx = idx * size + fb
+            continue
         val = case[name]
         kind = ax["kind"]
-        vals = ax["values"]
         if kind == "numeric":
-            if isinstance(val, bool) or not isinstance(val, (int, float)):
-                return None
-            try:
-                fv = float(val)
-            except OverflowError:
-                return None
             bounds = ax["boundaries"]
             bpos = ax["boundary_pos"]
-            if not math.isfinite(fv) or fv < bounds[0] or fv > bounds[-1]:
-                return None
-            lo_i = 0
-            hi_i = len(bounds) - 1
-            while lo_i < hi_i:
-                mid = (lo_i + hi_i) >> 1
-                if bounds[mid] < fv:
-                    lo_i = mid + 1
-                else:
-                    hi_i = mid
-            pos = bpos[lo_i] if bounds[lo_i] == fv else bpos[lo_i] - 1
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                ood = True
+                pos = 0
+            elif type(val) is float and math.isnan(val):
+                ood = True
+                pos = 0
+            elif val < bounds[0]:
+                ood = True
+                pos = 0
+            elif val > bounds[-1]:
+                ood = True
+                pos = size - 1
+            else:
+                lo_i = 0
+                hi_i = len(bounds) - 1
+                while lo_i < hi_i:
+                    mid = (lo_i + hi_i) >> 1
+                    if bounds[mid] < val:
+                        lo_i = mid + 1
+                    else:
+                        hi_i = mid
+                pos = bpos[lo_i] if bounds[lo_i] == val else bpos[lo_i] - 1
         elif kind == "categorical":
-            if type(val) is not str or val not in vals:
-                return None
-            pos = vals.index(val)
+            if type(val) is str and val in vals:
+                pos = vals.index(val)
+            else:
+                ood = True
+                pos = ax["other_idx"] if ax["other_idx"] >= 0 else 0
         else:
-            if type(val) is not bool:
-                return None
-            pos = 1 if val else 0
-        idx = idx * len(vals) + pos
-    return idx
+            if type(val) is bool:
+                pos = 1 if val else 0
+            else:
+                ood = True
+                pos = 0
+        idx = idx * size + pos
+    return idx, ood
+
+
+def _reference_decision(case: dict) -> dict:
+    idx, ood = _classify_case(case)
+    return {{
+        "action": ACTION_ORDER[CERTIFIED_RANKS[idx]],
+        "cell_index": idx,
+        "ood_alert": ood,
+        "certificate_sha256": CERTIFICATE_SHA256,
+    }}
 
 
 def requires(case: object) -> bool:
-    return _index_if_valid(case) is not None
+    return isinstance(case, dict)
 
 
 def ensures(case: dict, output: object):
-    if type(output) is not str or output not in ACTION_RANK:
+    if not isinstance(output, dict):
+        return (False, "decision_envelope_dict")
+    if output.get("certificate_sha256") != CERTIFICATE_SHA256:
+        return (False, "certificate_sha256_integrity")
+    act = output.get("action")
+    if type(act) is not str or act not in ACTION_RANK:
         return (False, "totality_action_order")
-    idx = _index_if_valid(case)
-    if idx is None:
-        return (False, "precondition_domain")
-    obs_rank = ACTION_RANK[output]
+    c_idx = output.get("cell_index")
+    if type(c_idx) is not int or not (0 <= c_idx < CELL_COUNT):
+        return (False, "cell_index_bounds")
+    ood_flag = output.get("ood_alert")
+    if type(ood_flag) is not bool:
+        return (False, "ood_alert_type")
+
+    expected_idx, expected_ood = _classify_case(case)
+    if ood_flag != expected_ood:
+        return (False, "ood_envelope_detection")
+    if c_idx != expected_idx:
+        return (False, "clamped_cell_index")
+
+    obs_rank = ACTION_RANK[act]
     for feat, direction in MONOTONE_SPECS:
         size, stride = _STRIDES[feat]
-        coord = (idx // stride) % size
+        coord = (expected_idx // stride) % size
         if coord > 0:
-            prev_rank = CERTIFIED_RANKS[idx - stride]
+            prev_rank = CERTIFIED_RANKS[expected_idx - stride]
             if direction == "non_decreasing" and obs_rank < prev_rank:
                 return (False, f"monotonicity_non_decreasing:{{feat}}")
             if direction == "non_increasing" and obs_rank > prev_rank:
                 return (False, f"monotonicity_non_increasing:{{feat}}")
         if coord + 1 < size:
-            next_rank = CERTIFIED_RANKS[idx + stride]
+            next_rank = CERTIFIED_RANKS[expected_idx + stride]
             if direction == "non_decreasing" and obs_rank > next_rank:
                 return (False, f"monotonicity_non_decreasing:{{feat}}")
             if direction == "non_increasing" and obs_rank < next_rank:
                 return (False, f"monotonicity_non_increasing:{{feat}}")
-    if obs_rank != CERTIFIED_RANKS[idx]:
-        return (False, "certified_table_parity")
+    if obs_rank != CERTIFIED_RANKS[expected_idx]:
+        return (False, "golden_cell_vector_parity")
     return True
+
+
+def _ood_probe(index: int) -> dict:
+    probe = _cell_at(index % CELL_COUNT)
+    ax = AXES[index % len(AXES)]
+    mode = index % 3
+    if mode == 0:
+        probe.pop(ax["name"], None)
+        return probe
+    if ax["kind"] == "numeric":
+        bounds = ax["boundaries"]
+        span = max(1.0, abs(bounds[-1] - bounds[0]))
+        probe[ax["name"]] = (bounds[0] - span) if mode == 1 else (bounds[-1] + span)
+    elif ax["kind"] == "categorical":
+        probe[ax["name"]] = "__UNDECLARED_OOD_CATEGORY__" if mode == 1 else 999
+    else:
+        probe[ax["name"]] = 2 if mode == 1 else "not_a_bool"
+    return probe
 
 
 def generate_case(rng, index: int):
     if index < CELL_COUNT:
         return _cell_at(index)
-    if index % 11 == 0:
-        return {{"__invalid_probe__": index}}
+    if index < CELL_COUNT + 8 or index % 7 == 0:
+        return _ood_probe(index)
     base = _cell_at(rng.below(CELL_COUNT))
     for ax in AXES:
         if ax["kind"] == "numeric" and len(ax["boundaries"]) >= 2 and rng.below(2) == 1:
@@ -1481,42 +1797,61 @@ def generate_case(rng, index: int):
     return base
 
 
-def _mutant_action_bounds(case: dict) -> str:
-    idx = _index_if_valid(case) or 0
-    if idx == 0:
-        return "__UNDECLARED_ACTION__"
-    return ACTION_ORDER[CERTIFIED_RANKS[idx]]
+def _mutant_action_bounds(case: dict) -> dict:
+    dec = _reference_decision(case)
+    if dec["cell_index"] == 0:
+        dec["action"] = "__UNDECLARED_ACTION__"
+    return dec
 
 
-def _mutant_monotone_inversion(case: dict) -> str:
-    idx = _index_if_valid(case) or 0
+def _mutant_monotone_inversion(case: dict) -> dict:
+    dec = _reference_decision(case)
     if len(ACTION_ORDER) < 2:
-        return "__INVERTED_SINGLE_ACTION__"
-    r = CERTIFIED_RANKS[idx]
+        dec["action"] = "__INVERTED_SINGLE_ACTION__"
+        return dec
+    r = CERTIFIED_RANKS[dec["cell_index"]]
     inv = (len(ACTION_ORDER) - 1) - r
     if inv == r:
         inv = (r + 1) % len(ACTION_ORDER)
-    return ACTION_ORDER[inv]
+    dec["action"] = ACTION_ORDER[inv]
+    return dec
 
 
-def _mutant_boundary_demotion(case: dict) -> str:
-    idx = _index_if_valid(case) or 0
-    if len(ACTION_ORDER) < 2:
-        return "__BOUNDARY_OOB_ACTION__"
+def _mutant_silent_ood_miss(case: dict) -> dict:
+    dec = _reference_decision(case)
+    dec["ood_alert"] = False
+    return dec
+
+
+def _mutant_tampered_certificate(case: dict) -> dict:
+    dec = _reference_decision(case)
+    dec["certificate_sha256"] = "0" * 64
+    return dec
+
+
+def _mutant_golden_vector_drift(case: dict) -> dict:
+    dec = _reference_decision(case)
+    idx = dec["cell_index"]
     if idx == CELL_COUNT - 1:
-        return ACTION_ORDER[(CERTIFIED_RANKS[idx] + len(ACTION_ORDER) - 1) % len(ACTION_ORDER)]
-    return ACTION_ORDER[CERTIFIED_RANKS[idx]]
+        if len(ACTION_ORDER) >= 2:
+            r = CERTIFIED_RANKS[idx]
+            dec["action"] = ACTION_ORDER[(r + len(ACTION_ORDER) - 1) % len(ACTION_ORDER)]
+        else:
+            dec["cell_index"] = CELL_COUNT
+    return dec
 
 
 MUTANTS = {{
     "undeclared_action_bounds": _mutant_action_bounds,
     "monotone_rank_inversion": _mutant_monotone_inversion,
-    "high_boundary_demotion": _mutant_boundary_demotion,
+    "silent_ood_envelope_miss": _mutant_silent_ood_miss,
+    "tampered_certificate_digest": _mutant_tampered_certificate,
+    "golden_cell_vector_drift": _mutant_golden_vector_drift,
 }}
 '''
 
 
-def _emit_go_lock_test(
+def _emit_go_lock_test_raw(
     policy: VerifiedEdgePolicy,
     ir: dict[str, Any],
     *,
@@ -1527,6 +1862,23 @@ def _emit_go_lock_test(
 ) -> str:
     space = policy.cell_space
     expected_ranks_go = ", ".join(str(r) for r in ir["ranks"])
+
+    strides_by_name: dict[str, tuple[int, int]] = {}
+    running_stride = 1
+    for axis in reversed(space.axes):
+        sz = len(axis.values)
+        strides_by_name[axis.name] = (sz, running_stride)
+        running_stride *= sz
+
+    monotone_entries: list[str] = []
+    for feat, direction in ir["monotone_specs"]:
+        sz, st = strides_by_name[feat]
+        dir_code = 1 if direction == "non_decreasing" else -1
+        monotone_entries.append(f"\t{{size: {sz}, stride: {st}, direction: {dir_code}}},")
+    if monotone_entries:
+        monotone_decl = "var declaredMonotoneSpecs = []monotoneAxisSpec{\n" + "\n".join(monotone_entries) + "\n}"
+    else:
+        monotone_decl = "var declaredMonotoneSpecs = []monotoneAxisSpec{}"
 
     cell_builders: list[str] = []
     for i in range(space.cell_count):
@@ -1544,11 +1896,29 @@ def _emit_go_lock_test(
         cell_builders.append("\t\t{" + ", ".join(entries) + "},")
     cells_literal = "\n".join(cell_builders)
 
-    src = f"""// Code generated by workshop.proof_carrying_edge; DO NOT EDIT.
+    first_axis = space.axes[0]
+    first_key = _go_string(first_axis.name)
+    if first_axis.kind == "numeric":
+        lo_val = float(first_axis.lo)  # type: ignore[arg-type]
+        hi_val = float(first_axis.hi)  # type: ignore[arg-type]
+        span = max(1.0, abs(hi_val - lo_val))
+        ood_val_a = _fmt_float(lo_val - span)
+        ood_val_b = _fmt_float(hi_val + span)
+    elif first_axis.kind == "categorical":
+        ood_val_a = _go_string("__UNDECLARED_OOD_LABEL__")
+        ood_val_b = "999"
+    else:
+        ood_val_a = "2"
+        ood_val_b = _go_string("not_bool")
+
+    return f"""// Code generated by workshop.proof_carrying_edge; DO NOT EDIT.
 package {package_name}_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strings"
@@ -1561,7 +1931,15 @@ const pinnedCertificateSHA256 = {_go_string(ir["certificate_sha256"])}
 const pinnedContractLockSHA256 = {_go_string(contract_lock_sha256)}
 const targetSourceFile = {_go_string(go_filename)}
 
+type monotoneAxisSpec struct {{
+	size      int
+	stride    int
+	direction int
+}}
+
 var expectedCellRanks = []int{{{expected_ranks_go}}}
+
+{monotone_decl}
 
 func allRepresentativeCells() []map[string]any {{
 	return []map[string]any{{
@@ -1569,22 +1947,125 @@ func allRepresentativeCells() []map[string]any {{
 	}}
 }}
 
-func checkPostcondition(cellIdx int, action string) bool {{
-	rank := -1
+func sampleOODProbes() []map[string]any {{
+	cells := allRepresentativeCells()
+	p1 := map[string]any{{}}
+	p2 := map[string]any{{}}
+	p3 := map[string]any{{}}
+	for k, v := range cells[0] {{
+		p2[k] = v
+		p3[k] = v
+	}}
+	p2[{first_key}] = {ood_val_a}
+	p3[{first_key}] = {ood_val_b}
+	return []map[string]any{{p1, p2, p3}}
+}}
+
+func rankOfAction(action string) int {{
 	for i, candidate := range target.ActionOrder {{
 		if candidate == action {{
-			rank = i
+			return i
 		}}
 	}}
-	if rank < 0 {{
-		return false
+	return -1
+}}
+
+func evaluateSpecification(decideFn func(map[string]any) target.Decision) error {{
+	cells := allRepresentativeCells()
+	observedRanks := make([]int, len(cells))
+	for idx, cell := range cells {{
+		got := decideFn(cell)
+		if got.CertificateSHA256 != pinnedCertificateSHA256 {{
+			return errors.New("certificate_sha256_integrity")
+		}}
+		rank := rankOfAction(got.Action)
+		if rank < 0 {{
+			return errors.New("totality_action_order")
+		}}
+		if got.CellIndex != idx {{
+			return errors.New("cell_index_mismatch")
+		}}
+		if got.OODAlert {{
+			return errors.New("false_positive_ood_on_in_domain_cell")
+		}}
+		observedRanks[idx] = rank
 	}}
-	return rank == expectedCellRanks[cellIdx]
+	for _, spec := range declaredMonotoneSpecs {{
+		for idx := 0; idx < len(cells); idx++ {{
+			coord := (idx / spec.stride) % spec.size
+			if coord+1 >= spec.size {{
+				continue
+			}}
+			rLo := observedRanks[idx]
+			rHi := observedRanks[idx+spec.stride]
+			if spec.direction > 0 && rLo > rHi {{
+				return errors.New("monotonicity_non_decreasing")
+			}}
+			if spec.direction < 0 && rLo < rHi {{
+				return errors.New("monotonicity_non_increasing")
+			}}
+		}}
+	}}
+	for idx, rank := range observedRanks {{
+		if rank != expectedCellRanks[idx] {{
+			return errors.New("golden_cell_vector_parity")
+		}}
+	}}
+	for _, probe := range sampleOODProbes() {{
+		got := decideFn(probe)
+		if !got.OODAlert {{
+			return errors.New("ood_envelope_detection")
+		}}
+		if rankOfAction(got.Action) < 0 {{
+			return errors.New("ood_totality_action_order")
+		}}
+		if got.CertificateSHA256 != pinnedCertificateSHA256 {{
+			return errors.New("ood_certificate_sha256_integrity")
+		}}
+	}}
+	return nil
+}}
+
+func verifyLockedFileHashes(lockDoc map[string]any) error {{
+	rawMap, ok := lockDoc["file_hashes"].(map[string]any)
+	if !ok || len(rawMap) == 0 {{
+		return errors.New("missing file_hashes in .contract-lock.json")
+	}}
+	for relPath, wantRaw := range rawMap {{
+		wantHex, okStr := wantRaw.(string)
+		if !okStr {{
+			return fmt.Errorf("non-string hash for %s", relPath)
+		}}
+		content, err := os.ReadFile(relPath)
+		if err != nil {{
+			return fmt.Errorf("missing locked artifact %s: %w", relPath, err)
+		}}
+		sum := sha256.Sum256(content)
+		gotHex := hex.EncodeToString(sum[:])
+		if gotHex != wantHex {{
+			return fmt.Errorf("TAMPERED_TARGET_ARTIFACT: %s", relPath)
+		}}
+	}}
+	return nil
 }}
 
 func TestMain(m *testing.M) {{
 	if target.CertificateSHA256 != pinnedCertificateSHA256 {{
 		fmt.Fprintf(os.Stderr, "certificate digest mismatch: got %s\\n", target.CertificateSHA256)
+		os.Exit(2)
+	}}
+	certRaw, err := os.ReadFile("certificate.json")
+	if err != nil {{
+		fmt.Fprintf(os.Stderr, "missing certificate.json: %v\\n", err)
+		os.Exit(2)
+	}}
+	var certDoc map[string]any
+	if err := json.Unmarshal(certRaw, &certDoc); err != nil {{
+		fmt.Fprintf(os.Stderr, "invalid certificate.json: %v\\n", err)
+		os.Exit(2)
+	}}
+	if certDoc["certificate_sha256"] != pinnedCertificateSHA256 {{
+		fmt.Fprintf(os.Stderr, "certificate.json sha mismatch: got %v\\n", certDoc["certificate_sha256"])
 		os.Exit(2)
 	}}
 	lockRaw, err := os.ReadFile(".contract-lock.json")
@@ -1601,6 +2082,10 @@ func TestMain(m *testing.M) {{
 		fmt.Fprintf(os.Stderr, "contract lock pin mismatch: got %v\\n", lockDoc["seal_sha256"])
 		os.Exit(2)
 	}}
+	if err := verifyLockedFileHashes(lockDoc); err != nil {{
+		fmt.Fprintf(os.Stderr, "artifact hash verification failed: %v\\n", err)
+		os.Exit(2)
+	}}
 	implRaw, err := os.ReadFile(targetSourceFile)
 	if err != nil {{
 		fmt.Fprintf(os.Stderr, "unable to read target source: %v\\n", err)
@@ -1615,45 +2100,57 @@ func TestMain(m *testing.M) {{
 }}
 
 func TestPlantedMutantsKilled(t *testing.T) {{
+	if err := evaluateSpecification(target.Decide); err != nil {{
+		t.Fatalf("reference target failed specification check: %v", err)
+	}}
 	nActions := len(target.ActionOrder)
-	mutants := map[string]func(int) string{{
-		"undeclared_action": func(idx int) string {{
-			if idx == 0 {{
-				return "__UNDECLARED__"
+	mutants := map[string]func(map[string]any) target.Decision{{
+		"undeclared_action": func(st map[string]any) target.Decision {{
+			d := target.Decide(st)
+			if d.CellIndex == 0 {{
+				d.Action = "__UNDECLARED__"
 			}}
-			return target.ActionOrder[expectedCellRanks[idx]]
+			return d
 		}},
-		"rank_inversion": func(idx int) string {{
+		"rank_inversion": func(st map[string]any) target.Decision {{
+			d := target.Decide(st)
 			if nActions < 2 {{
-				return "__SINGLE_OOB__"
+				d.Action = "__SINGLE_OOB__"
+				return d
 			}}
-			r := expectedCellRanks[idx]
+			r := expectedCellRanks[d.CellIndex]
 			inv := (nActions - 1) - r
 			if inv == r {{
 				inv = (r + 1) % nActions
 			}}
-			return target.ActionOrder[inv]
+			d.Action = target.ActionOrder[inv]
+			return d
 		}},
-		"high_cell_shift": func(idx int) string {{
-			if nActions < 2 {{
-				return "__SHIFT_OOB__"
+		"silent_ood_miss": func(st map[string]any) target.Decision {{
+			d := target.Decide(st)
+			d.OODAlert = false
+			return d
+		}},
+		"tampered_certificate": func(st map[string]any) target.Decision {{
+			d := target.Decide(st)
+			d.CertificateSHA256 = strings.Repeat("0", 64)
+			return d
+		}},
+		"high_cell_shift": func(st map[string]any) target.Decision {{
+			d := target.Decide(st)
+			if d.CellIndex == len(expectedCellRanks)-1 {{
+				if nActions >= 2 {{
+					d.Action = target.ActionOrder[(expectedCellRanks[d.CellIndex]+nActions-1)%nActions]
+					return d
+				}}
+				d.CellIndex = len(expectedCellRanks)
 			}}
-			if idx == len(expectedCellRanks)-1 {{
-				return target.ActionOrder[(expectedCellRanks[idx]+nActions-1)%nActions]
-			}}
-			return target.ActionOrder[expectedCellRanks[idx]]
+			return d
 		}},
 	}}
 	for name, mutantFn := range mutants {{
-		killed := false
-		for idx := range expectedCellRanks {{
-			if !checkPostcondition(idx, mutantFn(idx)) {{
-				killed = true
-				break
-			}}
-		}}
-		if !killed {{
-			t.Fatalf("planted mutant %s survived exhaustive check", name)
+		if evaluateSpecification(mutantFn) == nil {{
+			t.Fatalf("planted mutant %s survived specification check", name)
 		}}
 	}}
 }}
@@ -1691,9 +2188,33 @@ func TestExhaustiveCellTableParity(t *testing.T) {{
 	if !sawAlert || !canary.FallbackToTeacher {{
 		t.Fatalf("expected drift canary alert when OOD jumped from 0/20 to 14/20")
 	}}
+	canary.Reset()
+	if canary.FallbackToTeacher {{
+		t.Fatalf("expected Reset to clear FallbackToTeacher")
+	}}
 }}
 """
-    return _maybe_gofmt(src)
+
+
+def _emit_go_lock_test(
+    policy: VerifiedEdgePolicy,
+    ir: dict[str, Any],
+    *,
+    package_name: str,
+    go_module: str,
+    go_filename: str,
+    contract_lock_sha256: str,
+) -> str:
+    return _maybe_gofmt(
+        _emit_go_lock_test_raw(
+            policy,
+            ir,
+            package_name=package_name,
+            go_module=go_module,
+            go_filename=go_filename,
+            contract_lock_sha256=contract_lock_sha256,
+        )
+    )
 
 
 def compile_proof_carrying_bundle(
@@ -1705,15 +2226,16 @@ def compile_proof_carrying_bundle(
     go_module: str = "example.com/edgepolicy",
     package_name: str = "edgepolicy",
     drift_p_threshold: float = 0.01,
+    max_target_bytes: int = MAX_PROOF_EDGE_BYTES,
 ) -> ProofCarryingBundleReport:
     """Emit multi-target proof-carrying edge artifacts plus a sealed contract-lock bundle."""
-    _validate_policy_and_params(
+    _validate_compile_inputs(
         policy,
         package_name=package_name,
         drift_p_threshold=drift_p_threshold,
+        max_target_bytes=max_target_bytes,
     )
-    if not isinstance(stem, str) or not _IDENT_RE.fullmatch(stem):
-        raise ValueError(f"stem must be a valid identifier, got {stem!r}")
+    _validate_bundle_stem(stem)
     clean_go_module = _validate_go_module(go_module)
     if isinstance(targets, (str, bytes)) or not targets:
         raise ValueError("targets must be a non-empty sequence of target names")
@@ -1726,39 +2248,65 @@ def compile_proof_carrying_bundle(
         if t not in norm_targets:
             norm_targets.append(t)
 
-    bundle_dir = Path(out_dir)
-    bundle_dir.mkdir(parents=True, exist_ok=True)
+    if "go" in norm_targets and package_name == "main":
+        raise ValueError("package_name must not be 'main' for an importable Go policy bundle")
+
+    # Compile and check all target byte sizes in memory BEFORE touching out_dir!
     ir = _extract_policy_ir(policy)
-
-    contract_path = bundle_dir / "contract.py"
-    lock_path = bundle_dir / ".contract-lock.json"
-    contract_path.write_text(_emit_bundle_contract_py(policy, ir), encoding="utf-8")
-    manifest = seal_contract(contract_path, lock_path=lock_path)
-
-    ext_map = {"py": ".py", "mjs": ".mjs", "go": ".go", "c": ".h"}
-    targets_emitted: dict[str, str] = {}
-    byte_sizes: dict[str, int] = {}
-
+    encoded_by_target: dict[str, bytes] = {}
     for t in norm_targets:
         code = compile_verified_policy_target(
             policy,
             target=t,
             package_name=package_name,
             drift_p_threshold=drift_p_threshold,
+            max_target_bytes=max_target_bytes,
         )
         encoded = code.encode("utf-8")
-        if len(encoded) >= MAX_PROOF_EDGE_BYTES:
+        if len(encoded) >= max_target_bytes:
             raise ValueError(
-                f"target {t!r} byte size {len(encoded)} exceeds MAX_PROOF_EDGE_BYTES={MAX_PROOF_EDGE_BYTES}"
+                f"target {t!r} byte size {len(encoded)} exceeds max_target_bytes={max_target_bytes}"
             )
+        encoded_by_target[t] = encoded
+
+    cert_bytes = (
+        json.dumps(policy.certificate.to_dict(), indent=2, sort_keys=True, allow_nan=False) + "\n"
+    ).encode("utf-8")
+    contract_src = _emit_bundle_contract_py(policy, ir)
+
+    bundle_dir = Path(out_dir)
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+
+    cert_path = bundle_dir / "certificate.json"
+    cert_path.write_bytes(cert_bytes)
+
+    ext_map = {"py": ".py", "mjs": ".mjs", "go": ".go", "c": ".h"}
+    targets_emitted: dict[str, str] = {}
+    byte_sizes: dict[str, int] = {}
+
+    for t in norm_targets:
+        encoded = encoded_by_target[t]
         out_path = bundle_dir / f"{stem}{ext_map[t]}"
         out_path.write_bytes(encoded)
         targets_emitted[t] = str(out_path)
         byte_sizes[t] = len(encoded)
 
+    sealed_paths: list[Path] = [cert_path, *(Path(p) for p in targets_emitted.values())]
     if "go" in norm_targets:
         go_mod_path = bundle_dir / "go.mod"
         go_mod_path.write_text(f"module {clean_go_module}\n\ngo 1.21\n", encoding="utf-8")
+        sealed_paths.append(go_mod_path)
+
+    contract_path = bundle_dir / "contract.py"
+    lock_path = bundle_dir / ".contract-lock.json"
+    contract_path.write_text(contract_src, encoding="utf-8")
+    manifest = seal_contract(
+        contract_path,
+        lock_path=lock_path,
+        contract_paths=sealed_paths,
+    )
+
+    if "go" in norm_targets:
         lock_test_name = (
             "edge_policy_lock_test.go" if stem == "edge_policy" else f"{stem}_lock_test.go"
         )
@@ -1780,6 +2328,7 @@ def compile_proof_carrying_bundle(
         byte_sizes=byte_sizes,
         contract_path=str(contract_path),
         lock_path=str(lock_path),
+        certificate_path=str(cert_path),
     )
 
 
@@ -1802,6 +2351,129 @@ def _writable_go_env() -> dict[str, str]:
         fallback_cache.mkdir(parents=True, exist_ok=True)
         env["GOCACHE"] = str(fallback_cache)
     return env
+
+
+def _verify_bundle_integrity(
+    policy: VerifiedEdgePolicy,
+    bundle: ProofCarryingBundleReport,
+) -> dict[str, Any]:
+    """Verify sealed .contract-lock.json, certificate.json, and all target hashes before execution."""
+    lock_file = Path(bundle.lock_path)
+    lock_parent = lock_file.parent
+    try:
+        lock_doc = json.loads(lock_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ContractTamperError(
+            f"TAMPERED_TARGET_ARTIFACT: unreadable .contract-lock.json ({exc})"
+        ) from exc
+
+    if not isinstance(lock_doc, dict) or "seal_sha256" not in lock_doc:
+        raise ContractTamperError("TAMPERED_TARGET_ARTIFACT: malformed .contract-lock.json")
+
+    body_copy = dict(lock_doc)
+    recorded_seal = body_copy.pop("seal_sha256")
+    if recorded_seal != _contract_digest(body_copy) or recorded_seal != bundle.contract_lock_sha256:
+        raise ContractTamperError("TAMPERED_TARGET_ARTIFACT: .contract-lock.json seal mismatch")
+
+    file_hashes = body_copy.get("file_hashes")
+    if not isinstance(file_hashes, dict) or not file_hashes:
+        raise ContractTamperError("TAMPERED_TARGET_ARTIFACT: missing file_hashes in lock")
+
+    for rel_name, expected_sha in file_hashes.items():
+        artifact_path = lock_parent / rel_name
+        try:
+            raw_bytes = artifact_path.read_bytes()
+        except OSError as exc:
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: missing locked file {artifact_path}"
+            ) from exc
+        actual_sha = hashlib.sha256(raw_bytes).hexdigest()
+        if actual_sha != expected_sha:
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: {artifact_path} SHA-256 changed after compilation"
+            )
+
+    cert_path = (
+        Path(bundle.certificate_path)
+        if bundle.certificate_path
+        else (Path(bundle.out_dir) / "certificate.json")
+    )
+    cert_rel = os.path.relpath(cert_path, lock_parent)
+    if cert_rel not in file_hashes:
+        raise ContractTamperError(
+            f"TAMPERED_TARGET_ARTIFACT: certificate.json ({cert_rel}) is not sealed in lock"
+        )
+    try:
+        loaded_cert = PolicyProofCertificate.from_dict(
+            json.loads(cert_path.read_text(encoding="utf-8"))
+        )
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise ContractTamperError(
+            f"TAMPERED_TARGET_ARTIFACT: invalid certificate.json ({exc})"
+        ) from exc
+
+    expected_actions = [
+        policy.evaluate(policy.cell_space.cell_at(i))
+        for i in range(policy.cell_space.cell_count)
+    ]
+    if (
+        loaded_cert.certificate_sha256 != policy.certificate.certificate_sha256
+        or loaded_cert.certificate_sha256 != bundle.certificate_sha256
+        or not loaded_cert.matches(policy.cell_space, expected_actions)
+    ):
+        raise ContractTamperError(
+            "TAMPERED_TARGET_ARTIFACT: certificate.json does not match VerifiedEdgePolicy"
+        )
+
+    for target_key, emitted_str in bundle.targets_emitted.items():
+        target_path = Path(emitted_str)
+        rel_target = os.path.relpath(target_path, lock_parent)
+        if rel_target not in file_hashes:
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: target {target_key!r} ({rel_target}) missing from lock"
+            )
+        actual_bytes = target_path.read_bytes()
+        if hashlib.sha256(actual_bytes).hexdigest() != file_hashes[rel_target]:
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: target {target_key!r} ({target_path}) modified"
+            )
+        expected_sz = bundle.byte_sizes.get(target_key)
+        if expected_sz is not None and len(actual_bytes) != expected_sz:
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: target {target_key!r} byte length changed"
+            )
+
+    if "go" in bundle.targets_emitted:
+        bundle_dir = Path(bundle.out_dir)
+        go_path = Path(bundle.targets_emitted["go"])
+        go_stem = go_path.stem
+        lock_test_name = (
+            "edge_policy_lock_test.go" if go_stem == "edge_policy" else f"{go_stem}_lock_test.go"
+        )
+        lock_test_path = bundle_dir / lock_test_name
+        if not lock_test_path.is_file():
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: missing Go lock test {lock_test_path}"
+            )
+        go_src_lines = go_path.read_text(encoding="utf-8").splitlines()
+        pkg_line = next((ln for ln in go_src_lines if ln.startswith("package ")), "")
+        go_pkg = pkg_line.split()[1] if len(pkg_line.split()) == 2 else "edgepolicy"
+        go_mod_lines = (bundle_dir / "go.mod").read_text(encoding="utf-8").splitlines()
+        go_mod_name = go_mod_lines[0].split()[1]
+        expected_lock_test = _emit_go_lock_test(
+            policy,
+            _extract_policy_ir(policy),
+            package_name=go_pkg,
+            go_module=go_mod_name,
+            go_filename=go_path.name,
+            contract_lock_sha256=bundle.contract_lock_sha256,
+        )
+        if lock_test_path.read_text(encoding="utf-8") != expected_lock_test:
+            raise ContractTamperError(
+                f"TAMPERED_TARGET_ARTIFACT: Go lock test {lock_test_path} modified"
+            )
+
+    return lock_doc
 
 
 def _sanitize_json_states_for_wire(
@@ -1844,7 +2516,7 @@ def _sanitize_json_states_for_wire(
 
 def _build_c_batch_driver(
     policy: VerifiedEdgePolicy,
-    header_path: Path,
+    header_name: str,
     states: Sequence[Mapping[str, Any]],
 ) -> str:
     field_names = _c_field_names(policy.cell_space.axes)
@@ -1900,7 +2572,7 @@ def _build_c_batch_driver(
 
     calls_block = "\n".join(calls)
     return f"""#include <stdio.h>
-#include {_c_string(str(header_path))}
+#include "{header_name}"
 
 static void print_escaped(const char *s) {{
   const unsigned char *p = (const unsigned char *)s;
@@ -1952,10 +2624,13 @@ def verify_four_target_parity(
     states: Sequence[Mapping[str, Any]],
     *,
     bundle: ProofCarryingBundleReport | None = None,
+    allow_missing_toolchains: bool = False,
 ) -> dict[str, Any]:
     """Execute ``.py``, ``.mjs``, ``.go``, and C99 ``.h`` targets over ``states`` and assert 100% parity."""
     if not isinstance(policy, VerifiedEdgePolicy):
         raise TypeError(f"policy must be a VerifiedEdgePolicy, got {type(policy).__name__}")
+    if type(allow_missing_toolchains) is not bool:
+        raise TypeError("allow_missing_toolchains must be a bool")
     if not states:
         raise ValueError("states must be non-empty")
 
@@ -1966,27 +2641,91 @@ def verify_four_target_parity(
                 Path(tmp),
                 targets=("py", "mjs", "go", "c"),
             )
-            return verify_four_target_parity(policy, states, bundle=created)
+            return verify_four_target_parity(
+                policy,
+                states,
+                bundle=created,
+                allow_missing_toolchains=allow_missing_toolchains,
+            )
 
-    expected = [evaluate_policy_reference(policy, st) for st in states]
-    for idx, (st, ref) in enumerate(zip(states, expected)):
+    if not bundle.targets_emitted:
+        raise ValueError("bundle.targets_emitted must contain at least one compiled target")
+
+    lock_doc = _verify_bundle_integrity(policy, bundle)
+
+    node_bin = shutil.which("node")
+    go_bin = shutil.which("go")
+    clang_bin = shutil.which("clang")
+
+    targets_skipped: list[str] = []
+    for emitted_target in bundle.targets_emitted:
+        if emitted_target == "mjs" and node_bin is None:
+            targets_skipped.append("mjs")
+        elif emitted_target == "go" and go_bin is None:
+            targets_skipped.append("go")
+        elif emitted_target == "c" and clang_bin is None:
+            targets_skipped.append("c")
+
+    if targets_skipped and not allow_missing_toolchains:
+        raise RuntimeError(
+            f"Missing required compiler/runtime for emitted targets: {targets_skipped}"
+        )
+
+    expected_primary = [evaluate_policy_reference(policy, st) for st in states]
+    for idx, (st, ref) in enumerate(zip(states, expected_primary)):
         if not ref["ood_alert"] and isinstance(st, Mapping) and len(st) == len(policy.cell_space.axes):
             direct_action = policy.evaluate(st)
             direct_idx = policy.cell_space.index_of(st)
             if ref["action"] != direct_action or ref["cell_index"] != direct_idx:
                 raise AssertionError(f"baseline reference mismatch at state[{idx}]")
 
+    emitted_impl_paths = [Path(p) for p in bundle.targets_emitted.values()]
+    if "py" in bundle.targets_emitted:
+        py_contract_cmd: Any = [sys.executable, "-I", "-B", str(bundle.targets_emitted["py"])]
+    else:
+        py_contract_cmd = lambda case: evaluate_policy_reference(policy, case)
+
+    bom = verify_contract(
+        bundle.lock_path,
+        bundle.contract_path,
+        py_contract_cmd,
+        emitted_impl_paths,
+        num_trials=None,
+        seed=None,
+        pin=bundle.contract_lock_sha256,
+    )
+
     mismatches: list[str] = []
+    if not bom.passed:
+        mismatches.append(f"contract_lock verification failed: clause={bom.violated_clause!r}")
+
+    contract_spec = _load_contract_spec(Path(bundle.contract_path))
+    if "py" not in bundle.targets_emitted:
+        contract_witnesses = [
+            c
+            for c in _contract_generated(
+                contract_spec,
+                int(lock_doc["num_trials"]),
+                int(lock_doc["seed"]),
+            )
+            if isinstance(c, Mapping)
+        ]
+    else:
+        contract_witnesses = []
+
+    all_states: list[Mapping[str, Any]] = [*states, *contract_witnesses]
+    expected_all = [*expected_primary, *[evaluate_policy_reference(policy, st) for st in contract_witnesses]]
+
     targets_verified: list[str] = []
-    wire_states = _sanitize_json_states_for_wire(policy, states)
+    wire_states = _sanitize_json_states_for_wire(policy, all_states)
 
     def _compare(target_label: str, observed: list[dict[str, Any]]) -> None:
-        if len(observed) != len(expected):
+        if len(observed) != len(expected_all):
             mismatches.append(
-                f"{target_label}: output count {len(observed)} != expected {len(expected)}"
+                f"{target_label}: output count {len(observed)} != expected {len(expected_all)}"
             )
             return
-        for idx, (got, want) in enumerate(zip(observed, expected)):
+        for idx, (got, want) in enumerate(zip(observed, expected_all)):
             if (
                 got.get("action") != want["action"]
                 or got.get("cell_index") != want["cell_index"]
@@ -1994,35 +2733,21 @@ def verify_four_target_parity(
                 or got.get("certificate_sha256") != want["certificate_sha256"]
             ):
                 mismatches.append(f"{target_label} mismatch at state[{idx}]: got={got} want={want}")
-
-    if not bundle.targets_emitted:
-        raise ValueError("bundle.targets_emitted must contain at least one compiled target")
+                continue
+            if idx >= len(states):
+                w_case = all_states[idx]
+                if contract_spec.requires(dict(w_case)):
+                    verdict = contract_spec.ensures(dict(w_case), dict(got))
+                    ok = verdict[0] if isinstance(verdict, tuple) else bool(verdict)
+                    if not ok:
+                        mismatches.append(
+                            f"{target_label} failed sealed contract postcondition at witness[{idx - len(states)}]: {verdict!r}"
+                        )
 
     with tempfile.TemporaryDirectory(prefix="workshop-v12-parity-") as work_tmp:
         work_dir = Path(work_tmp)
         wire_path = work_dir / "wire_states.json"
         wire_path.write_text(json.dumps(wire_states, separators=(",", ":")), encoding="utf-8")
-
-        if "py" in bundle.targets_emitted:
-            contract_py_target = Path(bundle.targets_emitted["py"])
-        else:
-            contract_py_target = work_dir / "_contract_verify_edge.py"
-            contract_py_target.write_text(
-                compile_verified_policy_target(policy, target="py"),
-                encoding="utf-8",
-            )
-
-        bom = verify_contract(
-            bundle.lock_path,
-            bundle.contract_path,
-            [sys.executable, "-I", "-B", str(contract_py_target)],
-            [contract_py_target],
-            num_trials=None,
-            seed=None,
-            pin=bundle.contract_lock_sha256,
-        )
-        if not bom.passed:
-            mismatches.append(f"contract_lock verification failed: clause={bom.violated_clause!r}")
 
         # 1. Python subprocess execution (when "py" is in bundle.targets_emitted)
         if "py" in bundle.targets_emitted:
@@ -2060,7 +2785,6 @@ def verify_four_target_parity(
             targets_verified.append("py")
 
         # 2. Node ES module subprocess execution
-        node_bin = shutil.which("node")
         if "mjs" in bundle.targets_emitted and node_bin is not None:
             mjs_path = Path(bundle.targets_emitted["mjs"]).resolve()
             mjs_runner = work_dir / "run_mjs.mjs"
@@ -2095,17 +2819,34 @@ def verify_four_target_parity(
             _compare("mjs", json.loads(mjs_proc.stdout))
             targets_verified.append("mjs")
 
-        # 3. Go test + Go run execution
-        go_bin = shutil.which("go")
+        # 3. Go test + Go run execution inside temporary goparity workspace (ZERO mutations in bundle_dir)
         if "go" in bundle.targets_emitted and go_bin is not None:
             go_env = _writable_go_env()
             bundle_dir = Path(bundle.out_dir).resolve()
-            go_mod_lines = (bundle_dir / "go.mod").read_text(encoding="utf-8").splitlines()
+            lock_parent = Path(bundle.lock_path).resolve().parent
+            goparity_dir = work_dir / "goparity"
+            goparity_dir.mkdir(parents=True, exist_ok=True)
+
+            shutil.copy2(Path(bundle.lock_path), goparity_dir / ".contract-lock.json")
+            for rel_name in lock_doc["file_hashes"]:
+                src_file = lock_parent / rel_name
+                dst_file = goparity_dir / rel_name
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(src_file, dst_file)
+
+            go_target_file = Path(bundle.targets_emitted["go"]).resolve()
+            shutil.copy2(go_target_file, goparity_dir / go_target_file.name)
+            shutil.copy2(bundle_dir / "go.mod", goparity_dir / "go.mod")
+
+            for lock_test_file in bundle_dir.glob("*_lock_test.go"):
+                shutil.copy2(lock_test_file, goparity_dir / lock_test_file.name)
+
+            go_mod_lines = (goparity_dir / "go.mod").read_text(encoding="utf-8").splitlines()
             go_mod_name = go_mod_lines[0].split()[1]
 
             test_proc = subprocess.run(
-                [go_bin, "test", "./..."],
-                cwd=str(bundle_dir),
+                [go_bin, "test", "."],
+                cwd=str(goparity_dir),
                 env=go_env,
                 capture_output=True,
                 text=True,
@@ -2114,74 +2855,69 @@ def verify_four_target_parity(
             if test_proc.returncode != 0:
                 mismatches.append(f"go test failed: {test_proc.stdout}\n{test_proc.stderr}")
 
-            go_driver_dir = bundle_dir / "_parity_cmd"
-            go_driver_dir.mkdir(parents=True, exist_ok=True)
-            go_driver_file = go_driver_dir / "main.go"
-            try:
-                go_driver_file.write_text(
-                    "package main\n\n"
-                    'import (\n\t"encoding/json"\n\t"math"\n\t"os"\n\n'
-                    f"\ttarget {_go_string(go_mod_name)}\n)\n\n"
-                    "type fieldDesc struct {\n"
-                    '\tT string `json:"t"`\n'
-                    '\tV any    `json:"v"`\n'
-                    "}\n"
-                    "type stateDesc struct {\n"
-                    '\tIsMap  bool                 `json:"is_map"`\n'
-                    '\tFields map[string]fieldDesc `json:"fields"`\n'
-                    "}\n\n"
-                    "func decodeState(d stateDesc) map[string]any {\n"
-                    "\tif !d.IsMap {\n\t\treturn nil\n\t}\n"
-                    "\tout := make(map[string]any, len(d.Fields))\n"
-                    "\tfor k, info := range d.Fields {\n"
-                    "\t\tswitch info.T {\n"
-                    '\t\tcase "null":\n\t\t\tout[k] = nil\n'
-                    '\t\tcase "nan":\n\t\t\tout[k] = math.NaN()\n'
-                    '\t\tcase "pinf":\n\t\t\tout[k] = math.Inf(1)\n'
-                    '\t\tcase "ninf":\n\t\t\tout[k] = math.Inf(-1)\n'
-                    '\t\tcase "other":\n\t\t\tout[k] = []int{}\n'
-                    "\t\tdefault:\n\t\t\tout[k] = info.V\n"
-                    "\t\t}\n\t}\n\treturn out\n}\n\n"
-                    "func main() {\n"
-                    "\traw, err := os.ReadFile(os.Args[1])\n"
-                    "\tif err != nil {\n\t\tpanic(err)\n\t}\n"
-                    "\tvar items []stateDesc\n"
-                    "\tif err := json.Unmarshal(raw, &items); err != nil {\n\t\tpanic(err)\n\t}\n"
-                    "\tout := make([]map[string]any, 0, len(items))\n"
-                    "\tfor _, item := range items {\n"
-                    "\t\tdec := target.Decide(decodeState(item))\n"
-                    "\t\tout = append(out, map[string]any{\n"
-                    '\t\t\t"action":             dec.Action,\n'
-                    '\t\t\t"cell_index":         dec.CellIndex,\n'
-                    '\t\t\t"ood_alert":          dec.OODAlert,\n'
-                    '\t\t\t"certificate_sha256": dec.CertificateSHA256,\n'
-                    "\t\t})\n\t}\n"
-                    "\tenc, err := json.Marshal(out)\n"
-                    "\tif err != nil {\n\t\tpanic(err)\n\t}\n"
-                    "\tos.Stdout.Write(enc)\n}\n",
-                    encoding="utf-8",
-                )
-                go_run_proc = subprocess.run(
-                    [go_bin, "run", "./_parity_cmd", str(wire_path)],
-                    cwd=str(bundle_dir),
-                    env=go_env,
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                )
-                _compare("go", json.loads(go_run_proc.stdout))
-                targets_verified.append("go")
-            finally:
-                shutil.rmtree(go_driver_dir, ignore_errors=True)
+            go_cmd_dir = goparity_dir / "cmd"
+            go_cmd_dir.mkdir(parents=True, exist_ok=True)
+            (go_cmd_dir / "main.go").write_text(
+                "package main\n\n"
+                'import (\n\t"encoding/json"\n\t"math"\n\t"os"\n\n'
+                f"\ttarget {_go_string(go_mod_name)}\n)\n\n"
+                "type fieldDesc struct {\n"
+                '\tT string `json:"t"`\n'
+                '\tV any    `json:"v"`\n'
+                "}\n"
+                "type stateDesc struct {\n"
+                '\tIsMap  bool                 `json:"is_map"`\n'
+                '\tFields map[string]fieldDesc `json:"fields"`\n'
+                "}\n\n"
+                "func decodeState(d stateDesc) map[string]any {\n"
+                "\tif !d.IsMap {\n\t\treturn nil\n\t}\n"
+                "\tout := make(map[string]any, len(d.Fields))\n"
+                "\tfor k, info := range d.Fields {\n"
+                "\t\tswitch info.T {\n"
+                '\t\tcase "null":\n\t\t\tout[k] = nil\n'
+                '\t\tcase "nan":\n\t\t\tout[k] = math.NaN()\n'
+                '\t\tcase "pinf":\n\t\t\tout[k] = math.Inf(1)\n'
+                '\t\tcase "ninf":\n\t\t\tout[k] = math.Inf(-1)\n'
+                '\t\tcase "other":\n\t\t\tout[k] = []int{}\n'
+                "\t\tdefault:\n\t\t\tout[k] = info.V\n"
+                "\t\t}\n\t}\n\treturn out\n}\n\n"
+                "func main() {\n"
+                "\traw, err := os.ReadFile(os.Args[1])\n"
+                "\tif err != nil {\n\t\tpanic(err)\n\t}\n"
+                "\tvar items []stateDesc\n"
+                "\tif err := json.Unmarshal(raw, &items); err != nil {\n\t\tpanic(err)\n\t}\n"
+                "\tout := make([]map[string]any, 0, len(items))\n"
+                "\tfor _, item := range items {\n"
+                "\t\tdec := target.Decide(decodeState(item))\n"
+                "\t\tout = append(out, map[string]any{\n"
+                '\t\t\t"action":             dec.Action,\n'
+                '\t\t\t"cell_index":         dec.CellIndex,\n'
+                '\t\t\t"ood_alert":          dec.OODAlert,\n'
+                '\t\t\t"certificate_sha256": dec.CertificateSHA256,\n'
+                "\t\t})\n\t}\n"
+                "\tenc, err := json.Marshal(out)\n"
+                "\tif err != nil {\n\t\tpanic(err)\n\t}\n"
+                "\tos.Stdout.Write(enc)\n}\n",
+                encoding="utf-8",
+            )
+            go_run_proc = subprocess.run(
+                [go_bin, "run", "./cmd", str(wire_path)],
+                cwd=str(goparity_dir),
+                env=go_env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            _compare("go", json.loads(go_run_proc.stdout))
+            targets_verified.append("go")
 
-        # 4. ISO C99 header compilation and execution via clang
-        clang_bin = shutil.which("clang")
+        # 4. ISO C99 header compilation and execution via clang (-I header dir for non-ASCII parent paths)
         if "c" in bundle.targets_emitted and clang_bin is not None:
             c_header_path = Path(bundle.targets_emitted["c"]).resolve()
             c_driver_path = work_dir / "parity_driver.c"
             c_bin_path = work_dir / "parity_driver"
             c_driver_path.write_text(
-                _build_c_batch_driver(policy, c_header_path, states),
+                _build_c_batch_driver(policy, c_header_path.name, all_states),
                 encoding="utf-8",
             )
             subprocess.run(
@@ -2191,6 +2927,8 @@ def verify_four_target_parity(
                     "-O2",
                     "-Wextra",
                     "-Werror",
+                    "-I",
+                    str(c_header_path.parent),
                     str(c_driver_path),
                     "-lm",
                     "-o",
@@ -2212,9 +2950,9 @@ def verify_four_target_parity(
     if mismatches:
         raise AssertionError("Four-target parity failed:\n" + "\n".join(mismatches[:20]))
 
-    ood_count = sum(1 for item in expected if item["ood_alert"])
+    ood_count = sum(1 for item in expected_primary if item["ood_alert"])
     return {
-        "parity_ok": True,
+        "parity_ok": len(targets_skipped) == 0,
         "states_checked": len(states),
         "in_domain_count": len(states) - ood_count,
         "ood_count": ood_count,
@@ -2223,6 +2961,7 @@ def verify_four_target_parity(
         "contract_verified": bom.passed,
         "vbom_sha256": bom.vbom_sha256,
         "targets_verified": targets_verified,
+        "targets_skipped": targets_skipped,
         "byte_sizes": dict(bundle.byte_sizes),
         "mismatches": mismatches,
     }

@@ -56,10 +56,15 @@ def _cmd_xray(args: argparse.Namespace) -> int:
         max_cells=args.max_cells,
     )
     payload = report.to_dict()
-    if args.out_policy and report.repaired_result and report.repaired_result.policy is not None:
+    if args.out_policy:
         out_p = Path(args.out_policy).resolve()
+        if report.verified_policy is None:
+            if out_p.is_file():
+                out_p.unlink()
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 1
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(report.repaired_result.policy.to_json() + "\n", encoding="utf-8")
+        out_p.write_text(report.verified_policy.to_json() + "\n", encoding="utf-8")
         payload["saved_repaired_policy"] = str(out_p)
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0

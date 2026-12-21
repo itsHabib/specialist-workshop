@@ -20,6 +20,10 @@ jobs:
           python -m unittest discover -s experiments/investigation_bridge -p 'test_*.py' -v
           python -m pytest -q experiments/boost_workloop/test_loop.py
       - run: node --check static/app.js
+      - run: node --check static/cascade.js
+      - run: node --check static/improve.js
+      - run: node --check static/lab.js
+      - run: node --check static/studio.js
       - run: node --check static/practice.js
       - run: node --check static/analytics.js
       - run: node --check static/packages.js

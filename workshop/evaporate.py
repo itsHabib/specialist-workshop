@@ -8,25 +8,32 @@ Once open and holdout group counts reach configured minimums:
    - ``rung_0_lookup``: direct cell plurality table + ``cegis_repair_policy``
    - ``rung_1_depth3_tree``: axis-aligned Gini tree (depth 3) + ``cegis_repair_policy``
    - ``rung_2_repaired_ensemble``: boosted depth-4 tree committee + ``cegis_repair_policy``
-2. Selects the simplest rung clearing open precision and coverage, then spends
-   one pre-registered holdout read via ``AdaptiveHoldoutWearTracker`` and
-   ``CryptographicModuloGroupSealer.unseal_once`` to verify zero violations plus
-   target holdout precision and coverage.
+2. Selects the simplest rung clearing open precision, coverage, and raw-state
+   ``tier0_invariant`` safety, then spends one pre-registered holdout read via
+   ``AdaptiveHoldoutWearTracker`` and ``CryptographicModuloGroupSealer.unseal_once``
+   to verify zero raw-state violations, group-level macro precision, minimum
+   covered holdout sample count, and ``wear_receipt.passed_bar``.
 3. Serves covered in-domain cells locally without calling ``teacher_fn``,
    abstains to ``teacher_fn`` on uncovered or out-of-domain queries, and
-   monitors rolling anomaly windows via ``TemporalStepChangeDetector`` for
-   sub-millisecond automatic fallback to ``teacher_fn`` under regime shift.
+   monitors post-promotion anomaly windows against the empirical warmup baseline
+   via ``TemporalStepChangeDetector`` for sub-millisecond automatic fallback to
+   ``teacher_fn`` under genuine regime shift.
 """
 
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, deque
+import copy
 from dataclasses import asdict, dataclass
+from fractions import Fraction
 import functools
 import hashlib
+import itertools
 import json
 import math
 import random
+import sys
+import types
 from typing import Any, Callable, Mapping, Sequence
 
 from .blind_consensus_arbiter import (
@@ -112,6 +119,8 @@ class EvaporationConfig:
     total_holdout_alpha: float = 0.05
     drift_window_size: int = 16
     drift_p_threshold: float = 0.01
+    min_covered_holdout_records: int | None = None
+    max_warmup_records: int = 10_000
 
     def __post_init__(self) -> None:
         _pos_int(self.min_open_groups, "min_open_groups", minimum=1)
@@ -125,6 +134,15 @@ class EvaporationConfig:
         _prob(self.total_holdout_alpha, "total_holdout_alpha", open_upper=True)
         _pos_int(self.drift_window_size, "drift_window_size", minimum=4)
         _prob(self.drift_p_threshold, "drift_p_threshold", open_upper=True)
+        if self.min_covered_holdout_records is None:
+            object.__setattr__(
+                self,
+                "min_covered_holdout_records",
+                max(4, int(self.min_holdout_groups)),
+            )
+        else:
+            _pos_int(self.min_covered_holdout_records, "min_covered_holdout_records", minimum=1)
+        _pos_int(self.max_warmup_records, "max_warmup_records", minimum=1)
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -405,6 +423,11 @@ class OracleEvaporator:
         self._sealed_records: list[dict[str, Any]] = []
         self._open_groups: set[str] = set()
         self._sealed_groups: set[str] = set()
+        self._open_group_counts: Counter[str] = Counter()
+        self._sealed_group_counts: Counter[str] = Counter()
+        self._warmup_observations: deque[tuple[int, bool]] = deque(
+            maxlen=config.max_warmup_records
+        )
 
         self._promoted = False
         self._active_rung: str | None = None
@@ -412,11 +435,18 @@ class OracleEvaporator:
         self._covered_cells: frozenset[int] = frozenset()
         self._receipts: list[DistillationReceipt] = []
         self._auto_holdout_spent = False
-        self._last_open_attempt_groups = 0
+        self._next_auto_attempt_open_groups = config.min_open_groups
+        self._auto_open_attempts = 0
 
         self._drift_reverted = False
+        self._baseline_total = 0
+        self._baseline_hard_ood = 0
+        self._baseline_abstain_or_ood = 0
+        self._drift_obs_count = 0
+        self._drift_check_count = 0
         self._anomaly_history: list[int] = []
         self._hard_ood_history: list[int] = []
+        self._post_inv_history: list[int] = []
 
         self._total_calls = 0
         self._teacher_calls = 0
@@ -456,16 +486,21 @@ class OracleEvaporator:
     def last_receipt(self) -> DistillationReceipt | None:
         return self._receipts[-1] if self._receipts else None
 
-    def _is_safe_declared_action(self, state_copy: dict[str, Any], candidate_act: Any) -> bool:
-        if type(candidate_act) is not str or candidate_act not in self._action_to_rank:
-            return False
+    def _check_tier0_safe(self, raw_state: Any, action: Any) -> tuple[bool, str]:
+        """Evaluate ``tier0_invariant`` on ``raw_state``, catching any exception fail-closed."""
+        if type(action) is not str or action not in self._action_to_rank:
+            return (False, "undeclared_action")
         if self.tier0_invariant is None:
-            return True
+            return (True, "ok")
         try:
-            verdict = self.tier0_invariant(dict(state_copy), candidate_act)
+            state_copy = dict(raw_state) if isinstance(raw_state, Mapping) else {}
+            verdict = self.tier0_invariant(state_copy, action)
+            return normalize_invariant_result(verdict)
         except Exception:
-            return False
-        ok, _ = normalize_invariant_result(verdict)
+            return (False, "tier0_invariant_exception")
+
+    def _is_safe_declared_action(self, state_copy: dict[str, Any], candidate_act: Any) -> bool:
+        ok, _ = self._check_tier0_safe(state_copy, candidate_act)
         return ok
 
     def _call_teacher_safe(self, state: Mapping[str, Any], cell_index: int, ood_alert: bool) -> str:
@@ -494,6 +529,122 @@ class OracleEvaporator:
             "teacher_fn returned an unsafe or undeclared action and zero actions in action_order satisfy tier0_invariant"
         )
 
+    def _append_bounded_record(
+        self,
+        records_buf: list[dict[str, Any]],
+        groups_set: set[str],
+        group_counts: Counter[str],
+        record: dict[str, Any],
+    ) -> None:
+        cap = self.config.max_warmup_records
+        if len(records_buf) >= cap:
+            evicted = records_buf.pop(0)
+            old_gid = str(evicted["group_id"])
+            group_counts[old_gid] -= 1
+            if group_counts[old_gid] <= 0:
+                del group_counts[old_gid]
+                groups_set.discard(old_gid)
+        gid = str(record["group_id"])
+        records_buf.append(record)
+        group_counts[gid] += 1
+        groups_set.add(gid)
+
+    def _prune_raw_state_violating_cells(
+        self,
+        policy: VerifiedEdgePolicy,
+        covered: set[int],
+        records: Sequence[Mapping[str, Any]],
+    ) -> frozenset[int]:
+        if not covered:
+            return frozenset()
+        unsafe_cells: set[int] = set()
+        for rec in records:
+            c_idx = int(rec["cell_index"])
+            if c_idx not in covered or c_idx in unsafe_cells:
+                continue
+            pred = policy.evaluate(self.cell_space.cell_at(c_idx))
+            raw_st = rec["raw_state"] if "raw_state" in rec else rec["features"]
+            ok, _ = self._check_tier0_safe(raw_st, pred)
+            if not ok:
+                unsafe_cells.add(c_idx)
+        return frozenset(covered - unsafe_cells)
+
+    def _fit_rung0_lookup(
+        self,
+        records: Sequence[Mapping[str, Any]],
+        labels: Sequence[int],
+        cegis_train: Sequence[dict[str, Any]],
+    ) -> tuple[VerifiedEdgePolicy | None, frozenset[int]]:
+        n_cells = self.cell_space.cell_count
+        n_classes = len(self.action_order)
+        by_cell: dict[int, Counter[int]] = {}
+        for rec, y in zip(records, labels):
+            c_idx = int(rec["cell_index"])
+            by_cell.setdefault(c_idx, Counter())[y] += 1
+
+        global_default = Counter(labels).most_common(1)[0][0]
+        supported_cells = [
+            c_idx
+            for c_idx, cnt in sorted(by_cell.items())
+            if sum(cnt.values()) >= self.config.min_cell_support
+        ]
+        reference_cells = supported_cells if supported_cells else sorted(by_cell.keys())
+        cell_raw_ranks = [global_default] * n_cells
+        for c_idx in range(n_cells):
+            if c_idx in by_cell and sum(by_cell[c_idx].values()) >= self.config.min_cell_support:
+                counts = by_cell[c_idx]
+                cell_raw_ranks[c_idx] = max(
+                    range(n_classes),
+                    key=lambda r: (counts[r], -r),
+                )
+            elif reference_cells:
+                c_coords = self._coords_by_cell[c_idx]
+                nearest = min(
+                    reference_cells,
+                    key=lambda obs: (
+                        sum(abs(a - b) for a, b in zip(c_coords, self._coords_by_cell[obs])),
+                        obs,
+                    ),
+                )
+                counts = by_cell[nearest]
+                cell_raw_ranks[c_idx] = max(
+                    range(n_classes),
+                    key=lambda r: (counts[r], -r),
+                )
+
+        def raw_lookup(cell: dict[str, Any]) -> str:
+            return self.action_order[cell_raw_ranks[self.cell_space.index_of(cell)]]
+
+        safe_inv = (
+            (lambda cell, act: self._check_tier0_safe(cell, act))
+            if self.tier0_invariant is not None
+            else None
+        )
+        repaired = cegis_repair_policy(
+            raw_lookup,
+            cegis_train,
+            self.cell_space,
+            action_order=self.action_order,
+            monotone_specs=self.monotone_specs,
+            tier0_invariant=safe_inv,
+            tier0_safe_fallback=self.tier0_safe_fallback,
+        )
+        if not repaired.verified or repaired.policy is None:
+            return None, frozenset()
+
+        covered: set[int] = set()
+        for c_idx, counts in by_cell.items():
+            cell_total = sum(counts.values())
+            if cell_total < self.config.min_cell_support:
+                continue
+            rep_action = repaired.policy.evaluate(self.cell_space.cell_at(c_idx))
+            rep_rank = self._action_to_rank[rep_action]
+            if counts[rep_rank] == cell_total:
+                covered.add(c_idx)
+        return repaired.policy, self._prune_raw_state_violating_cells(
+            repaired.policy, covered, records
+        )
+
     def _fit_single_rung_raw(
         self,
         rung_name: str,
@@ -510,63 +661,14 @@ class OracleEvaporator:
             {"features": dict(r["features"]), "action": str(r["action"])}
             for r in records
         ]
+        safe_inv = (
+            (lambda cell, act: self._check_tier0_safe(cell, act))
+            if self.tier0_invariant is not None
+            else None
+        )
 
         if rung_name == RUNG_0_LOOKUP:
-            by_cell: dict[int, Counter[int]] = {}
-            for rec, y in zip(records, labels):
-                c_idx = int(rec["cell_index"])
-                by_cell.setdefault(c_idx, Counter())[y] += 1
-
-            global_default = Counter(labels).most_common(1)[0][0]
-            observed_cells = sorted(by_cell.keys())
-            cell_raw_ranks = [global_default] * n_cells
-            for c_idx in range(n_cells):
-                if c_idx in by_cell:
-                    counts = by_cell[c_idx]
-                    cell_raw_ranks[c_idx] = max(
-                        range(n_classes),
-                        key=lambda r: (counts[r], -r),
-                    )
-                elif observed_cells:
-                    c_coords = self._coords_by_cell[c_idx]
-                    nearest = min(
-                        observed_cells,
-                        key=lambda obs: (
-                            sum(abs(a - b) for a, b in zip(c_coords, self._coords_by_cell[obs])),
-                            obs,
-                        ),
-                    )
-                    counts = by_cell[nearest]
-                    cell_raw_ranks[c_idx] = max(
-                        range(n_classes),
-                        key=lambda r: (counts[r], -r),
-                    )
-
-            def raw_lookup(cell: dict[str, Any]) -> str:
-                return self.action_order[cell_raw_ranks[self.cell_space.index_of(cell)]]
-
-            repaired = cegis_repair_policy(
-                raw_lookup,
-                cegis_train,
-                self.cell_space,
-                action_order=self.action_order,
-                monotone_specs=self.monotone_specs,
-                tier0_invariant=self.tier0_invariant,
-                tier0_safe_fallback=self.tier0_safe_fallback,
-            )
-            if not repaired.verified or repaired.policy is None:
-                return None, frozenset()
-
-            covered: set[int] = set()
-            for c_idx, counts in by_cell.items():
-                total = sum(counts.values())
-                if total < self.config.min_cell_support:
-                    continue
-                rep_action = repaired.policy.evaluate(self.cell_space.cell_at(c_idx))
-                rep_rank = self._action_to_rank[rep_action]
-                if counts[rep_rank] == total:
-                    covered.add(c_idx)
-            return repaired.policy, frozenset(covered)
+            return self._fit_rung0_lookup(records, labels, cegis_train)
 
         if rung_name == RUNG_1_DEPTH3_TREE:
             uniform_w = [1.0] * len(records)
@@ -590,7 +692,7 @@ class OracleEvaporator:
                 self.cell_space,
                 action_order=self.action_order,
                 monotone_specs=self.monotone_specs,
-                tier0_invariant=self.tier0_invariant,
+                tier0_invariant=safe_inv,
                 tier0_safe_fallback=self.tier0_safe_fallback,
             )
             if not repaired.verified or repaired.policy is None:
@@ -605,7 +707,9 @@ class OracleEvaporator:
                 rep_rank = self._action_to_rank[rep_action]
                 if leaf.class_probs[rep_rank] + 1e-12 >= self.config.target_precision:
                     covered_tree.add(c_idx)
-            return repaired.policy, frozenset(covered_tree)
+            return repaired.policy, self._prune_raw_state_violating_cells(
+                repaired.policy, covered_tree, records
+            )
 
         if rung_name == RUNG_2_REPAIRED_ENSEMBLE:
             n_rec = len(records)
@@ -626,7 +730,6 @@ class OracleEvaporator:
                     ).digest()
                     rng = random.Random(int.from_bytes(seed_bytes[:8], "big"))
                     picked = [rng.randrange(n_rec) for _ in range(n_rec)]
-                    # Ensure every record appears with boosted fallback so sparse interactions stay visible
                     merged_indices = list(dict.fromkeys([*picked, *range(n_rec)]))
                     sub_coords = [coords_list[i] for i in merged_indices]
                     sub_labels = [labels[i] for i in merged_indices]
@@ -657,7 +760,6 @@ class OracleEvaporator:
             for c_idx in range(n_cells):
                 coords = self._coords_by_cell[c_idx]
                 routed = [m.route(coords) for m in committee]
-                # Weight each tree's leaf distribution by its empirical concentration (sum p^2)
                 member_concs = [max(1e-6, sum(p * p for p in lf.class_probs)) for lf in routed]
                 conc_total = sum(member_concs)
                 probs = tuple(
@@ -667,7 +769,7 @@ class OracleEvaporator:
                 avg_probs_by_cell.append(probs)
                 best_r = max(range(n_classes), key=lambda r: (probs[r], -r))
                 pred_rank_by_cell.append(best_r)
-                min_sup_by_cell.append(max(leaf.support for leaf in routed))
+                min_sup_by_cell.append(min(leaf.support for leaf in routed))
 
             def raw_ensemble(cell: dict[str, Any]) -> str:
                 return self.action_order[pred_rank_by_cell[self.cell_space.index_of(cell)]]
@@ -678,7 +780,7 @@ class OracleEvaporator:
                 self.cell_space,
                 action_order=self.action_order,
                 monotone_specs=self.monotone_specs,
-                tier0_invariant=self.tier0_invariant,
+                tier0_invariant=safe_inv,
                 tier0_safe_fallback=self.tier0_safe_fallback,
             )
             if not repaired.verified or repaired.policy is None:
@@ -692,13 +794,15 @@ class OracleEvaporator:
                 rep_rank = self._action_to_rank[rep_action]
                 if avg_probs_by_cell[c_idx][rep_rank] + 1e-12 >= self.config.target_precision:
                     covered_ens.add(c_idx)
-            return repaired.policy, frozenset(covered_ens)
+            return repaired.policy, self._prune_raw_state_violating_cells(
+                repaired.policy, covered_ens, records
+            )
 
         raise ValueError(f"unknown rung {rung_name!r}")
 
     def _evaluate_rung_on_open(self, rung_name: str) -> _FittedRungCandidate:
         self._sealer.assert_open_only(self._open_records, group_key="group_id")
-        policy, covered = self._fit_single_rung_raw(rung_name, self._open_records)
+        policy, raw_covered = self._fit_single_rung_raw(rung_name, self._open_records)
         if policy is None or not self._open_records:
             return _FittedRungCandidate(
                 rung_name=rung_name,
@@ -713,13 +817,20 @@ class OracleEvaporator:
                 eligible=False,
             )
 
+        covered = self._prune_raw_state_violating_cells(
+            policy, set(raw_covered), self._open_records
+        )
+
         cov_count = 0
         ok_count = 0
         for rec in self._open_records:
             c_idx = int(rec["cell_index"])
             if c_idx in covered:
                 cov_count += 1
-                if policy.evaluate(rec["features"]) == rec["action"]:
+                pred = policy.evaluate(rec["features"])
+                raw_st = rec["raw_state"] if "raw_state" in rec else rec["features"]
+                inv_ok, _ = self._check_tier0_safe(raw_st, pred)
+                if inv_ok and pred == rec["action"]:
                     ok_count += 1
         open_cov = cov_count / len(self._open_records)
         open_prec = (ok_count / cov_count) if cov_count > 0 else 0.0
@@ -728,6 +839,7 @@ class OracleEvaporator:
         # Deterministic open-only group cross-validation to prevent sparse lookup overclaiming
         distinct_groups = sorted({str(r["group_id"]) for r in self._open_records})
         n_folds = min(5, len(distinct_groups))
+        cv_raw_violations = 0
         if n_folds >= 3:
             group_to_fold = {g: (idx % n_folds) for idx, g in enumerate(distinct_groups)}
             cv_cov_n = 0
@@ -748,7 +860,12 @@ class OracleEvaporator:
                     c_idx = int(rec["cell_index"])
                     if c_idx in fold_cov:
                         cv_cov_n += 1
-                        if fold_pol.evaluate(rec["features"]) == rec["action"]:
+                        pred = fold_pol.evaluate(rec["features"])
+                        raw_st = rec["raw_state"] if "raw_state" in rec else rec["features"]
+                        inv_ok, _ = self._check_tier0_safe(raw_st, pred)
+                        if not inv_ok:
+                            cv_raw_violations += 1
+                        elif pred == rec["action"]:
                             cv_ok_n += 1
             cv_cov = cv_cov_n / len(self._open_records)
             cv_prec = (cv_ok_n / cv_cov_n) if cv_cov_n > 0 else 0.0
@@ -756,12 +873,12 @@ class OracleEvaporator:
             cv_cov = open_cov
             cv_prec = open_prec
 
-        effective_cov = 1.0 if len(covered) == self.cell_space.cell_count else cv_cov
-        cv_prec_ok = (cv_prec + 1e-12 >= self.config.target_precision) or (
-            len(covered) == self.cell_space.cell_count
-        )
+        full_clean_space = (len(covered) == self.cell_space.cell_count) and (cv_raw_violations == 0)
+        effective_cov = 1.0 if full_clean_space else cv_cov
+        cv_prec_ok = (cv_prec + 1e-12 >= self.config.target_precision) or full_clean_space
         eligible = (
-            open_cov + 1e-12 >= self.config.min_local_coverage
+            cv_raw_violations == 0
+            and open_cov + 1e-12 >= self.config.min_local_coverage
             and effective_cov + 1e-12 >= self.config.min_local_coverage
             and open_prec + 1e-12 >= self.config.target_precision
             and cv_prec_ok
@@ -800,7 +917,12 @@ class OracleEvaporator:
                 winner = cand
                 break
 
-        if winner is None or winner.policy is None:
+        if (
+            winner is None
+            or winner.policy is None
+            or self._wear_tracker.remaining_alpha <= 1e-12
+            or self._wear_tracker.reads_used >= self._wear_tracker.max_reads
+        ):
             return DistillationReceipt(
                 promoted=False,
                 winning_rung=None,
@@ -830,28 +952,41 @@ class OracleEvaporator:
             covered_n = 0
             correct_n = 0
             violations_n = 0
+            group_cov: Counter[str] = Counter()
+            group_ok: Counter[str] = Counter()
             for rec in sealed_batch:
                 feats = rec["features"]
+                raw_st = rec["raw_state"] if "raw_state" in rec else feats
+                gid = str(rec["group_id"])
                 c_idx = int(rec["cell_index"])
                 if c_idx not in candidate_cov:
                     continue
                 covered_n += 1
+                group_cov[gid] += 1
                 pred = candidate_pol.evaluate(feats)
-                if pred not in self._action_to_rank:
+                inv_ok, _ = self._check_tier0_safe(raw_st, pred)
+                if not inv_ok:
                     violations_n += 1
-                elif self.tier0_invariant is not None:
-                    ok, _ = normalize_invariant_result(self.tier0_invariant(dict(feats), pred))
-                    if not ok:
-                        violations_n += 1
-                if pred == rec["action"]:
+                if inv_ok and pred == rec["action"]:
                     correct_n += 1
+                    group_ok[gid] += 1
             h_cov = covered_n / len(sealed_batch)
             h_prec = (correct_n / covered_n) if covered_n > 0 else 0.0
+            covered_group_precs = [
+                group_ok[g] / cov_cnt for g, cov_cnt in sorted(group_cov.items()) if cov_cnt > 0
+            ]
+            macro_group_prec = (
+                sum(covered_group_precs) / len(covered_group_precs)
+                if covered_group_precs
+                else 0.0
+            )
             return {
                 "holdout_coverage": h_cov,
                 "holdout_precision": h_prec,
+                "holdout_macro_group_precision": macro_group_prec,
                 "holdout_violations": violations_n,
                 "covered_records": covered_n,
+                "covered_groups": len(covered_group_precs),
                 "total_records": len(sealed_batch),
             }
 
@@ -864,39 +999,57 @@ class OracleEvaporator:
         )
         self._auto_holdout_spent = True
 
-        # Per-group scores for AdaptiveHoldoutWearTracker sequential alpha-spending receipt
-        def _group_deltas(batch: Sequence[Mapping[str, Any]]) -> dict[str, float]:
+        # Per-group covered deltas for AdaptiveHoldoutWearTracker sequential alpha-spending receipt
+        def _covered_group_deltas(batch: Sequence[Mapping[str, Any]]) -> dict[str, float]:
             grouped: dict[str, list[float]] = {}
+            all_gids: set[str] = set()
             for rec in batch:
                 gid = str(rec["group_id"])
+                all_gids.add(gid)
                 c_idx = int(rec["cell_index"])
                 if c_idx not in candidate_cov:
-                    score = 0.0
-                else:
-                    pred = candidate_pol.evaluate(rec["features"])
-                    score = 1.0 if pred == rec["action"] else -1.0
+                    continue
+                pred = candidate_pol.evaluate(rec["features"])
+                raw_st = rec["raw_state"] if "raw_state" in rec else rec["features"]
+                inv_ok, _ = self._check_tier0_safe(raw_st, pred)
+                score = 1.0 if (inv_ok and pred == rec["action"]) else -1.0
                 grouped.setdefault(gid, []).append(score)
+            if not grouped:
+                return {gid: 0.0 for gid in sorted(all_gids)}
             return {g: (sum(vals) / len(vals)) for g, vals in grouped.items()}
 
-        self._wear_tracker.record_read(
+        wear_receipt = self._wear_tracker.record_read(
             HoldoutReadRequest(
                 read_id=arm_id,
                 rule_ids=(winner.rung_name,),
                 prereg_sha256=prereg_sha256,
-                dev_group_deltas=_group_deltas(self._open_records),
-                holdout_group_deltas=_group_deltas(self._sealed_records),
+                dev_group_deltas=_covered_group_deltas(self._open_records),
+                holdout_group_deltas=_covered_group_deltas(self._sealed_records),
                 min_expected_lift=0.0,
             )
         )
 
         h_prec = float(unseal_receipt.metrics["holdout_precision"])
+        h_macro_prec = float(unseal_receipt.metrics["holdout_macro_group_precision"])
         h_cov = float(unseal_receipt.metrics["holdout_coverage"])
         h_viol = int(unseal_receipt.metrics["holdout_violations"])
+        covered_records = int(unseal_receipt.metrics["covered_records"])
+        covered_groups = int(unseal_receipt.metrics["covered_groups"])
+
+        req_covered_records = max(
+            self.config.min_holdout_groups,
+            int(self.config.min_covered_holdout_records or self.config.min_holdout_groups),
+        )
+        req_covered_groups = max(2, (self.config.min_holdout_groups + 1) // 2)
 
         promoted = (
             h_viol == 0
             and h_cov + 1e-12 >= self.config.min_local_coverage
             and h_prec + 1e-12 >= self.config.target_precision
+            and h_macro_prec + 1e-12 >= self.config.target_precision
+            and covered_records >= req_covered_records
+            and covered_groups >= req_covered_groups
+            and wear_receipt.passed_bar is True
         )
 
         if promoted:
@@ -904,8 +1057,7 @@ class OracleEvaporator:
             self._active_rung = winner.rung_name
             self._verified_policy = candidate_pol
             self._covered_cells = candidate_cov
-            self._anomaly_history = []
-            self._hard_ood_history = []
+            self._initialize_empirical_drift_baseline(candidate_cov)
 
         receipt = DistillationReceipt(
             promoted=promoted,
@@ -923,48 +1075,162 @@ class OracleEvaporator:
         self._receipts.append(receipt)
         return receipt
 
-    def _observe_anomaly_and_check_drift(self, is_anomaly: bool, *, hard_ood: bool = False) -> bool:
-        self._anomaly_history.append(1 if is_anomaly else 0)
-        self._hard_ood_history.append(1 if hard_ood else 0)
+    def _initialize_empirical_drift_baseline(self, candidate_cov: frozenset[int]) -> None:
         w_sz = self.config.drift_window_size
-        cap = w_sz * 2
-        if len(self._anomaly_history) > cap:
-            self._anomaly_history = self._anomaly_history[-cap:]
-        if len(self._hard_ood_history) > w_sz:
-            self._hard_ood_history = self._hard_ood_history[-w_sz:]
+        if self._warmup_observations:
+            self._baseline_total = len(self._warmup_observations)
+            self._baseline_hard_ood = sum(
+                1 for _, is_ood in self._warmup_observations if is_ood
+            )
+            self._baseline_abstain_or_ood = sum(
+                1
+                for c_idx, is_ood in self._warmup_observations
+                if is_ood or (c_idx not in candidate_cov)
+            )
+        else:
+            fallback_recs = (*self._open_records, *self._sealed_records)
+            self._baseline_total = max(w_sz, len(fallback_recs))
+            self._baseline_hard_ood = 0
+            self._baseline_abstain_or_ood = sum(
+                1 for r in fallback_recs if int(r["cell_index"]) not in candidate_cov
+            )
+        self._drift_obs_count = 0
+        self._drift_check_count = 0
+        self._anomaly_history = []
+        self._hard_ood_history = []
+        self._post_inv_history = []
 
-        min_recent = max(4, w_sz >> 1)
-        if len(self._anomaly_history) < w_sz + min_recent:
-            n_hard = len(self._hard_ood_history)
-            a_hard = sum(self._hard_ood_history)
-            if n_hard >= min_recent and a_hard > 0:
-                p_early = _fisher_exact_p_value(w_sz, 0, n_hard, a_hard, two_sided=False)
-                if p_early <= self.config.drift_p_threshold:
-                    early_report = self._step_detector.detect([
-                        TimeWindowObservation("warmup_baseline", 0, w_sz, 0),
-                        TimeWindowObservation("post_promo_ood", 1, n_hard, a_hard),
-                    ])
-                    if early_report.fisher_exact_p_value <= self.config.drift_p_threshold:
-                        self._drift_reverted = True
-                        return True
+    def _confirm_step_change(
+        self,
+        base_label: str,
+        b_tot: int,
+        b_anom: int,
+        recent_label: str,
+        r_tot: int,
+        r_anom: int,
+        eff_alpha: float,
+    ) -> bool:
+        if b_tot <= 0 or r_tot <= 0 or r_anom * b_tot <= b_anom * r_tot:
             return False
-
-        b_tot = w_sz
-        b_anom = sum(self._anomaly_history[:w_sz])
-        r_tot = len(self._anomaly_history) - w_sz
-        r_anom = sum(self._anomaly_history[w_sz:])
-        if r_anom * b_tot <= b_anom * r_tot:
-            return False
-        p_fast = _fisher_exact_p_value(b_tot, b_anom, r_tot, r_anom, two_sided=False)
-        if p_fast > self.config.drift_p_threshold:
+        p_val = _fisher_exact_p_value(b_tot, b_anom, r_tot, r_anom, two_sided=False)
+        if p_val > eff_alpha:
             return False
         report = self._step_detector.detect([
-            TimeWindowObservation("baseline", 0, b_tot, b_anom),
-            TimeWindowObservation("recent", 1, r_tot, r_anom),
+            TimeWindowObservation(base_label, 0, b_tot, b_anom),
+            TimeWindowObservation(recent_label, 1, r_tot, r_anom),
         ])
-        if report.rate_jump > 0.0 and report.fisher_exact_p_value <= self.config.drift_p_threshold:
-            self._drift_reverted = True
-            return True
+        return report.rate_jump > 0.0 and report.fisher_exact_p_value <= eff_alpha
+
+    def _observe_anomaly_and_check_drift(
+        self,
+        is_anomaly: bool,
+        *,
+        hard_ood: bool = False,
+        post_inv_failed: bool = False,
+    ) -> bool:
+        w_sz = self.config.drift_window_size
+        min_recent = max(4, w_sz >> 1)
+
+        self._drift_obs_count += 1
+        self._anomaly_history.append(1 if is_anomaly else 0)
+        self._hard_ood_history.append(1 if hard_ood else 0)
+        self._post_inv_history.append(1 if post_inv_failed else 0)
+
+        if len(self._anomaly_history) > w_sz:
+            self._anomaly_history = self._anomaly_history[-w_sz:]
+        if len(self._hard_ood_history) > w_sz:
+            self._hard_ood_history = self._hard_ood_history[-w_sz:]
+        if len(self._post_inv_history) > min_recent:
+            self._post_inv_history = self._post_inv_history[-min_recent:]
+
+        b_tot = max(1, self._baseline_total)
+        b_ood = self._baseline_hard_ood
+        b_abs = self._baseline_abstain_or_ood
+
+        # 1. Post-promotion raw-state invariant failure on an allegedly covered cell (baseline = 0)
+        if post_inv_failed:
+            self._drift_check_count += 1
+            eff_alpha = self.config.drift_p_threshold / self._drift_check_count
+            if self._confirm_step_change(
+                "warmup_inv_baseline",
+                max(w_sz, b_tot),
+                0,
+                "post_promo_inv",
+                len(self._post_inv_history),
+                sum(self._post_inv_history),
+                eff_alpha,
+            ):
+                self._drift_reverted = True
+                return True
+
+        # 2. Immediate consecutive-OOD burst check when warmup had zero OODs
+        if (
+            b_ood == 0
+            and len(self._hard_ood_history) >= min_recent
+            and sum(self._hard_ood_history[-min_recent:]) == min_recent
+        ):
+            self._drift_check_count += 1
+            eff_alpha = self.config.drift_p_threshold / self._drift_check_count
+            if self._confirm_step_change(
+                "warmup_ood_baseline",
+                max(w_sz, b_tot),
+                0,
+                "post_promo_ood_burst",
+                min_recent,
+                min_recent,
+                eff_alpha,
+            ):
+                self._drift_reverted = True
+                return True
+
+        # 3. Initial early half-window check at min_recent against empirical hard-OOD baseline
+        if self._drift_obs_count == min_recent:
+            a_hard = sum(self._hard_ood_history)
+            if a_hard * b_tot > b_ood * min_recent:
+                self._drift_check_count += 1
+                eff_alpha = self.config.drift_p_threshold / self._drift_check_count
+                if self._confirm_step_change(
+                    "warmup_ood_baseline",
+                    b_tot,
+                    b_ood,
+                    "post_promo_early_ood",
+                    min_recent,
+                    a_hard,
+                    eff_alpha,
+                ):
+                    self._drift_reverted = True
+                    return True
+
+        # 4. Non-overlapping full-window cadence against empirical warmup baseline
+        if self._drift_obs_count % w_sz == 0 and len(self._anomaly_history) == w_sz:
+            self._drift_check_count += 1
+            eff_alpha = self.config.drift_p_threshold / self._drift_check_count
+            a_hard = sum(self._hard_ood_history)
+            if self._confirm_step_change(
+                "warmup_ood_baseline",
+                b_tot,
+                b_ood,
+                "recent_ood_window",
+                w_sz,
+                a_hard,
+                eff_alpha,
+            ):
+                self._drift_reverted = True
+                return True
+
+            a_abs = sum(self._anomaly_history)
+            if self._confirm_step_change(
+                "warmup_abstain_baseline",
+                b_tot,
+                b_abs,
+                "recent_abstain_window",
+                w_sz,
+                a_abs,
+                eff_alpha,
+            ):
+                self._drift_reverted = True
+                return True
+
         return False
 
     def decide(self, state: Mapping[str, Any], *, group_id: str) -> EvaporationDecision:
@@ -998,17 +1264,15 @@ class OracleEvaporator:
             if not abstained:
                 rep_cell = self.cell_space.cell_at(cell_index)
                 local_action = self._verified_policy.evaluate(rep_cell)
-                if self.tier0_invariant is not None:
-                    ok, _ = normalize_invariant_result(
-                        self.tier0_invariant(dict(state), local_action)
-                    )
-                    if not ok:
-                        post_inv_failed = True
+                ok, _ = self._check_tier0_safe(state, local_action)
+                if not ok:
+                    post_inv_failed = True
 
             anomaly = bool(ood_alert or abstained or post_inv_failed)
             triggered_drift = self._observe_anomaly_and_check_drift(
                 anomaly,
-                hard_ood=bool(ood_alert or post_inv_failed),
+                hard_ood=bool(ood_alert),
+                post_inv_failed=post_inv_failed,
             )
             self._total_calls += 1
             self._post_promo_calls += 1
@@ -1054,29 +1318,51 @@ class OracleEvaporator:
         self._total_calls += 1
         self._teacher_calls += 1
 
-        if not ood_alert:
-            canonical_features = self.cell_space.cell_at(cell_index)
-            record = {
-                "group_id": gid,
-                "features": canonical_features,
-                "cell_index": cell_index,
-                "action": action,
-            }
-            if self._sealer.is_sealed(gid):
-                self._sealed_records.append(record)
-                self._sealed_groups.add(gid)
-            else:
-                self._open_records.append(record)
-                self._open_groups.add(gid)
+        if not self._auto_holdout_spent:
+            self._warmup_observations.append((cell_index, bool(ood_alert)))
 
-            if (
-                not self._auto_holdout_spent
-                and len(self._open_groups) >= self.config.min_open_groups
-                and len(self._sealed_groups) >= self.config.min_holdout_groups
-                and len(self._open_groups) > self._last_open_attempt_groups
-            ):
-                self._last_open_attempt_groups = len(self._open_groups)
-                self.distill()
+            if not ood_alert:
+                canonical_features = self.cell_space.cell_at(cell_index)
+                if isinstance(state, Mapping):
+                    try:
+                        raw_copy = copy.deepcopy(dict(state))
+                    except Exception:
+                        raw_copy = dict(state)
+                else:
+                    raw_copy = {}
+                record = {
+                    "group_id": gid,
+                    "features": canonical_features,
+                    "raw_state": raw_copy,
+                    "cell_index": cell_index,
+                    "action": action,
+                }
+                if self._sealer.is_sealed(gid):
+                    self._append_bounded_record(
+                        self._sealed_records,
+                        self._sealed_groups,
+                        self._sealed_group_counts,
+                        record,
+                    )
+                else:
+                    self._append_bounded_record(
+                        self._open_records,
+                        self._open_groups,
+                        self._open_group_counts,
+                        record,
+                    )
+
+                if (
+                    not self._auto_holdout_spent
+                    and self._auto_open_attempts < 8
+                    and len(self._open_groups) >= self._next_auto_attempt_open_groups
+                    and len(self._sealed_groups) >= self.config.min_holdout_groups
+                ):
+                    cur_open = len(self._open_groups)
+                    self._auto_open_attempts += 1
+                    step_inc = max(4, self.config.min_open_groups // 2, cur_open // 2)
+                    self._next_auto_attempt_open_groups = cur_open + step_inc
+                    self.distill()
 
         return EvaporationDecision(
             action=action,
@@ -1116,6 +1402,225 @@ class OracleEvaporator:
             ),
         }
 
+    def _verify_bundle_cell_completeness(self) -> None:
+        """Ensure ``tier0_invariant`` has no sub-cell splits undeclared in ``cell_space`` before static export."""
+        assert self._verified_policy is not None
+        if self.tier0_invariant is None:
+            return
+
+        from workshop.ast_xray import _PythonFeatureHarvester, _locate_callable_context
+
+        try:
+            inv_node, inv_consts, inv_helpers, inv_rt_helpers, inv_ns, inv_path = _locate_callable_context(
+                self.tier0_invariant,
+                None,
+            )
+            inv_harvester = _PythonFeatureHarvester(inv_helpers, inv_rt_helpers, inv_path, inv_ns)
+            inv_harvester.harvest_root(inv_node, inv_consts, only_first_param_container=True)
+        except (OSError, TypeError, ValueError, SyntaxError) as exc:
+            raise ValueError(
+                "cannot export standalone bundle: tier0_invariant source cannot be statically verified for sub-cell splits"
+            ) from exc
+
+        if inv_harvester.unharvested_conditions:
+            raise ValueError(
+                "cannot export standalone bundle: tier0_invariant contains unharvested conditions "
+                f"{tuple(inv_harvester.unharvested_conditions)!r}"
+            )
+
+        axis_by_name = {ax.name: ax for ax in self.cell_space.axes}
+        for feat_name, acc in inv_harvester.accumulators.items():
+            if feat_name not in axis_by_name:
+                raise ValueError(
+                    f"cannot export standalone bundle: tier0_invariant references unmodeled feature {feat_name!r}"
+                )
+            ax = axis_by_name[feat_name]
+            if ax.kind == "numeric":
+                assert ax.lo is not None and ax.hi is not None
+                lo_exact = Fraction(ax.lo)
+                hi_exact = Fraction(ax.hi)
+                declared_exact = {Fraction(v) for v in (ax.lo, *ax.thresholds, ax.hi)}
+                raw_num_checks: list[Any] = list(acc.numeric_thresholds)
+                if acc.boolean_seen:
+                    raw_num_checks.append(0)
+                for num_t in raw_num_checks:
+                    nt_exact = Fraction(num_t)
+                    if lo_exact < nt_exact < hi_exact and nt_exact not in declared_exact:
+                        raise ValueError(
+                            f"cannot export standalone bundle: tier0_invariant uses sub-cell threshold "
+                            f"{num_t!r} on axis {feat_name!r} not declared in cell_space"
+                        )
+                # Static int-vs-float comparison equivalence across all integer coordinates on this axis
+                sorted_decl = sorted(declared_exact)
+                int_candidates: list[int] = [int(f_v) for f_v in sorted_decl if f_v.denominator == 1]
+                for idx_b in range(len(sorted_decl) - 1):
+                    f_l, f_r = sorted_decl[idx_b], sorted_decl[idx_b + 1]
+                    i_l = (f_l.numerator // f_l.denominator) + 1
+                    i_r = -((-f_r.numerator) // f_r.denominator) - 1
+                    if f_l < i_l < f_r:
+                        int_candidates.append(i_l)
+                    if f_l < i_r < f_r:
+                        int_candidates.append(i_r)
+                for i_cand in int_candidates:
+                    f_cand = float(i_cand)
+                    if Fraction(f_cand) != Fraction(i_cand):
+                        continue
+                    for probe_fn, probe_target in getattr(acc, "affine_probes", ()):
+                        try:
+                            v_int = probe_fn(i_cand)
+                            v_flt = probe_fn(f_cand)
+                            c_int = -1 if v_int < probe_target else (0 if v_int == probe_target else 1)
+                            c_flt = -1 if v_flt < probe_target else (0 if v_flt == probe_target else 1)
+                        except Exception as exc:
+                            raise ValueError(
+                                f"cannot export standalone bundle: tier0_invariant probe raised on axis {feat_name!r}"
+                            ) from exc
+                        if c_int != c_flt:
+                            raise ValueError(
+                                f"cannot export standalone bundle: tier0_invariant distinguishes int({i_cand}) "
+                                f"from float({f_cand}) on axis {feat_name!r}"
+                            )
+            elif ax.kind == "categorical":
+                cat_checks = set(acc.string_values)
+                if acc.boolean_seen:
+                    cat_checks.add("")
+                for s_val in sorted(cat_checks):
+                    if s_val not in ax.values:
+                        raise ValueError(
+                            f"cannot export standalone bundle: tier0_invariant checks category {s_val!r} "
+                            f"on axis {feat_name!r} not declared in cell_space"
+                        )
+
+        # Dynamic sub-cell interior and exact-integer boundary probe across all cells as defense-in-depth
+        sorted_bounds_by_axis: dict[str, list[Any]] = {}
+        bound_fracs_by_axis: dict[str, set[Fraction]] = {}
+        for ax in self.cell_space.axes:
+            if ax.kind == "numeric":
+                assert ax.lo is not None and ax.hi is not None
+                uniq_b = sorted({ax.lo, *ax.thresholds, ax.hi}, key=Fraction)
+                sorted_bounds_by_axis[ax.name] = uniq_b
+                bound_fracs_by_axis[ax.name] = {Fraction(v) for v in uniq_b}
+
+        for c_idx in range(self.cell_space.cell_count):
+            rep_cell = self.cell_space.cell_at(c_idx)
+            chosen = self._verified_policy.evaluate(rep_cell)
+            joint_lo_int_state = dict(rep_cell)
+            joint_hi_int_state = dict(rep_cell)
+            joint_lo_flt_state = dict(rep_cell)
+            joint_hi_flt_state = dict(rep_cell)
+            has_joint_lo_int = False
+            has_joint_hi_int = False
+            has_joint_flt = False
+            corner_axes: list[tuple[str, tuple[Any, ...]]] = []
+
+            for ax in self.cell_space.axes:
+                if ax.kind != "numeric":
+                    continue
+                rep_val = rep_cell[ax.name]
+                f_rep = Fraction(rep_val)
+                if f_rep in bound_fracs_by_axis[ax.name]:
+                    if f_rep.denominator == 1:
+                        int_b = int(f_rep)
+                        flt_b = float(f_rep)
+                        joint_lo_int_state[ax.name] = int_b
+                        joint_hi_int_state[ax.name] = int_b
+                        joint_lo_flt_state[ax.name] = flt_b
+                        joint_hi_flt_state[ax.name] = flt_b
+                        has_joint_lo_int = True
+                        has_joint_hi_int = True
+                        has_joint_flt = True
+                        if ax.name in inv_harvester.accumulators:
+                            corner_axes.append((ax.name, (flt_b, int_b)))
+                        for alt_b in (int_b, flt_b):
+                            probe_state = dict(rep_cell)
+                            probe_state[ax.name] = alt_b
+                            ok, reason = self._check_tier0_safe(probe_state, chosen)
+                            if not ok:
+                                raise ValueError(
+                                    f"cannot export standalone bundle: boundary representation state {probe_state!r} "
+                                    f"violates tier0_invariant ({reason})"
+                                )
+                else:
+                    uniq_b = sorted_bounds_by_axis[ax.name]
+                    left_b = uniq_b[0]
+                    right_b = uniq_b[-1]
+                    for b_i in range(len(uniq_b) - 1):
+                        if Fraction(uniq_b[b_i]) < f_rep < Fraction(uniq_b[b_i + 1]):
+                            left_b = uniq_b[b_i]
+                            right_b = uniq_b[b_i + 1]
+                            break
+                    f_lo = Fraction(left_b)
+                    f_hi = Fraction(right_b)
+                    lo_int_inside = (f_lo.numerator // f_lo.denominator) + 1
+                    hi_int_inside = -((-f_hi.numerator) // f_hi.denominator) - 1
+                    lo_flt_inside = math.nextafter(float(left_b), float(right_b))
+                    hi_flt_inside = math.nextafter(float(right_b), float(left_b))
+                    axis_extremes: list[Any] = []
+                    if left_b < lo_int_inside < right_b:
+                        joint_lo_int_state[ax.name] = lo_int_inside
+                        has_joint_lo_int = True
+                        axis_extremes.append(lo_int_inside)
+                    elif left_b < lo_flt_inside < right_b:
+                        axis_extremes.append(lo_flt_inside)
+                    if left_b < hi_int_inside < right_b:
+                        joint_hi_int_state[ax.name] = hi_int_inside
+                        has_joint_hi_int = True
+                        if hi_int_inside not in axis_extremes:
+                            axis_extremes.append(hi_int_inside)
+                    elif left_b < hi_flt_inside < right_b:
+                        if hi_flt_inside not in axis_extremes:
+                            axis_extremes.append(hi_flt_inside)
+                    if axis_extremes and ax.name in inv_harvester.accumulators:
+                        corner_axes.append((ax.name, tuple(axis_extremes)))
+                    if left_b < lo_flt_inside < right_b and left_b < hi_flt_inside < right_b:
+                        joint_lo_flt_state[ax.name] = lo_flt_inside
+                        joint_hi_flt_state[ax.name] = hi_flt_inside
+                        has_joint_flt = True
+                    probes: list[Any] = [
+                        left_b + (right_b - left_b) * 0.25,
+                        left_b + (right_b - left_b) * 0.75,
+                        lo_flt_inside,
+                        hi_flt_inside,
+                        lo_int_inside,
+                        hi_int_inside,
+                    ]
+                    for p_val in probes:
+                        if left_b < p_val < right_b:
+                            probe_state = dict(rep_cell)
+                            probe_state[ax.name] = p_val
+                            ok, reason = self._check_tier0_safe(probe_state, chosen)
+                            if not ok:
+                                raise ValueError(
+                                    f"cannot export standalone bundle: sub-cell state {probe_state!r} "
+                                    f"violates tier0_invariant ({reason})"
+                                )
+
+            for active_flag, joint_state in (
+                (has_joint_lo_int, joint_lo_int_state),
+                (has_joint_hi_int, joint_hi_int_state),
+                (has_joint_flt, joint_lo_flt_state),
+                (has_joint_flt, joint_hi_flt_state),
+            ):
+                if active_flag:
+                    ok, reason = self._check_tier0_safe(joint_state, chosen)
+                    if not ok:
+                        raise ValueError(
+                            f"cannot export standalone bundle: joint sub-cell state {joint_state!r} "
+                            f"violates tier0_invariant ({reason})"
+                        )
+            if 2 <= len(corner_axes) <= 6:
+                axis_names = [item[0] for item in corner_axes]
+                for combo in itertools.product(*(item[1] for item in corner_axes)):
+                    corner_state = dict(rep_cell)
+                    for a_name, c_val in zip(axis_names, combo):
+                        corner_state[a_name] = c_val
+                    ok, reason = self._check_tier0_safe(corner_state, chosen)
+                    if not ok:
+                        raise ValueError(
+                            f"cannot export standalone bundle: joint corner state {corner_state!r} "
+                            f"violates tier0_invariant ({reason})"
+                        )
+
     def export_bundle(
         self,
         out_dir: Any,
@@ -1128,6 +1633,7 @@ class OracleEvaporator:
         """Export the promoted ``VerifiedEdgePolicy`` into a 4-target proof-carrying bundle."""
         if self._verified_policy is None:
             raise RuntimeError("cannot export proof-carrying bundle before promotion")
+        self._verify_bundle_cell_completeness()
         return compile_proof_carrying_bundle(
             self._verified_policy,
             out_dir,
@@ -1213,3 +1719,14 @@ def evaporate(
     if teacher_fn is not None:
         return _decorate(teacher_fn)
     return _decorate
+
+
+class _CallableEvaporateModule(types.ModuleType):
+    """Keep ``from workshop import evaporate`` callable after submodule loading."""
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return evaporate(*args, **kwargs)
+
+
+sys.modules[__name__].__class__ = _CallableEvaporateModule
+

@@ -2,15 +2,80 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import asdict, dataclass
 import hashlib
 from itertools import combinations
 import json
 import math
+import re
 from typing import Any, Mapping, Sequence
 
 from .filter_bounds import FilterBounds, bound_filter_rejections
 from .handoff_contracts import StageContractSpec, StageHandoffContractVerifier
+
+
+_ID_FIELD_TOKENS = frozenset(
+    {
+        "id",
+        "ids",
+        "uuid",
+        "uuids",
+        "guid",
+        "guids",
+        "nonce",
+        "nonces",
+        "reqid",
+        "requestid",
+        "traceid",
+        "spanid",
+        "caseid",
+        "sessionid",
+    }
+)
+
+
+def _is_id_field_name(field_name: str) -> bool:
+    camel_split = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", field_name).lower()
+    tokens = [tok for tok in re.split(r"[^a-z0-9]+", camel_split) if tok]
+    return any(tok in _ID_FIELD_TOKENS for tok in tokens)
+
+
+def _is_high_cardinality_id_values(
+    field_name: str,
+    non_null_values: Sequence[Any],
+    total_cases: int,
+) -> bool:
+    present_count = len(non_null_values)
+    if total_cases < 4 or present_count < 4:
+        return False
+    if all(type(v) is bool for v in non_null_values):
+        return False
+
+    all_strings = all(type(v) is str for v in non_null_values)
+    all_id_scalars = all(type(v) in (str, int) for v in non_null_values)
+    if not all_id_scalars:
+        return False
+
+    counts = Counter(_canonical_json(v) for v in non_null_values)
+    distinct_count = len(counts)
+    max_bucket_count = max(counts.values())
+    singleton_count = sum(1 for c in counts.values() if c == 1)
+    singleton_value_share = singleton_count / distinct_count
+
+    if _is_id_field_name(field_name):
+        if distinct_count >= max(4, int(0.8 * present_count)) and singleton_value_share >= 0.75:
+            return True
+        if present_count >= 6 and distinct_count == present_count and max_bucket_count == 1:
+            return True
+
+    if all_strings and present_count >= 6:
+        if distinct_count == present_count and max_bucket_count == 1:
+            return True
+        if distinct_count >= max(6, int(0.8 * present_count)) and singleton_value_share >= 0.75:
+            return True
+
+    return False
 
 
 def _canonical_json(value: Any) -> str:
@@ -56,6 +121,7 @@ class FieldRescueCandidate:
     restored_accuracy: float
     accuracy_gain: float
     clears_target: bool
+    distinct_buckets: int = 0
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -73,6 +139,15 @@ class PipelineCeilingReport:
     top_field_rescues: tuple[FieldRescueCandidate, ...]
     handoff_violations: tuple[dict[str, Any], ...]
     lookup_table_reaches_ceiling: bool
+    quarantined_fields: tuple[str, ...] = ()
+    verdict: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.verdict:
+            default_verdict = (
+                "impossible" if self.target_mathematically_impossible else "attainable"
+            )
+            object.__setattr__(self, "verdict", default_verdict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -84,13 +159,23 @@ class PipelineCeilingReport:
             "top_field_rescues": [cand.to_dict() for cand in self.top_field_rescues],
             "handoff_violations": [dict(v) for v in self.handoff_violations],
             "lookup_table_reaches_ceiling": self.lookup_table_reaches_ceiling,
+            "quarantined_fields": list(self.quarantined_fields),
+            "verdict": self.verdict,
         }
+
+    def format_text(self) -> str:
+        return self.render_sankey_text()
 
     def render_sankey_text(self) -> str:
         total = self.stages[0].total_cases if self.stages else 0
         lines = [
             f"Pipeline Information Ceiling Summary (target={self.target_accuracy * 100.0:.1f}%, cases={total})"
         ]
+        if self.quarantined_fields:
+            lines.append(
+                "Quarantined high-cardinality ID fields (excluded from ceiling memorization): "
+                f"[{', '.join(self.quarantined_fields)}]"
+            )
         for idx, row in enumerate(self.stages):
             drop_str = (
                 "0.0%"
@@ -111,14 +196,29 @@ class PipelineCeilingReport:
                 parts.append("<-- BOTTLENECK")
             lines.append(" ".join(parts))
 
-        verdict_word = "IMPOSSIBLE" if self.target_mathematically_impossible else "ATTAINABLE"
-        cmp_op = "<" if self.target_mathematically_impossible else ">="
-        lines.append(
-            f"Verdict: {verdict_word} at final stage "
-            f"(ceiling {self.final_ceiling_accuracy * 100.0:.1f}% {cmp_op} "
-            f"target {self.target_accuracy * 100.0:.1f}%; "
-            f"lookup_table_reaches_ceiling={self.lookup_table_reaches_ceiling})"
-        )
+        if self.verdict == "impossible_filter_bounds":
+            lines.append(
+                f"Verdict: IMPOSSIBLE (filter bounds) at final stage "
+                f"(unconstrained ceiling {self.final_ceiling_accuracy * 100.0:.1f}% >= "
+                f"target {self.target_accuracy * 100.0:.1f}%, filter=impossible; "
+                f"lookup_table_reaches_ceiling={self.lookup_table_reaches_ceiling})"
+            )
+        elif self.verdict == "unresolved_filter_bounds":
+            lines.append(
+                f"Verdict: UNRESOLVED (filter bounds) at final stage "
+                f"(ceiling {self.final_ceiling_accuracy * 100.0:.1f}% >= "
+                f"target {self.target_accuracy * 100.0:.1f}%, filter=unresolved; "
+                f"lookup_table_reaches_ceiling={self.lookup_table_reaches_ceiling})"
+            )
+        else:
+            verdict_word = "IMPOSSIBLE" if self.target_mathematically_impossible else "ATTAINABLE"
+            cmp_op = "<" if self.target_mathematically_impossible else ">="
+            lines.append(
+                f"Verdict: {verdict_word} at final stage "
+                f"(ceiling {self.final_ceiling_accuracy * 100.0:.1f}% {cmp_op} "
+                f"target {self.target_accuracy * 100.0:.1f}%; "
+                f"lookup_table_reaches_ceiling={self.lookup_table_reaches_ceiling})"
+            )
 
         if self.bottleneck_stage is not None:
             b_row = next((r for r in self.stages if r.stage_name == self.bottleneck_stage), None)
@@ -131,15 +231,39 @@ class PipelineCeilingReport:
             lines.append("Bottleneck culprit: none")
 
         single_field = next((c for c in self.top_field_rescues if len(c.fields) == 1), None)
-        best_rescue = single_field if single_field is not None else (
-            self.top_field_rescues[0] if self.top_field_rescues else None
-        )
-        if best_rescue is not None:
-            label = "Top 1-field rescue" if len(best_rescue.fields) == 1 else "Top multi-field rescue"
+        clearing_rescue = next((c for c in self.top_field_rescues if c.clears_target), None)
+        best_overall = self.top_field_rescues[0] if self.top_field_rescues else None
+
+        if single_field is not None:
             lines.append(
-                f"{label}: {best_rescue.fields!r} -> "
-                f"{best_rescue.restored_accuracy * 100.0:.1f}% "
-                f"({best_rescue.accuracy_gain * 100.0:+.1f}%, clears_target={best_rescue.clears_target})"
+                f"Top 1-field rescue: {single_field.fields!r} -> "
+                f"{single_field.restored_accuracy * 100.0:.1f}% "
+                f"({single_field.accuracy_gain * 100.0:+.1f}%, clears_target={single_field.clears_target})"
+            )
+            if not single_field.clears_target:
+                if clearing_rescue is not None and len(clearing_rescue.fields) > 1:
+                    lines.append(
+                        f"Minimal target-clearing rescue ({len(clearing_rescue.fields)}-field): "
+                        f"{clearing_rescue.fields!r} -> "
+                        f"{clearing_rescue.restored_accuracy * 100.0:.1f}% "
+                        f"({clearing_rescue.accuracy_gain * 100.0:+.1f}%, clears_target={clearing_rescue.clears_target})"
+                    )
+                elif (
+                    best_overall is not None
+                    and len(best_overall.fields) > 1
+                    and best_overall.restored_accuracy > single_field.restored_accuracy + 1e-12
+                ):
+                    lines.append(
+                        f"Top multi-field rescue ({len(best_overall.fields)}-field): "
+                        f"{best_overall.fields!r} -> "
+                        f"{best_overall.restored_accuracy * 100.0:.1f}% "
+                        f"({best_overall.accuracy_gain * 100.0:+.1f}%, clears_target={best_overall.clears_target})"
+                    )
+        elif best_overall is not None:
+            lines.append(
+                f"Top multi-field rescue: {best_overall.fields!r} -> "
+                f"{best_overall.restored_accuracy * 100.0:.1f}% "
+                f"({best_overall.accuracy_gain * 100.0:+.1f}%, clears_target={best_overall.clears_target})"
             )
         else:
             lines.append("Top 1-field rescue: none")
@@ -303,6 +427,8 @@ def diagnose_pipeline_ceiling(
     max_positive_loss: int = 0,
     handoff_edges: Sequence[tuple[Any, Any]] = (),
     max_rescue_arity: int = 2,
+    quarantine_high_cardinality_ids: bool = True,
+    max_rescue_combinations: int = 5_000,
 ) -> PipelineCeilingReport:
     """Compute exact equivalence-bucket accuracy ceilings and single/multi-field rescues across stages."""
     if isinstance(records, (str, bytes)) or not isinstance(records, Sequence) or not records:
@@ -318,6 +444,10 @@ def diagnose_pipeline_ceiling(
         raise ValueError("max_positive_loss must be a nonnegative integer")
     if type(max_rescue_arity) is not int or max_rescue_arity < 1:
         raise ValueError("max_rescue_arity must be a positive integer")
+    if type(quarantine_high_cardinality_ids) is not bool:
+        raise ValueError("quarantine_high_cardinality_ids must be a bool")
+    if type(max_rescue_combinations) is not int or max_rescue_combinations < 1:
+        raise ValueError("max_rescue_combinations must be a positive integer")
 
     handoff_violations = _evaluate_handoff_edges(handoff_edges)
 
@@ -360,6 +490,39 @@ def diagnose_pipeline_ceiling(
     assert stage_order is not None
     total_cases = len(records)
 
+    quarantined_stage_fields: set[tuple[str, str]] = set()
+    quarantined_fields_list: list[str] = []
+    if quarantine_high_cardinality_ids and total_cases >= 4:
+        all_field_names = sorted(
+            {
+                f_name
+                for s_name in stage_order
+                for case_states in normalized_states_per_case
+                for f_name in case_states[s_name].keys()
+            }
+        )
+        for f_name in all_field_names:
+            stages_carrying: list[str] = []
+            stages_quarantined: list[str] = []
+            for s_name in stage_order:
+                if not any(f_name in cs[s_name] for cs in normalized_states_per_case):
+                    continue
+                stages_carrying.append(s_name)
+                non_null_vals = [
+                    cs[s_name][f_name]
+                    for cs in normalized_states_per_case
+                    if f_name in cs[s_name] and cs[s_name][f_name] is not None
+                ]
+                if _is_high_cardinality_id_values(f_name, non_null_vals, total_cases):
+                    quarantined_stage_fields.add((s_name, f_name))
+                    stages_quarantined.append(s_name)
+            if stages_quarantined:
+                if len(stages_quarantined) == len(stages_carrying):
+                    quarantined_fields_list.append(f_name)
+                else:
+                    for s_name in stages_quarantined:
+                        quarantined_fields_list.append(f"{s_name}.{f_name}")
+
     is_positive_case: list[bool] = []
     total_positives = 0
     required_net_gain = 0
@@ -369,13 +532,48 @@ def diagnose_pipeline_ceiling(
         required_wins = int(math.ceil(target_acc * total_cases - 1e-12))
         required_net_gain = max(0, required_wins - total_positives)
 
+    def _compute_filter_verdict(b_keys: Sequence[str], unconstrained_wins: int) -> str | None:
+        if binary_positive_label is None:
+            return None
+        pos_by_bucket: dict[str, int] = {}
+        non_pos_wins_by_bucket: dict[str, dict[str, int]] = {}
+        for c_idx, b_key in enumerate(b_keys):
+            pos_by_bucket.setdefault(b_key, 0)
+            lbl_counts = non_pos_wins_by_bucket.setdefault(b_key, {})
+            if is_positive_case[c_idx]:
+                pos_by_bucket[b_key] += 1
+            for lbl in acceptable_per_case[c_idx]:
+                if lbl != binary_positive_label:
+                    lbl_counts[lbl] = lbl_counts.get(lbl, 0) + 1
+        net_groups: dict[str, tuple[int, int]] = {}
+        for b_key, pos_c in pos_by_bucket.items():
+            best_non_pos = max(non_pos_wins_by_bucket[b_key].values(), default=0)
+            if best_non_pos > pos_c:
+                net_groups[b_key] = (pos_c, best_non_pos - pos_c)
+        f_bounds = (
+            bound_filter_rejections(net_groups, max_positive_loss=max_positive_loss)
+            if net_groups
+            else FilterBounds(0, 0)
+        )
+        assert total_positives + f_bounds.upper <= unconstrained_wins
+        return f_bounds.verdict(required_net_gain)
+
     stage_rows: list[StageCeilingRow] = []
     prev_accuracy: float | None = None
     final_bucket_keys: list[str] = []
     final_lookup_table: dict[str, str] = {}
 
     for s_idx, s_name in enumerate(stage_order):
-        bucket_keys = [_digest(case_states[s_name]) for case_states in normalized_states_per_case]
+        bucket_keys = [
+            _digest(
+                {
+                    k: v
+                    for k, v in case_states[s_name].items()
+                    if (s_name, k) not in quarantined_stage_fields
+                }
+            )
+            for case_states in normalized_states_per_case
+        ]
         distinct_buckets, attainable_wins, lookup_table = _score_buckets(
             bucket_keys,
             acceptable_per_case,
@@ -396,28 +594,7 @@ def diagnose_pipeline_ceiling(
             }
             dropped_fields = tuple(sorted(dropped_set))
 
-        filter_verdict: str | None = None
-        if binary_positive_label is not None:
-            bucket_counts: dict[str, tuple[int, int]] = {}
-            for c_idx, b_key in enumerate(bucket_keys):
-                pos_c, neg_c = bucket_counts.get(b_key, (0, 0))
-                if is_positive_case[c_idx]:
-                    bucket_counts[b_key] = (pos_c + 1, neg_c)
-                else:
-                    bucket_counts[b_key] = (pos_c, neg_c + 1)
-            net_gain_groups = {
-                b_key: (pos_c, neg_c - pos_c)
-                for b_key, (pos_c, neg_c) in bucket_counts.items()
-                if neg_c > pos_c
-            }
-            bounds = (
-                bound_filter_rejections(net_gain_groups, max_positive_loss=max_positive_loss)
-                if net_gain_groups
-                else FilterBounds(0, 0)
-            )
-            binary_ceiling_wins = sum(max(pos_c, neg_c) for pos_c, neg_c in bucket_counts.values())
-            assert total_positives + bounds.upper <= binary_ceiling_wins
-            filter_verdict = bounds.verdict(required_net_gain)
+        filter_verdict = _compute_filter_verdict(bucket_keys, attainable_wins)
 
         stage_rows.append(
             StageCeilingRow(
@@ -437,7 +614,19 @@ def diagnose_pipeline_ceiling(
 
     final_row = stage_rows[-1]
     final_ceiling_accuracy = final_row.attainable_accuracy
-    target_impossible = final_ceiling_accuracy + 1e-12 < target_acc
+    ceiling_below_target = final_ceiling_accuracy + 1e-12 < target_acc
+    if ceiling_below_target:
+        verdict = "impossible"
+        target_impossible = True
+    elif final_row.filter_verdict == "impossible":
+        verdict = "impossible_filter_bounds"
+        target_impossible = True
+    elif final_row.filter_verdict == "unresolved":
+        verdict = "unresolved_filter_bounds"
+        target_impossible = False
+    else:
+        verdict = "attainable"
+        target_impossible = False
 
     # Identify bottleneck stage: largest positive drop, breaking ties by earliest stage dropping below target.
     positive_drop_indices = [
@@ -451,45 +640,96 @@ def diagnose_pipeline_ceiling(
             positive_drop_indices,
             key=lambda idx: (
                 round(stage_rows[idx].accuracy_drop_from_previous, 12),
-                1 if stage_rows[idx].attainable_accuracy + 1e-12 < target_acc else 0,
+                1
+                if (
+                    stage_rows[idx].attainable_accuracy + 1e-12 < target_acc
+                    or stage_rows[idx].filter_verdict == "impossible"
+                )
+                else 0,
                 -idx,
             ),
         )
         bottleneck_stage = stage_rows[best_idx].stage_name
+    elif final_row.filter_verdict == "impossible":
+        for idx in range(1, len(stage_rows)):
+            if stage_rows[idx].filter_verdict == "impossible" and stage_rows[idx - 1].filter_verdict != "impossible":
+                bottleneck_stage = stage_rows[idx].stage_name
+                break
 
-    # Collect upstream fields (starting from initial intake stage) missing or altered in the final stage.
+    # Collect upstream field versions missing or altered in the final stage (deduplicating identical stage vectors).
     final_stage_name = stage_order[-1]
-    upstream_source_stage: dict[str, str] = {}
-    for s_name in stage_order[:-1]:
-        for case_states in normalized_states_per_case:
-            for f_name in case_states[s_name].keys():
-                upstream_source_stage.setdefault(f_name, s_name)
+    upstream_field_names = sorted(
+        {
+            f_name
+            for s_name in stage_order[:-1]
+            for case_states in normalized_states_per_case
+            for f_name in case_states[s_name].keys()
+        }
+    )
 
     candidate_fields: list[str] = []
     upstream_field_digests: dict[str, list[str]] = {}
-    for f_name in sorted(upstream_source_stage.keys()):
-        src_stage = upstream_source_stage[f_name]
-        altered_or_missing = False
-        per_case_digest: list[str] = []
-        for case_states in normalized_states_per_case:
-            src_map = case_states[src_stage]
-            fin_map = case_states[final_stage_name]
-            in_src = f_name in src_map
-            in_fin = f_name in fin_map
-            src_payload = [True, src_map[f_name]] if in_src else [False, None]
-            per_case_digest.append(_canonical_json(src_payload))
-            if in_src != in_fin:
-                altered_or_missing = True
-            elif in_src and _canonical_json(src_map[f_name]) != _canonical_json(fin_map[f_name]):
-                altered_or_missing = True
-        if altered_or_missing:
+    for f_name in upstream_field_names:
+        distinct_versions: dict[tuple[str, ...], str] = {}
+        fin_quarantined = (final_stage_name, f_name) in quarantined_stage_fields
+        for s_name in stage_order[:-1]:
+            if (s_name, f_name) in quarantined_stage_fields:
+                continue
+            if not any(f_name in cs[s_name] for cs in normalized_states_per_case):
+                continue
+            altered_or_missing = False
+            per_case_digest: list[str] = []
+            for case_states in normalized_states_per_case:
+                src_map = case_states[s_name]
+                fin_map = case_states[final_stage_name]
+                in_src = f_name in src_map
+                in_fin = (not fin_quarantined) and (f_name in fin_map)
+                src_payload = [True, src_map[f_name]] if in_src else [False, None]
+                per_case_digest.append(_canonical_json(src_payload))
+                if in_src != in_fin:
+                    altered_or_missing = True
+                elif in_src and _canonical_json(src_map[f_name]) != _canonical_json(fin_map[f_name]):
+                    altered_or_missing = True
+            if altered_or_missing:
+                digest_tuple = tuple(per_case_digest)
+                distinct_versions.setdefault(digest_tuple, s_name)
+
+        if len(distinct_versions) == 1:
+            only_vec = next(iter(distinct_versions.keys()))
             candidate_fields.append(f_name)
-            upstream_field_digests[f_name] = per_case_digest
+            upstream_field_digests[f_name] = list(only_vec)
+        elif len(distinct_versions) > 1:
+            reserved_names = {
+                k
+                for cs in normalized_states_per_case
+                for st_name in stage_order
+                for k in cs[st_name].keys()
+            }
+            for vec, src_stage in distinct_versions.items():
+                qual_key = f"{src_stage}.{f_name}"
+                if qual_key in reserved_names or qual_key in upstream_field_digests:
+                    qual_key = f"{src_stage}::{f_name}"
+                    suffix_idx = 2
+                    while qual_key in reserved_names or qual_key in upstream_field_digests:
+                        qual_key = f"{src_stage}::{f_name}#{suffix_idx}"
+                        suffix_idx += 1
+                candidate_fields.append(qual_key)
+                upstream_field_digests[qual_key] = list(vec)
+
+    if len(candidate_fields) > max_rescue_combinations:
+        raise ValueError(
+            f"candidate field count {len(candidate_fields)} exceeds max_rescue_combinations={max_rescue_combinations}"
+        )
 
     rescues: list[FieldRescueCandidate] = []
     best_rescue_lookup_matches = True
     max_arity = min(max_rescue_arity, len(candidate_fields))
+    evaluated_combinations = 0
     for arity in range(1, max_arity + 1):
+        arity_count = math.comb(len(candidate_fields), arity)
+        if evaluated_combinations + arity_count > max_rescue_combinations:
+            break
+        evaluated_combinations += arity_count
         for subset in combinations(candidate_fields, arity):
             aug_keys = [
                 hashlib.sha256(
@@ -501,10 +741,14 @@ def diagnose_pipeline_ceiling(
                 ).hexdigest()
                 for c_idx in range(total_cases)
             ]
-            _, restored_wins, rescue_table = _score_buckets(aug_keys, acceptable_per_case)
+            distinct_aug_buckets, restored_wins, rescue_table = _score_buckets(aug_keys, acceptable_per_case)
             restored_acc = restored_wins / total_cases
             gain = restored_acc - final_ceiling_accuracy
-            clears = restored_acc + 1e-12 >= target_acc
+            aug_filter_verdict = _compute_filter_verdict(aug_keys, restored_wins)
+            clears = (
+                restored_acc + 1e-12 >= target_acc
+                and aug_filter_verdict in (None, "attainable_in_sample")
+            )
             replay_wins = sum(
                 1
                 for c_idx, b_key in enumerate(aug_keys)
@@ -518,14 +762,16 @@ def diagnose_pipeline_ceiling(
                     restored_accuracy=restored_acc,
                     accuracy_gain=gain,
                     clears_target=clears,
+                    distinct_buckets=distinct_aug_buckets,
                 )
             )
 
     rescues.sort(
         key=lambda c: (
             0 if c.clears_target else 1,
-            len(c.fields),
-            -round(c.restored_accuracy, 12),
+            len(c.fields) if c.clears_target else -round(c.restored_accuracy, 12),
+            -round(c.restored_accuracy, 12) if c.clears_target else len(c.fields),
+            c.distinct_buckets,
             c.fields,
         )
     )
@@ -549,6 +795,8 @@ def diagnose_pipeline_ceiling(
         top_field_rescues=tuple(rescues),
         handoff_violations=handoff_violations,
         lookup_table_reaches_ceiling=lookup_reaches_ceiling,
+        quarantined_fields=tuple(quarantined_fields_list),
+        verdict=verdict,
     )
 
 

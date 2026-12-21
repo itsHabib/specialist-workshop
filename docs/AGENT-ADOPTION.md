@@ -48,10 +48,10 @@ This guide shows a coding agent how to apply **Specialist Workshop 5.0** (`works
 
 ## 1. Install the Companion Agent Skills
 
-Copy the five portable decision skills into `~/.claude/skills/` or `~/.codex/skills/` (or sync via `skill-sync`):
+Copy the portable decision and verification skills into `~/.claude/skills/` or `~/.codex/skills/` (or sync via `skill-sync`):
 
 ```sh
-cp -R skills/next-experiment skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
+cp -R skills/next-experiment skills/contract-lock-harness skills/craft-lab skills/first-slice skills/counterfactual-data-engine skills/invariant-cascade-bakeoff skills/pairwise-coldstart-interview ~/.claude/skills/
 ```
 
 - **`next-experiment`** helps choose an experiment before selecting a method.
@@ -134,3 +134,26 @@ When composing multi-stage execution pipelines end-to-end (`workshop/program_com
 3. **Execution fidelity ledger & coupled repair validation (`workshop/apply_repair_ledger.py`):** Classify replay mismatches via `ExecutionFidelityClassifier` so `HOST_APPLY_DEFECT` (grouped by `defect_signature` via `summarize_defect_burndown`), `UPSTREAM_ALREADY_SATISFIED`, and `VACUOUS_PASS_ZERO_EFFECT` (`audit_vacuous_pass`) are excluded from training (`train_eligible=False`), and validate retries with `CoupledRepairValidator` (`STALE_COUPLED_PARAMETER`).
 4. **Regime-asymmetric binary stage gates (`workshop/binary_stage.py`):** Use `AsymmetricBinaryGateCascade` for `include / skip` decisions where `"fast_internal"` auto-skips high-confidence no-op stages while `"high_assurance"` routes predicted skips to `"flagged_review"` (`compile_binary_gate_edge` `< 50 KB` parity).
 5. **Cross-language `SHA-256` folds & `O(bins)` `ColumnMajorHistGBDT` (`workshop/fast_hist_gbdt.py`):** Partition `group_id`s via `deterministic_group_folds` (`SHA-256` mod `n_folds`, immune to `PYTHONHASHSEED`) and train fast `uint8` column-major GBDTs with `O(bins)` sibling histogram subtraction verified against `examples/fast-hist-gbdt-golden-vectors.json`.
+
+### Step 9 — Workshop 11.0–12.0: Pipeline Ceilings, AST Branch X-Ray, 4-Target Proof Bundles & Live `@evaporate`
+Before fitting or retraining downstream models—or when replacing a slow live oracle or legacy `if/elif` router—run the unified `python3 -m workshop` closed loop:
+
+1. **Prove the stage-by-stage mathematical ceiling first (`workshop/pipeline_ceiling.py`):**
+   ```sh
+   python3 -m workshop ceiling traces.jsonl --target-accuracy 0.95 --format text
+   ```
+   If an upstream stage dropped or over-coarsened an input key (`target_mathematically_impossible == True`, after automatically quarantining unique per-row identifiers in `quarantined_fields`), pass the top ranked `FieldRescueCandidate` (`top_field_rescues[0].fields`) forward instead of adding downstream model parameters.
+2. **X-Ray & auto-repair legacy Python branching code from ASTs (`workshop/ast_xray.py`, `workshop/rule_prover.py`, `workshop/cegis_repair.py`):**
+   ```sh
+   python3 -m workshop xray path/to/router.py:choose --actions DEFER,QUEUE,EXPEDITE --monotone urgency:non_decreasing --out-policy repaired.json
+   ```
+   Harvests exact comparison boundaries (including affine expressions and branch-reassigned thresholds; use `harvest_polyglot_thresholds` for Go/JS source), reports dead shadowed branch lines and non-monotone cliffs, and emits a proven `< 15 KB` `VerifiedEdgePolicy`.
+3. **Compile 4-target proof-carrying edge code + sealed artifact locks (`workshop/proof_carrying_edge.py`, `workshop/contract_lock.py`):**
+   ```sh
+   python3 -m workshop compile repaired.json --out-dir dist/ --targets py,mjs,go,c --verify-parity
+   ```
+   Generates zero-dependency `.py`, `.mjs`, `gofmt`-clean `.go` (`+ edge_policy_lock_test.go`), and zero-malloc ISO C99 `.h` modules (`< 25 KB`) plus `certificate.json`, each embedding out-of-domain envelope flags (`ood_alert`), rolling `lgamma` Fisher step-change canaries (`RollingDriftCanary` / `DriftCanary` / `WorkshopDriftCanary`), and SHA-256-sealed target digests verified across all emitted runtimes.
+4. **Self-evaporate live slow teachers with holdout wear governance (`workshop/evaporate.py`):**
+   Wrap live oracle functions with `@evaporate(cell_space=..., action_order=..., monotone_specs=..., tier0_invariant=...)` (or benchmark via `python3 -m workshop evaporate-demo --inject-drift --out-dir dist-evap/`). `OracleEvaporator` isolates open vs. sealed `group_id` cohorts (`CryptographicModuloGroupSealer`), promotes the simplest verified Occam rung (`rung_0_lookup < rung_1_depth3_tree < rung_2_repaired_ensemble`) under `AdaptiveHoldoutWearTracker`, and reverts to `teacher_fn` in `< 1 ms` when `TemporalStepChangeDetector` detects drift.
+5. **Inspect interactively offline (`workshop/studio_export.py`):**
+   Run `python3 -m workshop studio --out studio.html` (or open `http://127.0.0.1:8787/studio`) to explore pipeline ceiling drops, pairwise twin cards, single-variable counterfactual flips, drift canaries, and 4-language code generation in one self-contained light-theme HTML file.

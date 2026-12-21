@@ -186,7 +186,8 @@
       btn("trainAgain","Train with memories","spark","primary")+btn("preview","Test saved flight","play","secondary")+
       btn("forget","Start fresh","","text"):
       btn("sample","Try a sample route","route","primary")+btn("alone",hasCrew()?"Let them explore on their own":"Explore without a lesson","","text");
-    show("ready",{world,hint:true,lead},intro+crew+grid(actions,"stack actions"),gardens(),
+    const starter=grid(btn("windSample","Try the broken windsock with a sample flock","flag","text"),"windHome");
+    show("ready",{world,hint:true,lead},intro+crew+grid(actions,"stack actions"),gardens()+starter,
       note("Draw a path or tap to fly via that spot","edit"),"",names[lead]+" is ready. "+readyHelp);
   }
 
@@ -234,7 +235,7 @@
   function progress(ms) {
     const elapsed=lastTick?Math.min(.09,(ms-lastTick)/1000):0;
     lastTick=ms;
-    if(!sheet.open && !document.hidden){
+    if(!sheet.open && !document.hidden && !$("garden").hidden){
       if(!pausedMotion)clock+=elapsed;
       if(timer?.playing){
         scene.sec=Math.min(timer.end,scene.sec+elapsed*timer.rate*speed);
@@ -336,12 +337,35 @@
     return btn(action,grid(icon(ic),"mark")+'<span class="grow"><b>'+name+'</b><small>'+info+'</small></span>'+icon("next"),"","option",value);
   }
   function experiments() {
+    const dispatch=hasCrew()?btn("windTeam",'<span class="grow"><b>The broken windsock</b><small>Choose who flies in rising and sinking air. Take your rule home as working code.</small></span>'+icon("next"),"flag","windLink"):"";
     return grid(option("place","mountain","Drop a rock","Block the winning route. Can anyone still land?")+
       (active.length>=3?option("relay","flag","Run the relay","Three new gardens. Each flyer carries the light once."):option("new","sprout","Grow the flock","Bring three flyers to unlock the relay."))+
       option("measure","wind","Change the weather","Try 24 unfamiliar skies with learning switched off.")+
       option("control","flask",run.lesson?"Did your lesson help?":hasCrew()?"Did sharing help?":"Try another seed",
         run.lesson?"Repeat this search with your route left out.":hasCrew()?"Replay the same experiment with sharing "+(share?"off.":"on."):"Check how much the starting flights matter."),
-      "experimentRow");
+      "experimentRow")+dispatch;
+  }
+  function windLab(sample) {
+    const base=F.world();
+    const flights=sample?L.train({world:base,seed:1,active:all,
+      demo:{pilot:0,genes:F.teach(base,0,L.practiceStroke(0))}}):run;
+    const main=$("garden"), lab=$("windLab"), nav=document.querySelector("header nav");
+    const footer=document.querySelector("footer");
+    main.hidden=nav.hidden=footer.hidden=true;
+    lab.hidden=false;
+    if(timer)pause(true);
+    GroveWind.mount(lab,flights,{still:pausedMotion,exitLabel:sample?"Garden":"Results",
+      exit(){
+        lab.hidden=true;
+        main.hidden=nav.hidden=footer.hidden=false;
+        dirty=true;lastTick=0;
+        const link=main.querySelector(sample?'[data-do="windSample"]':'[data-do="windTeam"]');
+        link.focus({preventScroll:true});
+        link.scrollIntoView({block:"nearest"});
+      }
+    });
+    window.scrollTo(0,0);
+    $("windTitle").focus({preventScroll:true});
   }
   function finish(play=false) {
     round=9;
@@ -1098,7 +1122,7 @@
     moves,move,save:saveDialog,json:id=>saveBrain(id,false),module:id=>saveBrain(id,true),
     notebook:()=>download("Grove-experiment.json",JSON.stringify(L.notebook(run))+"\n"),
     race:()=>race(), measure:()=>measurement(run.winner.pilot),control:v=>control(v||undefined),
-    relay:()=>relayStart(),
+    relay:()=>relayStart(),windSample:()=>windLab(true),windTeam:()=>windLab(false),
     test:v=>testCase(+v),examPilot:v=>measurement(+v),
     pairs(){download("Grove-pairs.json",JSON.stringify(L.pairs(exam),null,2)+"\n")},
     phase:v=>planRelay(+v),
@@ -1129,5 +1153,6 @@
   document.addEventListener("visibilitychange",()=>{lastTick=0;dirty=true});
   decorate(document.body);
   ready();
+  if(location.hash==="#windsock")windLab(true);
   requestAnimationFrame(progress);
 })();

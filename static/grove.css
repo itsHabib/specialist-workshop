@@ -527,3 +527,157 @@ code {font-family:ui-monospace,Menlo,Consolas,monospace;color:var(--ink);overflo
   .experimentRow .option {padding:12px}
   .experimentRow .option>.icon {display:block}
 }
+
+/* The windsock. Both panels use the same clock and the same scale. */
+.windLink {
+  width:100%; margin:14px 0 0; border:1px solid #bdcfb4; background:#edf4e4;
+  border-radius:16px; padding:12px 17px; display:flex; justify-content:flex-start; gap:14px; text-align:left;
+}
+.windLink .icon:first-child {color:var(--leaf);width:24px;height:24px}
+.windLink b {font-weight:660}
+.windLink small {margin-top:3px}
+.windHome {display:flex;justify-content:center;margin-top:10px}
+.windLab {display:block;max-width:1380px;margin:auto;scroll-margin-top:12px}
+.windLab [role=alert] {color:var(--red);margin:12px 0;font-weight:600}
+.windLab [role=alert]:empty {display:none}
+.windLab h2:focus {outline:0}
+.windBack {margin:-6px 0 10px -6px}
+.windOpening,.windResults {display:grid;grid-template-columns:minmax(0,1fr) clamp(350px,29vw,410px);gap:18px 23px;align-items:start}
+.windPanel,.windPanel form,.windRoster,.windScreen {display:grid;gap:14px;min-width:0}
+.windPanel {grid-column:2;grid-row:1/3;align-self:stretch;align-content:start;gap:16px}
+.windPanel h2 {margin:9px 0 0;font-size:clamp(2.02rem,2.55vw,2.6rem)}
+.windPanel h2+p {margin-top:12px}
+.windPanel p {font-size:1rem}
+.windOpening .windPanel {display:flex;flex-direction:column;justify-content:center}
+.windRoster {gap:5px}
+.windRoster button {display:flex;justify-content:flex-start;padding:8px 12px;
+  text-align:left;gap:14px;background:#fffef7;border:1px solid var(--line);border-radius:18px}
+.windRoster button:hover:not(:disabled) {background:var(--wash);border-color:var(--tint)}
+.windRoster button span:last-child {margin-left:auto;color:var(--dark);font-size:1.3rem}
+.windRoster button b {font-size:1.06rem}
+.windRoster .face {width:48px;height:48px}
+.windRoster small {margin-top:2px;font-size:.85rem}
+.windScenes {display:flex;gap:12px;align-items:start}
+.windScenes figure {flex:1;min-width:0}
+.windPicture {position:relative;overflow:hidden;border-radius:22px;box-shadow:0 4px 12px #1f302113}
+.windPicture canvas {display:block;width:100%;aspect-ratio:5/3}
+.windBadge,.windTag {font-size:.88rem;font-weight:650;border-radius:40px;padding:6px 11px;line-height:1.3}
+.windBadge {position:absolute;top:12px;left:12px;color:#173f36;background:#fffff2ee}
+.windOpening .windBadge {top:18px;left:18px;padding:9px 16px}
+.windTag {background:#deeed5;color:#0e6246}
+.windTag.missed {background:#f9e2d6;color:#8e3e29}
+.windScenes figcaption,.windClock,.windGauge,.windRule,.windPredict>div,.windActions {display:flex;align-items:center;gap:10px}
+.windScenes figcaption {padding:9px 5px 0;justify-content:space-between;flex-wrap:wrap}
+.windClock {margin-top:14px}
+.windClock input {flex:1}
+.windClock button {min-width:85px;min-height:41px;padding:6px 10px}
+.windOpening .windClock {justify-content:space-between;flex-direction:row-reverse}
+.windGauge {font-size:.98rem;font-weight:600;color:#734b0f}
+.windGauge b {color:#754207;background:#fee4a2;display:grid;place-items:center;border-radius:50%;width:28px;height:28px;flex:none}
+.windChoices {border:0;padding:0;margin:0;display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;min-width:0}
+.windChoices legend {font-weight:650;font-size:.93rem;padding:0 0 6px}
+.windChoices label {position:relative;background:#f5f6ee;display:grid;justify-items:center;gap:3px;padding:8px 2px;
+  border-radius:15px;cursor:pointer;font-size:.86rem;border:1px solid #d5dfd1;line-height:1.3}
+.windChoices input {position:absolute;inset:0;opacity:0;width:100%;height:100%;margin:0}
+.windChoices label:hover {background:var(--wash)}
+.windChoices label:has(:checked){color:var(--dark);background:var(--wash);border-color:var(--dark);box-shadow:0 0 0 1px var(--dark)}
+.windChoices label:has(:checked):after {content:"✓";position:absolute;right:1px;top:0;font-weight:bold}
+.windChoices label:focus-within {outline:3px solid #c2651c;outline-offset:2px}
+.windChoices .face {width:36px;height:36px}
+.windEvidence {grid-column:1;grid-row:2;display:grid;grid-template-columns:minmax(0,1fr) minmax(240px,.95fr);gap:20px;align-items:start;padding:20px}
+.windEvidence h3 {font-size:1.15rem;margin-bottom:7px}
+.windEvidence p {font-size:.925rem}
+.windTable {font-size:.9rem;width:100%;border-collapse:collapse;text-align:center}
+.windTable caption {text-align:left;font-size:.85rem;margin-bottom:9px;color:var(--dim);font-weight:600}
+.windTable th,.windTable td {padding:6px 4px}
+.windTable th:first-child {text-align:left;padding-left:0}
+.windTable th {font-weight:650}
+.windTable td,.windTable tbody th {border-top:1px solid var(--line)}
+.windTable .face,.windRule .face {width:29px;height:29px;margin-right:6px}
+.windTable .made {color:var(--leaf);font-weight:650}
+.windTable .didnt {color:#993d28}
+.windNumbers {display:grid;grid-template-columns:1fr 1fr;gap:7px;margin-top:14px}
+.windNumbers div {background:#f1f4ea;padding:9px 12px;border-radius:12px}
+.windNumbers div:first-child {background:#dcefd9}
+.windNumbers b {display:block;font:1.55rem var(--serif)}
+.windNumbers span {font-size:.82rem;color:var(--text)}
+.windRule {gap:6px;flex-wrap:wrap}
+.windRule .face {width:37px;height:37px;margin:0}
+.windRule b {margin-right:10px}
+.windActions {flex-wrap:wrap}
+.windActions button,.windPredict>div button {flex:auto;font-size:.885rem;padding:9px}
+.windPredict {background:#eff4e6;padding:15px;border-radius:16px}
+.windPredict h3 {font-size:1rem;margin-bottom:12px}
+.windPredict>div {flex-wrap:wrap;gap:5px}
+.windMap {display:grid;grid-template-columns:repeat(8,minmax(0,1fr));gap:5px}
+.windMap button {display:grid;gap:0;padding:5px 0;border:1px solid var(--line);background:var(--sheet);border-radius:12px}
+.windMap button[aria-pressed=true] {background:var(--ink);color:var(--paper)}
+.windMap button[aria-pressed=true] small {color:#ffedbd}
+.windFine {color:var(--text);font-size:.92rem;line-height:1.42;margin:15px 0 0}
+@media (max-width:1120px) {
+  .windOpening,.windResults {gap:13px;grid-template-columns:minmax(0,1fr) 340px}
+  .windPanel {padding:20px;gap:12px}
+  .windPanel p {font-size:.95rem}
+  .windEvidence {padding:15px;gap:10px}
+  .windRoster .face {width:38px;height:38px}
+  .windScenes {gap:8px}
+  .windPicture {border-radius:16px}
+}
+@media (max-width:950px) {
+  .windEvidence {grid-template-columns:1fr}
+  .windTable {font-size:.905rem}
+  .windRoster button {padding:7px;gap:10px}
+}
+@media (max-width:900px) {
+  .windOpening,.windResults {display:flex;flex-direction:column;align-items:stretch}
+  .windScreen {gap:11px}
+  .windPanel {align-self:auto}
+  .windEvidence {grid-template-columns:1fr 1fr;gap:20px}
+  .windChoices .face {width:44px;height:44px}
+  .windChoices label {font-size:.98rem}
+  .windOpening .windPanel {display:grid;grid-template-columns:1fr 1fr;align-content:start}
+  .windRoster {grid-column:2;grid-row:1/4}
+  .windClock {margin-top:9px}
+}
+@media (max-width:620px) {
+  .windOpening .windPanel {display:flex}
+  .windPanel {padding:17px;gap:10px}
+  .windPanel h2 {font-size:1.92rem;margin-top:6px}
+  .windFine {font-size:.9rem}
+  .windBadge,.windOpening .windBadge {top:8px;left:8px;font-size:.78rem;padding:5px 10px}
+  .windGauge {font-size:.875rem;gap:6px}
+  .windClock button {font-size:.86rem;min-height:39px;min-width:69px}
+  .windEvidence {grid-template-columns:1fr;gap:16px}
+  .windChoices {gap:4px}
+  .windChoices label {font-size:.86rem}
+  .windChoices .face {width:34px;height:34px}
+  .windLab .windPanel p {font-size:.935rem}
+  .windScenes figcaption {font-size:.885rem;padding:6px 0 0;gap:2px}
+  .windTag {font-size:.78rem;padding:4px 7px}
+  .windResults .windBadge {top:4px;left:5px;font-size:.7rem;padding:3px 6px}
+  .windNumbers {grid-template-columns:1fr 1fr 1fr 1fr;gap:4px}
+  .windNumbers div {padding:7px}
+  .windNumbers span {font-size:.73rem}
+  .windMap {gap:4px}
+  .windMap button {border-radius:9px}
+  .windBack {margin:-4px 0 9px -4px}
+}
+@media (max-width:365px) {
+  .windGauge {font-size:.82rem}
+  .windChoices {gap:4px}
+  .windNumbers {grid-template-columns:1fr 1fr}
+  .windRoster small {font-size:.8rem}
+  .windActions button {padding:8px}
+  .windPanel {padding:14px}
+}
+
+.windPlan {display:grid;gap:8px}
+.windPanel a {color:var(--leaf);text-underline-offset:3px;font-weight:600}
+.windEvidence {scroll-margin-top:14px}
+.windTable .picked {color:var(--leaf);background:#e6f2df}
+.windTable.plans {font-size:.87rem}
+.windTable.plans th:first-child {padding-left:5px}
+.windTable.plans td {padding:11px 3px}
+@media(max-width:365px) {
+  .windTable.plans {font-size:.76rem}
+}

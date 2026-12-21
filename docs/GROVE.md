@@ -26,6 +26,30 @@ In Sunbell Vale, leave the initial settings and choose **Try a sample route**. Y
 
 For keyboard play, focus the sky and press Enter for a sample. Use Space to pause or play, or arrow keys on the time slider. **Field guide** includes a reduced motion setting. Sound is optional.
 
+## The broken windsock
+
+Two trips need pollen. The launcher sees the same wind strength twice. Can it pick a flyer for both trips? Open [the challenge](http://127.0.0.1:8787/grove#windsock) or choose **Try the broken windsock with a sample flock** below the garden. You can also take your own flock into the challenge from Results with at least two active flyers.
+
+Choose a flyer and scrub both trips together. The flight log shows what every available route did on each trip. Repair the sensor by choosing a flyer for rising air and one for sinking air. Predict how your rule will do in eight other gardens before testing it. Then double the steady wind. The local gusts, terrain and routes stay fixed within each comparison.
+
+The log gives three limits for these trips. The best single flyer has the highest row total. The best rule using direction adds the highest value in each column. The last count includes each trip where at least one flyer could land. Computing that last number requires seeing all the outcomes. The launcher cannot see them.
+
+Give one flyer 1,000 solo practice flights in strong wind on the **original training map**. Only that flyer’s saved route and moves go into practice. Try keeping the old route, replacing it everywhere or switching only in strong wind. These are comparisons on the same 32 trips you just saw. The pair uses garden 6 (7 if you trained on 6). The other eight use seeds 1200000000 through 1200000007. None of those eight enter training or the separate 24-sky test.
+
+**Save rule** exports a JavaScript module that chooses the pilot by wind direction. **Save my flight plan** also includes the exact 24 commands for each of the four wind readings. To replay your plan, put the downloaded file in the repository root and run this example with Node. Negative numbers mean rising air. Magnitude 2 means strong wind.
+
+```sh
+node --input-type=module <<'JS'
+import F from './static/grove-flight.js'
+import { decide, pilots } from './Grove-flight-plan.mjs'
+for (const breeze of [-2, -1, 1, 2]) {
+  const { pilot, genes } = decide(breeze)
+  const result = F.fly(F.world(0, 81, breeze), pilot, genes)
+  console.log(breeze, pilots[pilot], result.stop)
+}
+JS
+```
+
 ## What learns
 
 A gesture is fitted to 24 commands with the same motion model used in flight. A drawing can crash. The launch, acceleration, momentum, energy, gusts and collision rules are programmed. Pip turns quickly, Moss resists wind, Lumi spends less on climbs and Ember dives quickly. The five available actions are Glide, Climb, Dive, Level and Aim. Only Aim steers toward the current target. It cannot see rocks.

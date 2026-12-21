@@ -86,3 +86,40 @@ test("browser and standalone exports select by sign alone and reject invalid inp
   assert.throws(() => D.score([],rule));
   assert.throws(() => D.score([pair[0],{...pair[1], flights:pair[1].flights.slice(1)}],rule));
 });
+
+test("one solo practice stays on the original map and the exported plans reproduce each flight", async () => {
+  const before = JSON.stringify(L.notebook(run));
+  const drill = D.practice(run,rule,"down");
+  assert.equal(JSON.stringify(L.notebook(run)),before);
+  assert.deepEqual(drill.world,F.world(0,1,2));
+  const independent=L.train({world:drill.world,active:[2],share:false,seed:1,
+    prior:[L.transfer(run).find(b=>b.pilot===2)]});
+  assert.deepEqual(drill.replacement,independent.winner);
+  assert.deepEqual(drill.landings,independent.generations.map(g=>g.landed));
+  const original=[D.trials(run,"check"),D.trials(run,"storm")];
+  for(const [choice,counts] of [["keep",[16,6]],["always",[12,11]],["strong",[16,11]]]){
+    const source=D.planModule(run,rule,drill,choice);
+    const program=await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+    for(const [i,newRows] of [drill.light,drill.strong].entries()){
+      const rows=choice==="always" || (i===1&&choice==="strong") ? newRows : original[i];
+      const s=D.score(rows,rule);
+      assert.equal(s.landed,counts[i]);
+      rows.forEach(({world:w},idx)=>{
+        const {pilot,genes}=program.decide(w.breeze);
+        assert.equal(pilot,s.picks[idx].pilot);
+        assert.deepEqual(F.fly(w,pilot,genes),s.picks[idx].result);
+        genes.fill(99);
+        assert.deepEqual(program.decide(w.breeze).genes,s.picks[idx].genes);
+      });
+    }
+    assert.throws(()=>program.decide(0));
+  }
+  assert.throws(()=>D.planModule(run,rule,drill,"bogus"));
+  assert.throws(()=>D.practice(run,rule,"light"));
+  const garden=L.obstacle(F.world(1,7),478,127,56);
+  const partial=L.train({world:garden,seed:22,active:[3,1],share:false});
+  const second=D.practice(partial,{up:3,down:3},"up");
+  assert.deepEqual(second.world,L.obstacle(F.world(1,7,-2),478,127,56));
+  assert.throws(()=>D.practice(partial,{up:0,down:1},"up"));
+  for(const r of second.strong)assert.deepEqual(r.flights.find(f=>f.pilot===1).genes,L.champion(partial,1).genes);
+});

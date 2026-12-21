@@ -27,7 +27,7 @@
         <button id="sound" class="circle" data-do="sound" title="Turn sound on" aria-label="Turn sound on" aria-pressed="false"><span data-icon="quiet"></span></button>
       </nav>
     </header>
-    <main>
+    <main id="garden">
       <section class="play" aria-label="Flight garden">
         <div class="stage" id="stage">
           <canvas width="1000" height="600" tabindex="0" id="sky" aria-label="Flight garden" aria-describedby="skyHelp"></canvas>
@@ -46,6 +46,7 @@
       <section id="panel" class="panel" aria-label="Flight controls"></section>
       <section id="below" class="below" aria-label="Flight details"></section>
     </main>
+    <main id="windLab" class="windLab" aria-label="The broken windsock" hidden></main>
     <footer><span id="stamp"></span><button data-do="guide">How the flock learns <span data-icon="arrow"></span></button></footer>
   </div>
   <input type="file" id="file" accept=".json,application/json" hidden>
@@ -59,8 +60,10 @@
   <script src="/static/grove-flight.js"></script>
   <script src="/static/grove-evolve.js"></script>
   <script src="/static/grove-lab.js"></script>
+  <script src="/static/grove-dispatch.js"></script>
   <script src="/static/grove-art.js"></script>
   <script src="/static/grove-stage.js"></script>
+  <script src="/static/grove-wind.js"></script>
   <script src="/static/grove.js"></script>
 </body>
 </html>

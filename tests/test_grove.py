@@ -48,7 +48,7 @@ def test_standalone_cli_pins_the_exact_assets(tmp_path):
     for text in ("unsafe-inline", "unsafe-eval", "/static/", "<script src=", "https://", "http://"):
         assert text not in html
     blocks = re.findall(r"<(script|style)>(.*?)</\1>", html, re.S)
-    assert len(blocks) == 7
+    assert len(blocks) == 9
     for _, content in blocks:
         digest = base64.b64encode(hashlib.sha256(content.encode()).digest()).decode()
         assert f"'sha256-{digest}'" in html

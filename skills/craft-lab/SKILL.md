@@ -35,6 +35,8 @@ This synthetic example compares two rules for displaying search results.
 
 Adapt the interaction to the material. Use [small interface improvements](references/interface.md) for choosing a visual, troubleshooting feedback, comparing runs and refining the rendered result.
 
+When the decision is which option to check first, [compare both orders at equal attempt limits](references/search-order.md). Give the reader a way to find a lost case even when the average improves.
+
 ## Optional local rendering
 
 Use the host project's UI or a standalone page. With a repeatable choice and measured alternatives, start an empty project with `python -m decision_workshop lab init --help`. The goal becomes the question readers see. A one-off experiment can use its own evaluator. In a Workshop checkout with the lab command, try the demo or render a compatible evidence file to standalone HTML. Choose fresh output paths and keep local evidence private.

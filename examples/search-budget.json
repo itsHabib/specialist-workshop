@@ -1,0 +1,20 @@
+{
+  "goal": "Does trying the compact encoding first preserve every readable message?",
+  "unit": "bytes",
+  "baseline": "Standard first",
+  "candidate": "Compact first",
+  "cases": [
+    {"id": "short", "input": "message-1-v1", "group": "plain",
+     "observed": {"standard": 100, "compact": 40, "fallback": 125},
+     "baseline": ["standard", "compact", "fallback"],
+     "candidate": ["compact", "standard", "fallback"]},
+    {"id": "accents", "input": "message-2-v1", "group": "extended",
+     "observed": {"standard": 80, "compact": "fail", "fallback": 112},
+     "baseline": ["standard", "compact", "fallback"],
+     "candidate": ["compact", "standard", "fallback"]},
+    {"id": "symbols", "input": "message-3-v1", "group": "extended",
+     "observed": {"standard": 95, "compact": null, "fallback": 144},
+     "baseline": ["standard", "compact", "fallback"],
+     "candidate": ["compact", "standard", "fallback"]}
+  ]
+}

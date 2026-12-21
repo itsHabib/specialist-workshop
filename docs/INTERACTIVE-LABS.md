@@ -108,3 +108,22 @@ The 32 synthetic cases give six gains, six regressions, thirteen shared successe
 > Pick a decision where two options look equally good on average. Use invented data. Keep the input identical across options. Move one event just before, onto and just past a boundary. Include a quiet control, missing evidence and a genuine failure. Use a separate way to calculate the answer. Give me a runnable example, a gain and regression from the same family, and the smallest replay that retains both. If no such pair exists, report what you found. Keep the original trial unchanged.
 
 Start with one example, record the first result, and withhold your evaluator's cases. Vary timing, order or workload in separate trials. Test each saved pair on the original implementation and a proposed repair. After trying a repair, evaluate the whole batch and a new family. Record controls, checks that changed, unresolved outcomes and the cost of the repair. The small replay diagnoses a failure. The full set measures the trade.
+
+## Give two search orders the same number of attempts
+
+You have time to try one encoding before sending a message. The compact encoding uses 40 bytes where the standard one takes 100. Would you try it first if some messages became unreadable? Inspect a small invented example, then give both orders a second attempt.
+
+```sh
+python3 -m decision_workshop lab budget examples/search-budget.json --attempts 1 --pairs first.json
+python3 -m decision_workshop lab compare first.json --out first-look
+python3 -m decision_workshop lab budget examples/search-budget.json --attempts 2
+```
+
+Open `first-look/index.html`. At one attempt the 60% saving covers just one shared success. The compact order loses `accents`, and the outcome for `symbols` is unknown. At two attempts both orders verify all three messages at a total of 215 bytes each. One measurement is still missing in each order. A verified result can coexist with an unanswered question about a cheaper choice.
+
+Copy [the example](../examples/search-budget.json) to try your own search. Freeze both orders before inspecting outcomes. Supply a unique case ID, group and an input identifier that covers the input, constraints and evaluator version. For each case both orders must list every choice in the common `observed` table exactly once. Each position costs one attempt. Include rejected attempts. Give a retry a distinct identity only when you can reproduce its conditions and outcome across both orders.
+
+- Use a nonnegative cost for a verified result, `"fail"` for a checked rejection and `null` for a missing result. Lower cost wins. Zero is valid.
+- For each limit from one to `--attempts`, read the number verified on each side and the lists of gained, lost and unresolved cases first. A side with no success and a missing result stays unknown. Missing checks always consume an attempt.
+- `counts.pass` is the number of shared successes. Each `shared_cost` sums the best observed costs on those same cases and is null if there are none. Compare within a limit because the shared cases may change. `--pairs` exports only the requested limit to a new file.
+- Use this for fixed orders with comparable check costs and repeatable observations. If earlier choices change later outcomes, identify each complete history separately. Measure time independently before making a speed claim.

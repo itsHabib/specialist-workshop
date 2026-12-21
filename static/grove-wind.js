@@ -106,7 +106,7 @@
     const observer=new ResizeObserver(()=>paint());
     observer.observe(host);
     play(running);
-    return ()=>{observer.disconnect();cancelAnimationFrame(frame)};
+    return {pause:()=>play(false),destroy(){observer.disconnect();cancelAnimationFrame(frame)}};
   }
 
   function sky(label,flight=null) {
@@ -115,9 +115,9 @@
       (flight?' · '+name(flight.pilot)+' · '+stops[flight.result.stop]:' · Flock waiting across a windy gap from a golden flower')+'"></canvas>'+
       '<span class="windBadge">'+label+'</span></div>'+result+'</figure>';
   }
-  function films(trials,picks) {
+  function films(trials,picks,labels=["↑ Rising air","↓ Sinking air"]) {
     const playing=picks?
-      sky('↑ Rising air',picks[0])+sky('↓ Sinking air',picks[1]):
+      sky(labels[0],picks[0])+sky(labels[1],picks[1]):
       sky(A.gardens[trials[0].world.index].name);
     const controls='<button data-clock class="secondary">Pause</button>'+
       (picks?'<input type="range" aria-label="Time in both flights" min="0" max="1000" value="0">':
@@ -143,21 +143,22 @@
           (count===1?(row[dir]?'Landed':'Missed'):row[dir]+' / '+count)+'</span></td>').join("")+'</tr>').join("")+'</tbody></table>';
   }
   function firstLesson(s) {
-    if(s.directed>s.fixed)return "The windsock gave the same reading twice, but no flyer can land on both trips. Look for a different winner in each column.";
+    if(!s.possible)return "No saved route landed here. Knowing the direction won’t change that. You can still test these routes in eight other gardens.";
+    if(s.directed>s.fixed)return "The windsock gave the same reading twice. No saved route worked both ways. Look for a different winner in each column.";
     if(s.fixed===2)return "At least one route works both ways. Look for two landings in the same row. You can still try a different flyer for each wind.";
     return "At least one trip defeats every saved route. Reading the wind can help you choose a flyer only if someone can make the trip.";
   }
   function advice(s) {
-    if(s.landed<s.directed)return "A different choice can help. In each column, find the flyer with the most landings. Test that rule on the same skies.";
+    if(s.landed<s.directed)return "In each column, find the flyer with the most landings. Test that rule on the same skies.";
     if(s.directed<s.possible)return "Your rule uses direction as well as it can here. Some skies with the same direction need different flyers. What else could you measure?";
-    if(s.possible<s.total)return "Every missed trip also defeated all the other flyers. Changing who flies cannot rescue those trips. The flock needs new routes.";
-    return "Your rule covered every trip here.";
+    if(s.possible<s.total)return "On every trip your rule missed, all the other flyers missed too. Switching flyers alone won’t help. The flock needs new routes.";
+    return "";
   }
 
   function numbers(summary) {
     const item=(amount,label)=>'<div><b>'+amount+'</b><span>'+label+'</span></div>';
     return '<div class="windNumbers">'+item(summary.landed,"Your rule")+item(summary.fixed,"Best single flyer")+
-      item(summary.directed,"Best by direction")+item(summary.possible,"Anyone can land")+'</div>';
+      item(summary.directed,"Best by direction")+item(summary.possible,"At least one flyer landed")+'</div>';
   }
   function destinations(summary,at) {
     let buttons='';
@@ -178,7 +179,7 @@
   }
 
   const forecastOptions=["None","Some, but not all","All 16"];
-  const plans={keep:"Keep the old route",always:"Use the new route everywhere",strong:"Use it in strong wind only"};
+  const plans={keep:"Keep the old route",always:"Use the new route at both strengths",strong:"Use it in strong wind only"};
   function prediction(key) {
     return '<div class="windPredict"><h3>'+questions[key]+'</h3><div>'+
       forecastOptions.map((s,i)=>button("predict",s,"secondary",'data-id="'+i+'"')).join("")+'</div></div>';
@@ -188,7 +189,7 @@
   }
   function pairNote(s) {
     const phrase=s.landed===2?"Both deliveries made it.":s.landed===1?"One delivery made it.":"Neither delivery made it.";
-    return '<h2>'+phrase+'</h2><p>'+advice(s)+'</p>';
+    return '<h2>'+phrase+'</h2>'+(advice(s)?'<p>'+advice(s)+'</p>':"");
   }
   function panel(tag,title,content) {
     return '<div class="windPanel paper"><div class="windPrompt"><div class="eyebrow">'+tag+'</div>'+
@@ -201,16 +202,18 @@
 
   function mount(root,run,options={}) {
     const pair=D.trials(run);
-    let step="solo", trials=pair, rule=null, summary=null, idle=()=>{};
-    let previous=null, predictionId=null, visit=0, first=null;
+    let step="solo", trials=pair, rule=null, summary=null, stage;
+    let previous=null, predictionId=null, visit=0, first=null, editFrom="rule";
     const seen=[], inspected=[];
-    let draft=null,storm=null,drill=null,rollout=null,weather="strong";
+    let draft=null,storm=null,drill=null,rollout=null,weather="strong",homeWind="strong";
     const buttons='<div class="windActions">'+button("edit","Change the rule")+button("download","Save rule ↓")+'</div>';
     const still=options.still??matchMedia("(prefers-reduced-motion: reduce)").matches;
     const titleId="windTitle";
     function record(key,choice,prediction,result) {
       try{
-        options.record?.({version:1,step:key,question:questions[key],rule:{...choice},prediction,
+        const replay=(key==="check"||key==="storm") && prediction===null;
+        const question=replay?"Which rule do you want to replay in "+(key==="check"?"light":"strong")+" wind?":questions[key];
+        options.record?.({version:1,step:key,question,rule:{...choice},prediction,
           revealed:seen.slice(),inspected:inspected.slice(),result});
       }
       catch(e){
@@ -230,7 +233,11 @@
       if(!record(key,choice,forecastOptions[forecast]??null,{landed,total,fixed,directed,possible,flights}))return;
       if(key==="solo")first=scores;
       if(key==="check")previous=scores;
-      if(key==="storm")storm=scores;
+      if(key==="storm"){
+        storm=scores;
+        // A revision here also changes the light-wind baseline for this same rule.
+        previous=D.score(D.trials(run,"check"),choice);
+      }
       step=key;rule=choice;summary=scores;trials=rows;visit=0;predictionId=forecast;
       render();
     }
@@ -251,25 +258,35 @@
     function choice() {
       const status=step==="solo"?
         '<p>'+name(rule.up)+' landed on '+hits(summary.landed)+' trips. '+firstLesson(summary)+'</p>':
-        '<p>Pick one flyer from each column of the flight log. Each keeps the same route. Only your choice changes.</p>';
-      return panel(stepName("rule"),step==="solo"?"The wind reversed.":"Revise your rule.",status+
-        '<form><p><b>You fixed the sensor.</b> Check the <a href="#windLog">flight log</a>, then pick a flyer for each direction.</p>'+
-        selector(pair[0],"up",draft?.up)+selector(pair[1],"down",draft?.down)+
-        '<button type="submit" class="primary wide">Fly my rule →</button></form>');
+        '<p>Compare the columns in this <a href="#windLog">flight log</a>. Each flyer keeps its route. Only your choices change.</p>';
+      const title=!summary.possible?"Every route missed.":summary.fixed===2&&summary.total===2?
+        "One flyer can do both.":"The wind reversed.";
+      const shortcut=step==="solo"&&summary.directed===summary.fixed?
+        button("keepSolo","Keep "+name(rule.up)+" for both directions","secondary wide"):"";
+      const explain=step==="solo"?'<p><b>The repaired windsock now shows direction.</b> Check the <a href="#windLog">flight log</a>, then pick a flyer for each direction.</p>':"";
+      return panel(stepName(step==="solo"?"rule":editFrom),step==="solo"?title:"Revise your rule.",status+shortcut+
+        '<form>'+explain+selector(trials[0],"up",draft?.up)+selector(trials[1],"down",draft?.down)+
+        '<button type="submit" class="primary wide">'+(step==="edit"?"Replay this test":"Fly my rule")+' →</button></form>');
+    }
+    function nextTest(key) {
+      if(!seen.includes(key))return prediction(key);
+      return '<p>You’ve seen these gardens. Test the revised rule on the same trips.</p>'+
+        next("replay","Replay 16 "+(key==="check"?"light":"strong")+" wind trips");
     }
     function verdict() {
       const s=summary;
       if(step==="rule"){
-        const delta=s.landed-first.landed;
-        const note=delta===0?"You matched your first try.":Math.abs(delta)+(Math.abs(delta)===1?" more trip":" more trips");
-        const change=delta<0?"Your first choice landed on "+note+".":delta>0?"Your rule delivered on "+note+".":note;
+        const change="With the broken windsock, "+name(first.picks[0].pilot)+" landed on "+hits(first.landed)+" trips.";
         return '<div class="windPanel paper"><div><div class="eyebrow">'+stepName("rule")+'</div>'+pairNote(s)+'</div>'+
           ruleNote(rule)+'<p>'+change+' Keep the rule for eight other gardens. Each has a trip in rising air and one in sinking air.</p>'+
-          prediction("check")+buttons+'</div>';
+          nextTest("check")+buttons+'</div>';
       }
-      const right=(s.landed===0?0:s.landed===s.total?2:1)===predictionId;
-      const note='<p>You predicted “'+forecastOptions[predictionId]+'”. '+(right?'That matches the flights. ':'The flights tell a different story. ')+advice(s)+'</p>';
-      const more=step==="check"?'<p>Keep the same flyers and gardens. Double the steady wind on every trip.</p>'+prediction("storm"):
+      const observed=s.landed===0?0:s.landed===s.total?2:1;
+      const predictionText=predictionId===null?'You replayed the same trips. ':
+        'You predicted “'+forecastOptions[predictionId]+'”. '+(observed===predictionId?'That matches the flights. ':
+        'The result was “'+forecastOptions[observed]+'”. ');
+      const note='<p>'+predictionText+advice(s)+'</p>';
+      const more=step==="check"?'<p>Keep the same flyers and gardens. Double the steady wind on every trip.</p>'+nextTest("storm"):
         '<p>In light wind, this rule landed '+previous.landed+' times. In strong wind it landed '+s.landed+' times. These are the same eight gardens.</p>'+
         '<div class="windPredict"><h3>'+questions.train+'</h3><div>'+
           button("train","↑ "+name(rule.up)+" in rising air","secondary",'data-key="up"')+
@@ -280,7 +297,7 @@
       const session=D.practice(run,rule,direction);
       const result={pilot:name(session.pilot),wind:session.world.breeze,seed:session.world.seed,landings:session.landings};
       if(!record("train",rule,direction,result))return;
-      drill=session;
+      drill=session;homeWind="strong";
       step="train";render();
     }
     function practicePanel() {
@@ -288,9 +305,24 @@
       const wind=drill.direction==="up"?"rising":"sinking";
       return panel("05 · One new route","When should "+pilot+" switch?",
         '<p>'+pilot+' practiced alone in strong '+wind+' air back home. In the first 100 tries, '+n[0]+' landed. In the last 100, '+n[9]+' landed.</p>'+
-        '<p>The replay still shows the old routes. Try to deliver the most pollen across 16 light-wind trips and 16 strong-wind trips.</p>'+
+        '<p>Compare the two routes at home. The windsock tells you both strength and direction. Change the route only in <b>'+wind+' air</b>. The other direction keeps its old route.</p>'+
+        '<p>Which plan will deliver the most pollen in the eight other gardens? Count 16 light-wind and 16 strong-wind trips.</p>'+
         '<div class="windPlan">'+Object.entries(plans).map(([key,text])=>
           button("deploy",text,"secondary",'data-key="'+key+'"')).join("")+'</div>');
+    }
+    function homeComparison() {
+      const sample=drill.home[homeWind==="strong"?1:0];
+      const air=drill.direction==="up"?"rising":"sinking";
+      const view='<div class="mode" role="group" aria-label="Practice garden wind">'+["light","strong"].map(k=>
+        button("home",k==="light"?"Light wind":"Strong wind","","data-key="+k+' aria-pressed="'+(homeWind===k)+'"')).join("")+'</div>';
+      return '<div class="windResults"><div class="windScreen">'+view+'<h3>Home garden · '+homeWind+' '+air+' air</h3>'+
+        films([sample,sample],sample.flights,["Old route","New route"])+'</div>'+practicePanel()+
+        '<div class="windEvidence paper"><div><h3>Practice log</h3><p>Both routes flew in the original garden. These four flights give you a clue. Your plan will be scored on different terrain.</p></div>'+
+        '<table class="windTable"><caption>'+name(drill.pilot)+' at home · '+air+' air</caption>'+
+        '<thead><tr><th scope="col">Wind</th><th scope="col">Old route</th><th scope="col">New route</th></tr></thead><tbody>'+
+        drill.home.map((row,i)=>'<tr><th scope="row">'+(i?"Strong":"Light")+'</th>'+row.flights.map(c=>
+          '<td class="'+(c.result.success?"made":"didnt")+'">'+stops[c.result.stop]+'</td>').join("")+'</tr>').join("")+
+        '</tbody></table></div></div>';
     }
     function totals() {
       const light=previous.landed, strong=storm.landed;
@@ -298,7 +330,7 @@
       return {keep:[light,strong],always:[a,b],strong:[light,b]};
     }
     function deploy(key) {
-      const result={pilot:name(drill.pilot),direction:drill.direction,counts:totals()};
+      const result={pilot:name(drill.pilot),direction:drill.direction,plan:key,counts:totals()};
       if(!record("deploy",rule,plans[key],result))return;
       rollout=key;step="deploy";visit=0;
       conditions("strong",true);
@@ -315,35 +347,44 @@
     function rolloutPanel() {
       const rows=totals(), total=([a,b])=>a+b;
       const best=Math.max(...Object.values(rows).map(total)), got=total(rows[rollout]);
-      const phrase=got===best?"You matched the best of these three plans.":"Another plan delivers "+(best-got)+" more times.";
+      const pilot=name(drill.pilot);
+      const air=drill.direction==="up"?"rising":"sinking";
+      const choices={keep:"You kept "+pilot+"’s old route.",always:"You used "+pilot+"’s new route in light and strong "+air+" air.",
+        strong:"You used "+pilot+"’s new route only in strong "+air+" air."};
+      const better=Object.keys(rows).find(k=>total(rows[k])===best);
+      const phrase=got===best?"You matched the best of these three plans.":
+        ({keep:"Keeping the old route",always:"Switching at both strengths",strong:"Switching only in strong wind"})[better]+
+        " adds "+(best-got)+(best-got===1?" delivery.":" deliveries.");
       const log='<table class="windTable plans"><caption>Landings with '+name(drill.pilot)+'’s new route</caption>'+
         '<thead><tr><th scope="col">Switch</th><th scope="col">Light</th><th scope="col">Strong</th><th scope="col">Total</th></tr></thead><tbody>'+
         Object.entries(rows).map(([key,[a,b]])=>'<tr'+(key===rollout?' class="picked"':'')+
-          '><th scope="row">'+({keep:"Never",always:"Always",strong:"Strong only"}[key])+(key===rollout?' ✓':'')+'</th>'+
+          '><th scope="row">'+({keep:"Never",always:"Always",strong:"Strong only"}[key])+(key===rollout?' (yours)':'')+'</th>'+
           '<td>'+a+'</td><td>'+b+'</td><td><b>'+(a+b)+'</b></td></tr>').join("")+'</tbody></table>';
       const old=rows.keep, changed=rows.always;
-      const cost=changed[0]<old[0]?"Using the new route everywhere costs "+(old[0]-changed[0])+" light-wind landings. Switching only in strong wind keeps the original light-wind route.":
-        "Using the new route everywhere preserves or improves the light-wind total. Compare the strong-wind column too.";
+      const cost=changed[1]<old[1]?"In strong wind, landings fell from "+old[1]+" to "+changed[1]+". Practice in one garden can hurt performance in others.":
+        changed[0]<old[0]?"Switching at both strengths costs "+(old[0]-changed[0])+" light-wind landings. Switching only in strong wind keeps the original light-wind route.":
+        "Switching at both strengths preserves or improves the light-wind total. Compare the strong-wind column too.";
       const forward=options.next?next("next",options.nextLabel||"Try another case"):next("again","Start again");
       return panel("06 · Your flight plan",got+" of 32 delivered.",
-        '<p><b>'+plans[rollout]+'.</b> '+phrase+'</p>'+log+'<p>'+cost+'</p>'+
+        '<p><b>'+choices[rollout]+'</b> '+phrase+'</p>'+log+'<p>'+cost+'</p>'+
         '<p class="sub">These are replays of gardens you’ve seen. Test the plan somewhere new before trusting it elsewhere.</p>'+
         forward+button("program","Save my flight plan ↓")+
         '<div class="windActions">'+button("revise","Switch differently")+button("another","Practice again")+'</div>');
     }
     function results() {
+      if(step==="train")return homeComparison();
       const choosing=step==="solo"||step==="edit";
-      const s=choosing?first:summary;
-      const intro=choosing?'Each flyer tried its route twice. Only the wind reversed. A single flyer needs two landings in the same row.':
+      const s=summary;
+      const intro=choosing&&s.total===2?'Each flyer tried its route twice. Only the wind reversed. A single flyer needs two landings in the same row.':
         'Compare your landings with the best single flyer, then the best choice for each direction. The last count includes every trip at least one flyer could finish.';
-      const scores=choosing?"":numbers(s);
-      const pane=choosing?choice():step==="train"?practicePanel():step==="deploy"?rolloutPanel():verdict();
+      const scores=choosing&&s.total===2?"":numbers(s);
+      const pane=choosing?choice():step==="deploy"?rolloutPanel():verdict();
       return '<div class="windResults">'+replay()+pane+
         '<div id="windLog" tabindex="-1" class="windEvidence paper"><div><h3>Flight log'+(s.total===16?' · '+(Math.abs(trials[0].world.breeze)===2?'Strong':'Light')+' wind':'')+'</h3><p>'+intro+'</p>'+scores+'</div>'+
         table(s,s.total/2)+'</div></div>';
     }
     function render(focus=true) {
-      idle();
+      stage?.destroy();
       const start=summary===null;
       const back=options.exit?button("exit","← "+(options.exitLabel||"Results"),"text"):"";
       root.innerHTML=(back?'<div class="windBack">'+back+'</div>':"")+(start?intro():results())+
@@ -353,18 +394,22 @@
       const heading=root.querySelector("h2");
       heading.id=titleId;heading.tabIndex=-1;
       const el=root.querySelector(".windFilms");
-      idle=pairedStage(el,trials.slice(visit,visit+2),start?null:summary.picks.slice(visit,visit+2),still);
+      const home=step==="train"?drill.home[homeWind==="strong"?1:0]:null;
+      stage=home?pairedStage(el,[home,home],home.flights,still):
+        pairedStage(el,trials.slice(visit,visit+2),start?null:summary.picks.slice(visit,visit+2),still);
       if(focus){
         heading.focus({preventScroll:true});
         if(root.getBoundingClientRect().top<0)root.scrollIntoView({block:"start"});
       }
-      options.onView?.(step,summary);
+      // The displayed replay can show just one wind strength out of the 32 scored trips.
+      const score=step==="deploy"?{landed:totals()[rollout].reduce((a,b)=>a+b),total:32,weather,replay:summary}:summary;
+      options.onView?.(step,score);
     }
     function submit(e) {
       e.preventDefault();
       const fields=new FormData(e.target);
       const selected={up:Number(fields.get("up")),down:Number(fields.get("down"))};
-      write("rule",selected);
+      write(step==="edit"?editFrom:"rule",selected);
     }
     function handle(e) {
       const b=e.target.closest("button[data-wind]");
@@ -374,10 +419,19 @@
         case "exit":destroy();options.exit();break;
         case "next":options.next();break;
         case "send":draft=null;write("solo",{up:i,down:i});break;
+        case "keepSolo":write("rule",rule);break;
         case "predict":write(step==="rule"?"check":"storm",rule,i);break;
+        case "replay":write(step==="rule"?"check":"storm",rule);break;
+        case "home":
+          homeWind=b.dataset.key;
+          if(!inspected.includes("home-"+homeWind))inspected.push("home-"+homeWind);
+          render(false);
+          root.querySelector('[data-wind="home"][aria-pressed="true"]').focus({preventScroll:true});
+          break;
         case "visit":
           visit=i;
-          if(!inspected.includes(step+"-"+i))inspected.push(step+"-"+i);
+          const token=(step==="edit"?editFrom:step)+"-"+(step==="deploy"?weather+"-":"")+i;
+          if(!inspected.includes(token))inspected.push(token);
           render(false);
           root.querySelector('[data-wind="visit"][aria-pressed="true"]').focus({preventScroll:true});
           break;
@@ -389,14 +443,13 @@
         case "download":saveRule(D.asModule(rule),"Grove-rule.mjs");break;
         case "program":saveRule(D.planModule(run,rule,drill,rollout),"Grove-flight-plan.mjs");break;
         case "edit":
-          draft=rule;step="edit";trials=pair;visit=0;
-          summary=D.score(pair,rule);render();break;
+          draft=rule;editFrom=step;step="edit";render();break;
         case "again":restart();break;
       }
     }
     function restart(){summary=null;draft=null;step="solo";visit=0;trials=pair;render()}
     function destroy(){
-      idle();
+      stage?.destroy();
       root.removeEventListener("click",handle);
       root.removeEventListener("submit",submit);
       root.replaceChildren();
@@ -404,7 +457,7 @@
     root.addEventListener("click",handle);
     root.addEventListener("submit",submit);
     render(false);
-    return {destroy,restart};
+    return {destroy,restart,pause:()=>stage.pause()};
   }
   globalThis.GroveWind={mount};
 })();

@@ -18,7 +18,7 @@ Drag through the sky or tap a waypoint. The route starts at the nest. A flyer's 
 
 In Sunbell Vale, leave the initial settings and choose **Try a sample route**. You can skip straight to **Results**. These are reproducible observations for seed 1.
 
-1. Choose **Watch the rescue**. Pip passed two commands from the lesson to Lumi. Only one differed from Lumi’s original route. Switch between **Without** and **With change**. On beat 18 a glide replaced a brake. The distance from the center fell from 47.7 to 33.3. The flower has a radius of 34.
+1. Choose **Watch the rescue**. Pip passed two commands from the lesson to Lumi. Beat 17 was already **Aim**. On beat 18, **Glide** replaced **Level**. Glide kept Lumi climbing while Level slowed the climb. Switch between **Without** and **With change**. The distance from the flower’s center fell from 47.7 to 33.3, just inside the radius of 34. This saved one flight. Lumi had already landed 23 times.
 2. **Inspect flight 274** and select beat 18 to trace the command to flight 1. Try another command, or teach a new version. The flight recorder also includes every failure. On the results page, **Fly all 1,000** overlays the ten generations as one replay.
 3. Choose **Drop a rock**. Place it on the winning route and release the flock. Practice and then restore the original garden to compare. You can position the rock with arrow keys while the sky has focus.
 4. **Run the relay**. The light has to cross three gardens in order. Each carrier can fly once. Check the table to see why a single versatile flyer cannot solve the relay alone. Test the same course with a teammate resting, or switch off sharing under **Team**.
@@ -30,11 +30,13 @@ For keyboard play, focus the sky and press Enter for a sample. Use Space to paus
 
 Two trips need pollen. The launcher sees the same wind strength twice. Can it pick a flyer for both trips? Open [the challenge](http://127.0.0.1:8787/grove#windsock) or choose **Try the broken windsock with a sample flock** below the garden. You can also take your own flock into the challenge from Results with at least two active flyers.
 
-Choose a flyer and scrub both trips together. The flight log shows what every available route did on each trip. Repair the sensor by choosing a flyer for rising air and one for sinking air. Predict how your rule will do in eight other gardens before testing it. Then double the steady wind. The local gusts, terrain and routes stay fixed within each comparison.
+Choose a flyer and scrub both trips together. The flight log shows what every available route did on each trip. Once the windsock shows direction, choose a flyer for rising air and one for sinking air. Predict how your rule will do in eight other gardens before testing it. Then double the steady wind. The local gusts, terrain and routes stay fixed within each comparison. Revising a rule keeps the current log in view and replays that test. A flock you train yourself may already have one route that works both ways, or none that can land.
 
 The log gives three limits for these trips. The best single flyer has the highest row total. The best rule using direction adds the highest value in each column. The last count includes each trip where at least one flyer could land. Computing that last number requires seeing all the outcomes. The launcher cannot see them.
 
-Give one flyer 1,000 solo practice flights in strong wind on the **original training map**. Only that flyer’s saved route and moves go into practice. Try keeping the old route, replacing it everywhere or switching only in strong wind. These are comparisons on the same 32 trips you just saw. The pair uses garden 6 (7 if you trained on 6). The other eight use seeds 1200000000 through 1200000007. None of those eight enter training or the separate 24-sky test.
+Give one flyer 1,000 solo practice flights in strong wind on the **original training map**. Only that flyer’s saved route and moves go into practice. Replay the old and new routes at home under both wind strengths. The windsock now supplies direction and strength. In the direction you practiced, try keeping the old route, replacing it at both strengths or switching only in strong wind. The other direction always keeps its route, even when the same flyer handles both.
+
+The three plans replay the same 32 trips you just saw. The pair uses garden 6 (7 if you trained on 6). The other eight use seeds 1200000000 through 1200000007. None of those eight enter training or the separate 24-sky test. Once you’ve inspected the results, use fresh gardens for an independent check.
 
 **Save rule** exports a JavaScript module that chooses the pilot by wind direction. **Save my flight plan** also includes the exact 24 commands for each of the four wind readings. To replay your plan, put the downloaded file in the repository root and run this example with Node. Negative numbers mean rising air. Magnitude 2 means strong wind.
 

@@ -7,7 +7,7 @@
   const E = node ? require("./grove-evolve.js") : globalThis.GroveEvolve;
   const valid = p => Number.isInteger(p) && p >= 0 && p < F.pilots.length;
 
-  function trials(run, set = "pair") {
+  function trials(run, set = "pair", drill = null) {
     if (!["pair", "check", "storm"].includes(set)) throw new RangeError("Unknown wind test");
     const {index, seed, custom} = run.world;
     const seeds = set === "pair" ? [seed === 6 ? 7 : 6] : Array.from({length:8}, (_,i) => 1200000000 + i);
@@ -16,7 +16,11 @@
     return seeds.flatMap(n => [-strength, strength].map(breeze => {
       const base = F.world(index, n, breeze);
       const world = custom ? L.obstacle(base, custom.x, custom.y, custom.r) : base;
-      return {world, direction:breeze < 0 ? "up" : "down", flights:L.challenge(run, world)};
+      const direction = breeze < 0 ? "up" : "down";
+      // A flyer may cover both directions. Practice replaces just the chosen one.
+      const crew = drill?.direction === direction ? {champions:run.champions.map(c =>
+        c.pilot === drill.pilot ? drill.replacement : c)} : run;
+      return {world, direction, flights:L.challenge(crew, world)};
     }));
   }
 
@@ -80,9 +84,15 @@
     const solo = L.train({world, seed:run.options.seed, active:[pilot], share:false,
       prior:brains.filter(b => b.pilot === pilot)});
     const replacement = solo.winner;
-    const changed = {world:run.world, champions:run.champions.map(c => c.pilot === pilot ? replacement : c)};
-    const light = trials(changed,"check"), strong = trials(changed,"storm");
-    return {pilot, direction, world, replacement, landings:solo.generations.map(g => g.landed),
+    const drill = {pilot, direction, world, replacement};
+    const light = trials(run,"check",drill), strong = trials(run,"storm",drill);
+    // Inspect old and new commands together on the training map before choosing
+    // a plan. No new-route result from a test garden is shown during this step.
+    const home = [world.breeze/2,world.breeze].map(wind => {
+      const comparison = {...world, breeze:wind};
+      return {world:comparison, flights:L.challenge({champions:[L.champion(run,pilot),replacement]},comparison)};
+    });
+    return {...drill, home, landings:solo.generations.map(g => g.landed),
       light, strong, lightScore:score(light,rule), strongScore:score(strong,rule)};
   }
 
@@ -93,14 +103,15 @@
     const prefix = asModule(rule);
     const original = L.transfer(run);
     const next = E.validateBrain({...drill.replacement,skills:[]});
-    if (![rule.up, rule.down].includes(next.pilot)) throw new RangeError("Unexpected replacement");
+    if (!["up","down"].includes(drill.direction) || rule[drill.direction] !== next.pilot)
+      throw new RangeError("Unexpected replacement");
     const data = {};
     for (const wind of [-2,-1,1,2]) {
-      const pilot = wind < 0 ? rule.up : rule.down;
+      const direction = wind < 0 ? "up" : "down", pilot = rule[direction];
       const prior = original.find(b => b.pilot === pilot);
       if (!prior) throw new RangeError("Invalid pilot roster");
       const use = rollout === "always" || (rollout === "strong" && Math.abs(wind) === 2);
-      data[wind] = use && next.pilot === pilot ? next.genes : prior.genes;
+      data[wind] = use && drill.direction === direction ? next.genes : prior.genes;
     }
     return prefix + [
       "// Negative wind rises. Positive wind sinks. Magnitude 2 is strong.",

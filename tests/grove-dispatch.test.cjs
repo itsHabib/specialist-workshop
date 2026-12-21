@@ -123,3 +123,42 @@ test("one solo practice stays on the original map and the exported plans reprodu
   assert.throws(()=>D.practice(partial,{up:0,down:1},"up"));
   for(const r of second.strong)assert.deepEqual(r.flights.find(f=>f.pilot===1).genes,L.champion(partial,1).genes);
 });
+
+test("training one direction never erases the same flyer's route in the opposite wind", async () => {
+  for (const direction of ["down","up"]) {
+    const choice = {up:1,down:1};
+    const drill = D.practice(run,choice,direction);
+    const before = L.champion(run,1);
+    if(direction==="down") {
+      assert.equal(drill.strongScore.landed,11);
+      assert.equal(drill.strongScore.byPilot.find(r=>r.pilot===1).up,6);
+      assert.equal(drill.strongScore.byPilot.find(r=>r.pilot===1).down,5);
+    }
+    for (const mode of ["keep","always","strong"]) {
+      const source = D.planModule(run,choice,drill,mode);
+      const program = await import("data:text/javascript;base64,"+Buffer.from(source).toString("base64"));
+      for (const row of [...drill.light, ...drill.strong]) {
+        const w = row.world;
+        const trained = row.direction===direction;
+        const candidate = row.flights.find(c=>c.pilot===1);
+        assert.deepEqual(candidate.genes,trained?drill.replacement.genes:before.genes);
+        const {pilot,genes} = program.decide(w.breeze);
+        const active = mode==="always" || (mode==="strong" && Math.abs(w.breeze)===2);
+        assert.equal(pilot,1);
+        assert.deepEqual(genes,active?candidate.genes:before.genes);
+        assert.deepEqual(F.fly(w,pilot,genes),active?candidate.result:F.fly(w,1,before.genes));
+      }
+    }
+  }
+});
+
+test("the practice preview replays the original terrain with the two real programs", () => {
+  const drill = D.practice(run,rule,"down");
+  assert.deepEqual(drill.home.map(r=>r.flights.map(c=>c.result.stop)),[["landed","miss"],["miss","landed"]]);
+  drill.home.forEach(({world,flights},i)=>{
+    assert.deepEqual(world,F.world(0,1,i+1));
+    assert.deepEqual(flights.map(c=>c.genes),[L.champion(run,2).genes,drill.replacement.genes]);
+    for (const c of flights) assert.deepEqual(c.result,F.fly(world,c.pilot,c.genes));
+  });
+  assert.throws(()=>D.planModule(run,rule,{...drill,direction:"up"},"strong"));
+});

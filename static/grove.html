@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7f7ee">
+  <title>Grove · Specialist Workshop</title>
+  <link rel="icon" href="/static/grove.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/static/grove.css">
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="signature">
+        <svg class="emblem" viewBox="0 0 48 48" aria-hidden="true">
+          <path fill="#16765a" d="M23 43C17 32 20 11 44 7c1 19-11 28-19 29l2 7Z"/>
+          <path fill="#95bf55" d="M20 33C5 30 2 16 4 11c15 0 19 10 16 22Z"/>
+          <path d="M23 43Q20 31 35 18M21 37l-9-16" stroke-width="2.6" stroke-linecap="round" stroke="#f7f7ee" fill="none"/>
+          <path fill="#e8942e" d="M22 1q0 8 7 8-7 1-7 8-1-7-8-8 7 0 8-8"/>
+        </svg>
+        <h1>Grove</h1>
+        <span class="by">Specialist Workshop</span>
+      </div>
+      <nav aria-label="Grove">
+        <button data-do="import" title="Open a saved brain or experiment" aria-label="Open a saved brain or experiment"><span data-icon="open"></span><span class="hide-phone">Open file</span></button>
+        <button data-do="guide" aria-label="Field guide" title="Field guide"><span data-icon="book"></span><span class="hide-phone">Field guide</span></button>
+        <button id="sound" class="circle" data-do="sound" title="Turn sound on" aria-label="Turn sound on" aria-pressed="false"><span data-icon="quiet"></span></button>
+      </nav>
+    </header>
+    <main id="garden">
+      <section class="play" aria-label="Flight garden">
+        <div class="stage" id="stage">
+          <canvas width="1000" height="600" tabindex="0" id="sky" aria-label="Flight garden" aria-describedby="skyHelp"></canvas>
+          <div class="skyTop">
+            <div id="place" class="glass"></div>
+            <div class="weather">
+              <button class="glass" id="wind" data-do="weather"></button>
+              <button class="glass" data-do="bounds" id="bounds" aria-pressed="false" title="Show flight boundaries" aria-label="Show flight boundaries"><span data-icon="target"></span></button>
+            </div>
+          </div>
+          <div class="skyBottom"><div id="skyNote"></div></div>
+        </div>
+        <div id="deck"></div>
+        <div id="skyHelp" class="sr"></div>
+      </section>
+      <section id="panel" class="panel" aria-label="Flight controls"></section>
+      <section id="below" class="below" aria-label="Flight details"></section>
+    </main>
+    <main id="windLab" class="windLab" aria-label="The broken windsock" hidden></main>
+    <footer><span id="stamp"></span><button data-do="guide">How the flock learns <span data-icon="arrow"></span></button></footer>
+  </div>
+  <input type="file" id="file" accept=".json,application/json" hidden>
+  <dialog id="sheet" aria-labelledby="sheetTitle">
+    <button class="circle close" data-do="close" title="Close" aria-label="Close"><span data-icon="close"></span></button>
+    <div id="sheetBody"></div>
+  </dialog>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <div id="live" class="sr" role="status" aria-live="polite"></div>
+  <noscript>Enable JavaScript to draw a route and run the local flight experiment.</noscript>
+  <script src="/static/grove-flight.js"></script>
+  <script src="/static/grove-evolve.js"></script>
+  <script src="/static/grove-lab.js"></script>
+  <script src="/static/grove-dispatch.js"></script>
+  <script src="/static/grove-art.js"></script>
+  <script src="/static/grove-stage.js"></script>
+  <script src="/static/grove-wind.js"></script>
+  <script src="/static/grove.js"></script>
+</body>
+</html>

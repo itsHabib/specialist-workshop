@@ -21,7 +21,7 @@ Reference modules: `workshop/pairwise_coldstart.py` (`PairwiseColdStartEngine`, 
 
 Sample every candidate card from plausible structural archetypes (`CandidateStrategyProposer` / `CandidateCard`), never random noise:
 1. **Rounds 1–8 — Space-Filling Archetypes:** Span major structural families across 2–3 representative contexts (e.g., batched schedule vs. staggered dispatch; local retry vs. cross-region failover; immediate escalation vs. staged triage).
-2. **Rounds 9–20 — Controlled 1-Factor Twins:** Hold `>= 75%–80%` of the card fixed and flip **one** lever between Card A and Card B (e.g., identical route and capacity, *strict FIFO queue* vs. *deadline-weighted priority*; or *concurrency cap 4* vs. *concurrency cap 8*) to eliminate feature confounding.
+2. **Rounds 9–20 — Controlled Twins (one factor at a time):** Hold `>= 75%–80%` of the card fixed and flip **one** lever between Card A and Card B (e.g., identical route and capacity, *strict FIFO queue* vs. *deadline-weighted priority*; or *concurrency cap 4* vs. *concurrency cap 8*) to eliminate feature confounding.
 3. **Rounds 21–30 — Active Uncertainty & Tie-Break Probing:** Fit a fast live Bradley-Terry or shallow GBDT scorer after Round 20 and probe high-uncertainty pairs where two preferred attributes pull in opposite directions.
 
 ## 3. Zero-Friction 4-Action UI Contract (`<= 8s` per Pair)

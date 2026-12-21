@@ -222,11 +222,7 @@ def analyze(stream, max_bundle=2):
         if "2" in c_opt and c_opt["2"][0] > 0:
             cohort_size2_optimal.append(c_opt["2"][1])
 
-    diverges = any(
-        left.isdisjoint(right)
-        for idx, left in enumerate(cohort_size2_optimal)
-        for right in cohort_size2_optimal[idx + 1 :]
-    )
+    diverges = len(cohort_size2_optimal) >= 2 and not bool(set.intersection(*cohort_size2_optimal))
     probe = _select_next_test(blocked_now, unresolved_now, best_by_size, keystones, diverges)
     return dict(
         requests=len(seen),
@@ -249,26 +245,28 @@ def main():
         help="request,cohort,blockers,ungraded with ;-separated tokens (use - for stdin)",
     )
     parser.add_argument("--demo", action="store_true")
+    parser.add_argument("--demo-clean", action="store_true", help="Alias for --demo (exits 0)")
     parser.add_argument("--json", action="store_true")
     parser.add_argument("--max-bundle", type=int, default=2)
     args = parser.parse_args()
-    if args.demo == (args.csv is not None):
-        parser.error("supply either --demo or a CSV file")
+    is_demo = bool(args.demo or args.demo_clean)
+    if sum([args.demo, args.demo_clean, args.csv is not None]) != 1:
+        parser.error("supply either --demo, --demo-clean, or a CSV file")
     try:
-        if args.demo:
+        if is_demo:
             result = analyze(io.StringIO(DEMO), max_bundle=args.max_bundle)
         elif args.csv == "-":
             result = analyze(sys.stdin, max_bundle=args.max_bundle)
         else:
             with open(args.csv, encoding="utf-8-sig", newline="") as stream:
                 result = analyze(stream, max_bundle=args.max_bundle)
-    except (OSError, csv.Error, ValueError) as error:
+    except (OSError, UnicodeDecodeError, RecursionError, csv.Error, ValueError) as error:
         parser.error(str(error))
-    result["synthetic"] = args.demo
+    result["synthetic"] = is_demo
     if args.json:
         print(json.dumps(result, indent=2))
         return
-    print("Synthetic example" if args.demo else "Saved observations")
+    print("Synthetic example" if is_demo else "Saved observations")
     print(
         f"{result['covered_now']}/{result['requests']} covered now, "
         f"{result['blocked_now']} blocked, {result['unresolved_now']} unresolved."

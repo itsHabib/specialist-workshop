@@ -1,0 +1,4 @@
+interface:
+  display_name: "Pairwise Cold-Start Interview"
+  short_description: "Bootstrap guards and rankers via 5-minute pairwise card choices"
+  default_prompt: "Use $pairwise-coldstart-interview to design a 25-30 round pairwise comparison interview or audit interview_events.jsonl into Day-1 guards and rankers."

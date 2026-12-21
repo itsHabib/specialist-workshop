@@ -18,7 +18,7 @@ Read `README.md`, `docs/DESIGN.md`, and `docs/AGENT-ADOPTION.md`. This is a loca
 - **Interactive Proof & Evaporation Studio (`workshop/studio_export.py`, `/studio`):**
   Open `http://127.0.0.1:8787/studio` when running `uvicorn workshop.app:app`, or export a single zero-server offline HTML file via `python3 -m workshop studio --out studio.html`.
 - **Choose the next falsifiable experiment or build a custom lab:**
-  Follow [`skills/next-experiment/SKILL.md`](skills/next-experiment/SKILL.md) when a metric stalls, [`skills/contract-lock-harness/SKILL.md`](skills/contract-lock-harness/SKILL.md) to seal two-key contracts before dispatching builders, and [`skills/craft-lab/SKILL.md`](skills/craft-lab/SKILL.md) (`python3 -m decision_workshop lab init --help`) for case-by-case interactive labs.
+  Follow [`skills/next-experiment/SKILL.md`](skills/next-experiment/SKILL.md) when a metric stalls, [`skills/policy-xray/SKILL.md`](skills/policy-xray/SKILL.md) for zero-dependency AST X-Ray and pipeline ceiling gates, [`skills/contract-lock-harness/SKILL.md`](skills/contract-lock-harness/SKILL.md) to seal two-key contracts before dispatching builders, and [`skills/craft-lab/SKILL.md`](skills/craft-lab/SKILL.md) (`python3 -m decision_workshop lab init --help`) for case-by-case interactive labs.
 
 ## Non-Negotiable Invariants
 

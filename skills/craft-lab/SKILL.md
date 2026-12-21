@@ -1,5 +1,7 @@
 ---
 name: craft-lab
+argument-hint: "[evidence JSON, comparison CSV, or policy target]"
+user_invocable: true
 description: Choose a goal and build, improve or review an interactive lab, experiment replay or research visualization. Use when someone needs to manipulate a case, diagnose a surprising result or compare alternatives on evidence. For choosing what to test next, use next-experiment when available.
 ---
 
@@ -37,11 +39,12 @@ Adapt the interaction to the material. Use [small interface improvements](refere
 
 ## Optional local rendering
 
-Use the host project's UI or a standalone page. With a repeatable choice and measured alternatives, start an empty project with `python -m decision_workshop lab init --help`. The goal becomes the question readers see. A one-off experiment can use its own evaluator. In a Workshop checkout with the lab command, try the demo or render a compatible evidence file to standalone HTML. Choose fresh output paths and keep local evidence private.
+Use the host project's UI or a standalone page. With a repeatable choice and measured alternatives, start an empty project with `python -m decision_workshop lab init --help`. The goal becomes the question readers see. A one-off experiment can use its own evaluator. In a Workshop checkout with the lab command, try the demo or render a compatible evidence file to standalone HTML, or export the offline studio (`workshop.studio_export.export_standalone_studio`) for interactive Policy X-Ray, Pipeline Ceiling, Proof Bundle, and `@evaporate` Occam-ladder studios. Choose fresh output paths and keep local evidence private.
 
 ```sh
 python -m decision_workshop lab demo --out lab-demo
 python -m decision_workshop lab render evidence.json --out lab.html
+python3 -m workshop studio --out studio.html
 ```
 
 ## Check the experience
@@ -62,3 +65,10 @@ To test what an example teaches, give a fresh agent the finished page and one di
 Change one detail within a related group while holding each input identical across options. Move an event just before, onto and just beyond a boundary. Include a true absence, an event the detector could miss and a missing record. Check the answer independently. If a conclusion changes with a harmless change of sampling, show both readings and leave unsupported decisions open.
 
 Try `python3 -m decision_workshop lab compare --stress-example --out alert-lab` in Workshop. Inspect both a gain and a regression from one group and use **Save both**. For another subject, preserve the two small examples and the full observations. Label which inputs the agent saw before making the change. Check any repair against fresh groups.
+
+## No-shell / prose-only fallback
+
+When running without shell execution:
+1. Design a self-contained single-file HTML artifact (or structured Markdown walkthrough when only text is requested) built around one decisive case: **Orient -> Predict (answer hidden from headings, styles, and ARIA labels until reveal) -> Inspect -> Change one variable -> Decide**.
+2. Compute paired gains, regressions, and unknowns directly from the provided observations, labeling replay, simulation, and missing records (`null`) explicitly without inventing outcomes.
+3. Verify keyboard navigation, mobile legibility, and a plausible wrong prediction by hand trace before handing back the artifact.

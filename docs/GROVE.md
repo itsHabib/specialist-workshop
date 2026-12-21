@@ -61,3 +61,5 @@ python3 -m pytest -q tests/test_grove.py
 ```
 
 The simulation, learner, analysis and illustration are separate scripts in `static/grove-*.js`. The browser and the command line use the same flight, learning and analysis code.
+
+For the optional end-to-end checks, make Playwright and its browser engines available to Node. Run `node scripts/grove-browser.cjs Grove.html` and repeat with `--webkit`. To use a local Chrome installation, set `GROVE_CHROME_CHANNEL=chrome`. The script can also take `http://127.0.0.1:8787/grove` in place of the file.

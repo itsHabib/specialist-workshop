@@ -147,8 +147,9 @@
     trace(c,r.path,"#154744",3.1,.4,[1,10]);
     trace(c,r.path,"#fffdf4",9,.95,[],p);
     trace(c,r.path,color,4.6,.99,[],p);
-    if(highlight && highlight[0]<r.path.length-1){
-      const a=highlight[0], b=min(highlight[1],r.path.length-1);
+    for(const a of highlight||[]){
+      if(a>=r.path.length-1)continue;
+      const b=a+1;
       trace(c,r.path,"#173d36",11,.97,[],null,a,b);
       trace(c,r.path,"#fcdf60",6,1,[],null,a,b);
       for(let i=a;i<=b;i++){

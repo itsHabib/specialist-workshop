@@ -164,9 +164,9 @@
     $("stamp").innerHTML=icon("leaf")+"Local simulation · Seed "+w.seed;
     $("live").textContent=announcement;
   }
-  function teamRow(i,action,subtitle,right,state="") {
+  function teamRow(i,action,subtitle,right,state="",value=i) {
     const attr=state===""?"":'aria-pressed="'+state+'"';
-    return btn(action,face(i)+'<span class="grow"><b>'+names[i]+'</b><small>'+subtitle+"</small></span>"+right,"","",i,attr);
+    return btn(action,face(i)+'<span class="grow"><b>'+names[i]+'</b><small>'+subtitle+"</small></span>"+right,"","",value,attr);
   }
   function gardens() {
     return grid(A.gardens.map(({name},i)=>btn("garden",'<canvas width="340" height="204" data-garden="'+i+'" aria-hidden="true"></canvas><span>'+name+'<small>'+["One rock","Crosswinds","Tight turns","Split paths"][i]+"</small></span>","","garden",i,'aria-pressed="'+(i===world.index)+'"')).join(""),"gardens");
@@ -187,7 +187,7 @@
       btn("forget","Start fresh","","text"):
       btn("sample","Try a sample route","route","primary")+btn("alone",hasCrew()?"Let them explore on their own":"Explore without a lesson","","text");
     show("ready",{world,hint:true,lead},intro+crew+grid(actions,"stack actions"),gardens(),
-      note("Draw a route or tap the sky","edit"),"",names[lead]+" is ready. "+readyHelp);
+      note("Draw a path or tap to fly via that spot","edit"),"",names[lead]+" is ready. "+readyHelp);
   }
 
   // Playback deals in simulated seconds, independent of the speed of the device.
@@ -213,6 +213,7 @@
   }
   function pause(value) {
     if(!timer)return;
+    if(!value)scene.manualBeat=null;
     timer.playing=!value;
     updatePlayer(true);dirty=true;
   }
@@ -280,24 +281,24 @@
   function lesson() {
     const pupil=run.lesson;
     const intro=title("The demonstration","edit",names[pupil.pilot]+" goes first.",
-      "Your line becomes 24 flight commands. Momentum and gusts decide where "+names[pupil.pilot]+" lands.");
+      "The lesson gives "+names[pupil.pilot]+" 24 flight commands. Momentum and gusts affect each turn.");
     const side=intro+grid(face(pupil.pilot,"big")+grid('<h3>'+names[pupil.pilot]+'</h3><small>'+F.pilots[pupil.pilot].trait+'</small>',"group"),"row")+
       '<p>Next, the flock will try ten generations of 100 flights. Tap a flyer to follow one attempt.</p>'+
       btn("finish","Skip to results","skip","secondary");
     show("lesson",{world,hero:pupil,stroke:lessonStroke},side,playback(),note("Your lesson","edit"),"","Flying your demonstration.");
     start(1.95,()=>wave(0),0,true);
   }
-  function flightTable(index,action) {
+  function flightTable(index) {
     const g=run.generations[index], stats=active.map(i=>{
       const rows=g.candidates.filter(t=>t.pilot===i),n=rows.filter(t=>t.result.success).length;
-      return teamRow(i,action,n+" of "+rows.length+" landed",action==="best"&&g.best.pilot===i?tag("Leader","gold"):icon("next"));
+      return teamRow(i,"inspect",n+" of "+rows.length+" landed",g.best.pilot===i?tag("Leader","gold"):icon("next"),"",L.best(rows).id);
     }).join("");
     return grid(stats,"roster");
   }
   function wave(index,play=true,through=index) {
     const g=run.generations[index];
+    through=Math.max(through,index);
     round=index;
-    const best=g.best;
     const moves=L.newMoves(run,index).length;
     const learned=run.exchanges.filter(c=>c.generation<=index);
     const recent=learned.at(-1);
@@ -305,7 +306,7 @@
       "Each flyer explores. The strongest flights become parents for the next generation.":
       "The flock is changing commands and testing the results against earlier flights.";
     const side=title("Flight "+format(index*100+1)+" – "+format((index+1)*100),"layers",roundName(index)+".",explain)+
-      grid(head("This generation",tag(g.landed+" landed"))+flightTable(index,"best"),"team")+
+      grid(head("This generation",tag(g.landed+" landed"))+flightTable(index),"team")+
       '<div class="row">'+tag(moves+" new moves")+(hasCrew()&&share?tag(learned.length+" helpful trades"):"")+'</div>'+
       grid(btn("catalog","Inspect a flight","grid","secondary")+btn("finish","Results","skip","primary"),"pair");
     show("wave",{world,wave:g.candidates},side,playback("",true)+chart(through,index),note("Tap any flyer to inspect","target"),"",
@@ -352,7 +353,7 @@
         (c.id===w.id?tag("Leader","gold"):"")+icon("next"))).join(""),"roster"),"team");
     const side=resultCard(a,b,w)+
       (example?btn("story","<span>"+callout(example)+"<small>Watch the "+(example.result.success&&!L.contrast(run,example).before.result.success?"rescue":"change")+"</small></span>"+icon("next"),"play","discovery",0):"")+
-      crew+grid(btn("save","Save brain","download","secondary")+btn("new","Fly again","replay","primary"),"pair");
+      crew+grid(btn("save","Save brain","download","secondary")+btn("new","What’s next?","arrow","primary"),"pair");
     const deck=playback(btn("thousand","Fly all 1,000","spark","mini secondary"))+chart(9);
     const tail=(dormant?recoveryNote():"")+experiments()+grid(
       btn("moves",run.skills.length+" moves in the library","layers","text")+
@@ -395,7 +396,9 @@
     const info=(trial,label)=>grid('<span class="grow"><strong>'+label+'</strong><small>'+
       (["rock","edge"].includes(trial.result.stop)?trial.result.time.toFixed(2)+"s flown":trial.result.gap.toFixed(1)+" from center")+
       ' · '+score(trial.result)+' pts</small></span>'+resultTag(trial.result),"resultline");
-    const control=grid(info(q.before,"Without the change")+info(c,"With the change"),"stack noteBox");
+    const radius=[q.before,c].some(v=>v.result.stop==="miss")?
+      "<small>Land within "+world.radius+" of the flower’s center.</small>":"";
+    const control=grid(info(q.before,"Without the change")+info(c,"With the change")+radius,"stack noteBox");
     const detail=grid(q.changed.map(i=>grid('<b>Beat '+(i+1)+'</b><span>'+F.verbs[q.before.genes[i]]+' '+icon("arrow")+' '+F.verbs[c.genes[i]]+'</span>','diff')).join(""),"diffList");
     const donor=c.teacher!==null && c.parents.find(id=>L.find(run,id).pilot===c.teacher);
     const extra=grid(head("Changed commands",tag("Flight "+format(idNum(c))))+detail+
@@ -407,7 +410,7 @@
       btn("story","","next","circle",storyIndex+1,'aria-label="Next discovery"'),"between");
     const side=back()+title(roundName(c.generation), "spark",heading,describeChange(q))+control+
       switcher("undo",["Without","With change"],after?1:0)+btn("inspect","Inspect flight "+format(idNum(c)),"target","primary",c.id)+nav;
-    show("story",{world,hero,ghost,highlight:[q.changed[0],q.changed.at(-1)+1]},side,playback()+keys,
+    show("story",{world,hero,ghost,highlight:q.changed},side,playback()+keys,
       note((after?"With":"Without")+" · "+stops[hero.result.stop],"route"),extra,heading);
     start(.97);snap();
   }
@@ -446,14 +449,27 @@
 
   function highlightBeat() {
     if(!$("beatsNow"))return;
-    const time=scene.sec, c=scene.hero;
-    const idx=GroveStage.at(c.result,time).step-1;
+    const c=scene.hero;
+    const idx=scene.manualBeat??GroveStage.at(c.result,scene.sec).step-1;
+    if(scene.beat===idx && scene.beatPlaying===timer.playing)return;
+    scene.beat=idx;scene.beatPlaying=timer.playing;
     const old=controls.querySelector(".beat.now");
     const current=controls.querySelector('.beat[data-v="'+idx+'"]');
     if(old!==current){
       if(old)old.classList.remove("now");
       if(current)current.classList.add("now");
-      $("beatsNow").textContent="Beat "+(idx+1)+" · "+F.verbs[c.genes[idx]];
+    }
+    const state=idx>=c.result.path.length-1?" · Unreached":idx>=L.completed(c)?" · Interrupted":"";
+    $("beatsNow").textContent="Beat "+(idx+1)+" · "+F.verbs[c.genes[idx]]+state;
+    if(timer.playing){
+      scene.highlight=scene.changes;
+      if($("beatInfo").children.length)$("beatInfo").textContent="Choose a beat below the sky to trace or change it.";
+    }else {
+      scene.highlight=[idx];
+      const o=scene.origins[idx];
+      const origin=o.source==="demo"?"Your lesson":o.source==="prior"?"From memory":names[o.pilot]+(o.source==="explore"?" explored":" changed this beat");
+      const link=o.id && o.id!==c.id?btn("parent","Flight "+format(idNum(L.find(run,o.id))),"thread","text",o.id):"";
+      $("beatInfo").innerHTML="<div>"+origin+" "+link+'</div>'+btn("edit","Try another command","edit","text",idx);
     }
   }
   function inspectionFooter(c) {
@@ -465,7 +481,7 @@
     const learned=run.skills.filter(s=>s.candidateId===c.id);
     const copies=run.list.filter(other=>other.parents.includes(c.id));
     const births=copies.length?btn("children","See "+copies.length+" direct "+(copies.length===1?"descendant":"descendants"),"thread","text",c.id):"";
-    const summary='<p>'+sourceText(c)+". "+inherited+" completed "+(inherited===1?"command traces":"commands trace")+" back to your lesson.</p>";
+    const summary='<p>'+sourceText(c)+"."+(run.lesson?" "+inherited+" completed "+(inherited===1?"command traces":"commands trace")+" back to your lesson.":"")+"</p>";
     return grid(grid(head("Flight history")+summary+births+parentLinks(c),"stack")+
       grid(head("Moves",btn("moves","Full library","layers","text"))+
         (used.length||learned.length?used.join("")+learned.map(s=>moveLink(s,"Discovered here")).join(""):'<p>No recorded move was inserted or discovered on this flight.</p>'),"stack"),"paper columns");
@@ -483,23 +499,18 @@
       headline+details+grid('<h3 id="beatsNow">Beat 1</h3><div id="beatInfo" aria-live="polite">Choose a beat below the sky to trace or change it.</div>',"stack noteBox")+
       (parent?grid(key("Parent","dash")+key("Flight "+format(idNum(c)),"",c.pilot),"row keyRow"):"")+
       grid(btn("catalog","All flights","grid","secondary","all")+btn("save","Save brain","download","primary"),"pair");
-    show("inspect",{world,hero:c,ghost:parent,highlight:c.span?[c.start,c.start+c.span]:null},side,
+    const changes=parent?c.genes.flatMap((n,i)=>n===parent.genes[i]?[]:[i]):[];
+    show("inspect",{world,hero:c,ghost:parent,changes,origins:L.origins(run,c)},side,
       playback()+commands(c),note(names[c.pilot]+" · "+stops[c.result.stop],"route"),inspectionFooter(c),names[c.pilot]+". "+sourceText(c)+". "+stops[c.result.stop]);
     start(1,null,0,autoplay);
     snap();
   }
   function beat(i) {
-    const c=selected, o=L.origins(run,c)[i];
+    const c=selected;
     const reached=i<c.result.path.length-1;
     scene.sec=reached?(c.result.times[i]+c.result.times[i+1])/2:c.result.time;
+    scene.manualBeat=i;
     pause(true);
-    scene.highlight=[i,i+1];
-    const origin=(o.source==="demo"?"Your lesson":o.source==="prior"?"From memory":names[o.pilot]+(o.source==="explore"?" explored":" changed this beat"));
-    $("beatsNow").textContent="Beat "+(i+1)+" · "+F.verbs[c.genes[i]]+(reached?"":" · Unreached");
-    const link=o.id && o.id!==c.id?btn("parent","Flight "+format(idNum(L.find(run,o.id))),"thread","text",o.id):"";
-    $("beatInfo").innerHTML="<div>"+origin+" "+link+'</div>'+btn("edit","Try another command","edit","text",i);
-    for(const el of controls.querySelectorAll(".beat"))el.classList.toggle("now",+el.dataset.v===i);
-    dirty=true;
   }
   function up() {
     if(inspected.path.length)return inspect(inspected.path.pop(),false);
@@ -521,7 +532,8 @@
     const nav=grid(btn("edit","","prev","circle",Math.max(0,index-1),'aria-label="Previous beat"'+(index===0?' disabled':''))+
       '<h3>Beat '+(index+1)+' of 24</h3>'+btn("edit","","next","circle",Math.min(23,index+1),'aria-label="Next beat"'+(index===23?' disabled':'')),"between");
     const side=back("Back to flight","cancelEdit")+h+choices+outcome+btn("adopt","Teach this version","sprout","primary");
-    show("edit",{world,hero:variant,ghost:orig,highlight:[index,index+1]},side,playback()+grid(nav+actionStrip(genes),"stack recorder"),note("One command changed","edit"),"",stops[variant.result.stop]);
+    const changed=command!==orig.genes[index];
+    show("edit",{world,hero:variant,ghost:orig,highlight:changed?[index]:[]},side,playback()+grid(nav+actionStrip(genes),"stack recorder"),note(changed?"One command changed":"Original commands","edit"),"",stops[variant.result.stop]);
     start(1.55);snap();
   }
 
@@ -576,8 +588,8 @@
     const s=L.skill(run,id), c=s.candidateId?L.find(run,s.candidateId):null;
     const borrowed=run.list.filter(t=>t.uses.some(u=>u.id===id));
     const trades=borrowed.filter(t=>t.pilot!==s.owner);
-    const text=c?"At beat "+(s.start+1)+" of flight "+format(idNum(c))+", "+names[c.pilot]+" changed "+s.genes.length+
-      " commands as a group. The score rose by "+s.gain.toFixed(2)+" points against the parent.":
+    const text=c?"At beat "+(s.start+1)+" of flight "+format(idNum(c))+", "+names[c.pilot]+" tried a group of "+s.genes.length+
+      " commands. The score rose by "+s.gain.toFixed(2)+" points against the parent.":
       "This move came in with "+names[s.owner]+". Its discovery flight belongs to an earlier run.";
     const stats=grid(stat(borrowed.length,"Reuses")+stat(trades.length,"By other flyers")+stat(s.genes.length,"Commands"),"metrics");
     const acts=(c?btn("inspect","See the discovery","play","primary",c.id):"")+
@@ -603,9 +615,10 @@
   function weather() {
     const opts=signs.map((name,i)=>'<option value="'+(i-2)+'" '+(i===world.breeze+2?"selected":"")+'>'+name+'</option>').join("");
     const draft=grid('<label for="breeze">Wind across the garden</label><select id="breeze">'+opts+'</select>'+
-      '<small>Chevrons mark local gusts. This wind adds lift or drag everywhere.</small>')+
+      '<small>Chevrons mark local gusts. This wind adds lift or downward force everywhere.</small>')+
       grid('<label for="seed">Garden seed</label>'+grid('<input id="seed" class="grow" type="number" min="1" max="'+seedMax+'" value="'+world.seed+'">'+btn("random","Shuffle","swap","secondary"),"row")+
         '<small>Change the seed to move rocks and gusts. Seed 1 restores the original layout.</small>')+
+      (world.custom?'<label class="row"><input type="checkbox" id="keepRock" checked>Keep my extra rock</label>':"")+
       '<small id="seedError" role="alert"></small>';
     showSheet("Change the sky",draft+(run?"<p>Take the best brains into the new weather. The current replay will close.</p>":"")+
       btn("applyWind",run?"Carry the flock over":"Apply changes","wind","primary"));
@@ -616,17 +629,22 @@
       $("seedError").textContent="Enter a whole number from 1 to "+format(seedMax)+".";return;
     }
     const fresh=F.world(world.index,value,+$("breeze").value);
+    const rock=$("keepRock")?.checked?world.custom:null;
     closeSheet(false);
     if(run)prior=L.transfer(run);
-    world=fresh;seed=value;
+    if(value!==world.seed)seed=value;
+    world=rock?L.obstacle(fresh,rock.x,rock.y,rock.r):fresh;
     ready();snap();
   }
   function again() {
     showSheet("Where next?",
-      '<p>Carry each flyer’s best route and a small library of moves into the next garden, or start over. A new flight replaces this replay.</p>'+
-      btn("transfer","Take the flock onward","arrow","primary")+
+      grid(btn("challenge","Drop a rock in their path","mountain","primary")+
+      (active.length>=3?btn("teamRelay","Try the three-garden relay","flag","secondary"):"")+
+      btn("raceHere","Race "+names[run.winner.pilot],"wind","secondary"))+
+      '<p>Starting a new lesson closes this replay. Going to the next garden carries each flyer’s route and a small library of moves forward.</p>'+
+      grid(btn("transfer","Take the flock onward","arrow","secondary")+
       btn("reset","Draw a new lesson here","edit","secondary")+
-      btn("save","Save a brain first","download","text"));
+      btn("save","Save a brain first","download","text")));
   }
   function introGuide() {
     showSheet("Field guide",'<div class="prose">'+
@@ -730,12 +748,13 @@
   function carrier(c) {
     return c.id?"After practice":c.move?(c.donor===c.pilot?"Own move":names[c.donor]+"’s move")+" · Beat "+(c.start+1):"Saved route";
   }
-  function relayLeg(index,sequence=false,play=!pausedMotion) {
+  function relayLeg(index,sequence=false,play=!pausedMotion,original=false) {
     const {phase,plan,worlds}=relay;
     relay.index=index;
     const {picks,carried}=plan.plan;
-    const w=worlds[index], c=picks[index];
-    const ghost=phase>0&&(c.move||c.id)?plan.scouts[index].find(s=>s.pilot===c.pilot):null;
+    const w=worlds[index], revised=picks[index];
+    const saved=phase>0&&(revised.move||revised.id)?plan.scouts[index].find(s=>s.pilot===revised.pilot):null;
+    const c=original?saved:revised, ghost=original?revised:saved;
     const status=carried===3?"The light made it.":carried===0?"Stopped at the start.":"Stopped at leg "+(carried+1)+".";
     const copy=[
       "Three gardens, one light. Each flyer can carry it once. A planner tries every assignment using their saved routes.",
@@ -744,7 +763,7 @@
     ][phase];
     const crew=grid(picks.map((p,i)=>{
       const label=i>carried?"Scout only":p.result.success?"Landed":"Stopped";
-      return teamRow(p.pilot,"leg",gardenName(worlds[i]),tag(label,i>carried?"gold":p.result.success?"":"bad"),i===index);
+      return teamRow(p.pilot,"leg",gardenName(worlds[i]),tag(label,i>carried?"gold":p.result.success?"":"bad"),i===index,i);
     }).join(""),"roster legs");
     const timeline=grid(["Saved","One move","Practice"].map((label,i)=>{
       const counts=[plan.before,plan.swapped,phase===2?plan.plan:null];
@@ -756,15 +775,15 @@
     const top=grid(back()+btn("lineup","Team","tune","text"),"between");
     const side=top+title("Relay · "+carried+" of 3 legs","flag",status,copy)+timeline+crew+cta;
     const deck=playback(btn("relayReplay","Relay","replay","mini secondary"))+
-      grid(key(carrier(c),"",c.pilot)+(ghost?key("Saved route","dash"):""),"row keyRow");
+      grid(key(carrier(c),"",c.pilot)+(ghost?key(original?"Revised route":"Saved route","dash"):""),"row keyRow");
     const commentary=!c.move?"":'<p>'+names[c.pilot]+" inserted "+c.move.genes.length+" commands from "+
       (c.donor===c.pilot?"their own library":names[c.donor]+"’s library")+" beginning at beat "+(c.start+1)+". "+stops[ghost.result.stop]+" before, "+stops[c.result.stop].toLowerCase()+" after.</p>";
     const action=grid(head(names[c.pilot]+" · Leg "+(index+1),resultTag(c.result))+commentary+
       actionStrip(c.genes)+grid((c.move?btn("move","See move "+(Number(c.move.id.slice(1))+1),"layers","text",c.move.id):"")+
         btn("relaySave","Save this route","download","text")+
-        (ghost?btn("original","Fly the original","play","text"):""),"row actionsLine"),"paper stack");
-    const caption=(index>carried?"Scouting":"Leg "+(index+1))+" · "+names[c.pilot]+" · "+gardenName(w);
-    show("relay",{world:w,hero:c,ghost,spark:index<=carried,highlight:c.move?[c.start,c.start+c.move.genes.length]:null},side,deck,note(caption,"spark"),
+        (ghost?btn("original",original?"Fly the revision":"Fly the original","play","text"):""),"row actionsLine"),"paper stack");
+    const caption=(original?"Original":index>carried?"Scouting":"Leg "+(index+1))+" · "+names[c.pilot]+" · "+gardenName(w);
+    show("relay",{world:w,hero:c,ghost,original,spark:!original&&index<=carried,highlight:c.move?c.move.genes.map((_,i)=>i+c.start):[]},side,deck,note(caption,"spark"),
       grid(action+relayTable(),"stack"),caption+". "+status);
     start(1.45,sequence && index<2 && c.result.success?()=>relayLeg(index+1,true,true):null,0,play);
     snap();
@@ -791,19 +810,10 @@
       btn("replan","Try this team","flag","primary"));
   }
   function original() {
-    const c=relay.plan.plan.picks[relay.index];
-    const orig=relay.plan.scouts[relay.index].find(p=>p.pilot===c.pilot);
-    const showingOriginal=scene.hero===orig;
-    if(showingOriginal)return relayLeg(relay.index,false,true);
-    scene={world:relay.worlds[relay.index],hero:orig,ghost:c};
-    $("skyNote").innerHTML=note("Original · "+stops[orig.result.stop],"play");
-    controls.querySelector(".keyRow").innerHTML=key("Saved route","",c.pilot)+key("Revised","dash");
-    below.querySelector('[data-do="original"]').innerHTML=icon("play")+"Fly the revision";
-    start(1,null,0,true);
-    snap();
+    relayLeg(relay.index,false,true,!scene.original);
   }
   function relaySave() {
-    const c=relay.plan.plan.picks[relay.index];
+    const c=scene.hero;
     const b=c.id?E.brain(c,relay.plan.runs[relay.index].skills,9):{...relay.brains.find(b=>b.pilot===c.pilot),genes:c.genes};
     download("Grove-relay-"+names[c.pilot]+".json",JSON.stringify(L.packet(b),null,2)+"\n");
   }
@@ -1005,7 +1015,7 @@
     draw=null;
     if(scene.drop)return;
     scene.hero=null;scene.stroke=null;dirty=true;
-    $("skyNote").innerHTML=note("Draw a route or tap the sky","edit");
+    $("skyNote").innerHTML=note("Draw a path or tap to fly via that spot","edit");
   }
   sky.addEventListener("lostpointercapture",e=>{if(draw?.id===e.pointerId)abandon()});
   sky.addEventListener("pointercancel",e=>{if(draw?.id===e.pointerId)abandon()});
@@ -1032,6 +1042,7 @@
   });
   controls.addEventListener("input",e=>{
     if(e.target.id==="seek"&&timer){
+      scene.manualBeat=null;
       scene.sec=+e.target.value/1000*timer.end;
       pause(true);
     }
@@ -1053,11 +1064,14 @@
       closeSheet(false);ready();
     },
     lead(v){lead=+v;ready()},
-    garden(v){world=F.world(+v,world.seed,world.breeze);ready();snap()},
+    garden(v){if(world.index!==+v)world=F.world(+v,world.seed,world.breeze);ready();snap()},
     sample:sampleRoute, alone:()=>go(null),trainAgain:()=>go(null),
     ready:()=>{ready();snap()}, preview:v=>preview(v===""?undefined:+v),
     forget(){prior=[];ready()},
     new:again,
+    challenge(){closeSheet(false);place()},
+    teamRelay(){closeSheet(false);relayStart()},
+    raceHere(){closeSheet(false);race()},
     reset(){closeSheet(false);prior=[];ready();snap()},
     transfer(){
       prior=L.transfer(run);
@@ -1065,7 +1079,7 @@
       closeSheet(false);ready();snap();
     },
     speed(){
-      speed=({".5":1,"0.5":1,1:2,2:4,4:.5})[speed];
+      speed=({0.5:1,1:2,2:4,4:.5})[speed];
       $("speed").textContent=speed+"×";
     },
     pause:togglePlayback,finish:()=>{finish(true);snap()},results:resultOrRun,
@@ -1073,11 +1087,11 @@
     round:v=>wave(+v,false,scene.through??9),
     catalog:v=>catalog(v),children:id=>catalog("all",run.list.filter(c=>c.parents.includes(id))),
     uses:id=>catalog("all",run.list.filter(c=>c.uses.some(u=>u.id===id))),
-    best:v=>inspect(L.champion(run,+v,round)),
+    best:v=>inspect(L.champion(run,+v)),
     story:v=>story(+v),undo:v=>story(storyIndex,+v===1),
     inspect(id){closeSheet(false);inspect(L.find(run,id))},
     parent:id=>inspect(L.find(run,id)),up,
-    beat:v=>beat(+v),edit:v=>edit(v===""?GroveStage.at(selected.result,scene.sec).step-1:+v),
+    beat:v=>beat(+v),edit:v=>edit(v===""?scene.beat:+v),
     cmd:v=>edit(revision.index,+v),
     cancelEdit:()=>inspect(selected,false,false),
     adopt(){lead=revision.variant.pilot;go(null,{pilot:lead,genes:revision.variant.genes})},

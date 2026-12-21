@@ -20,7 +20,7 @@
     const run = {...out, world, options, list, winner:best(out.champions)};
     for(const g of run.generations) {
       g.landed = g.candidates.filter(c => c.result.success).length;
-      g.best = best(g.champions);
+      g.best = best(g.candidates);
     }
     run.lesson = list.find(c => c.source === "demo") || null;
     // The local parent was flown on the same course by the same pilot.

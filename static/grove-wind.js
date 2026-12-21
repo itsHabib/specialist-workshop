@@ -242,8 +242,8 @@
       render();
     }
     function intro() {
-      const intro='<p>Deliver pollen to the golden flower twice today. The wind can change direction between trips. The broken windsock only reports “light wind.”</p>'+
-        '<p>Your automatic launcher gets the same reading twice, so it sends the same flyer. Pick one and watch both trips.</p>';
+      const intro='<p>Deliver pollen to the golden flower twice. The wind can reverse, but the broken windsock reports “light wind” both times.</p>'+
+        '<p>With the same reading, the launcher sends the same flyer. Each flyer follows a fixed list of 24 moves. Pick one and watch both trips.</p>';
       return '<div class="windOpening">'+films(pair,null)+
         panel(stepName("solo"),"Who can deliver twice?",intro+pilots(pair[0]))+'</div>';
     }

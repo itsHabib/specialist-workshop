@@ -1,0 +1,22 @@
+---
+name: transfer-coach
+description: Use when an agent has a plausible shortcut but cannot show it works, a good score hides failures, or a weaker model needs to turn a mistake into a reusable check. Requires the Workshop checkout.
+---
+
+# From a wrong answer to a better rule
+
+The user should leave with a working improvement, a case that used to fail, and a clear reason to trust or reject the change. Keep examples local. Run commands from the Workshop root with Python 3.12+.
+
+1. Name the decision, the facts visible at the time, and who can independently say whether the answer is right. Start with the simplest rule. If no independent check exists, show the ambiguity and ask for one separating example.
+2. Before implementing more, predict what happens on an ordinary case and a trap. Try a duplicate for counting, a tie for ranking, an empty group for aggregation, a reordered event for state, or an exact boundary for intervals. Work the answer out separately. If both pass, proceed to normal verification.
+3. If a plausible approach fails, minimize the failure. Run `python3 -m experiments.transfer_lab find "intervals"` with words from your problem or use `list`. Choose one lesson by the assumption it tests. Try it before revealing the repair. Explain where the analogy breaks.
+4. Implement two competing approaches on tiny inputs. Get the machine to enumerate cases and compute answers. Never ask the language model to fill in long answer tables by eye. For competing predictions use `probe` to choose what to label next. For existing labeled runs use `diagnose`. See [formats](../../experiments/transfer_lab/README.md).
+5. If identical visible facts demand different answers, check labels, timing and omitted information before changing the algorithm. If every strategy is contradicted or the pool cannot separate them, say so. A lone survivor still needs an independent challenge.
+6. Freeze the chosen change. Evaluate on a different family held back from development. Compare paired gains, losses, cost and abstentions against the simple rule, including the version without the model. Keep the simpler approach on ties. Do not move a failed test into practice and reuse its original score.
+7. Save one small regression test with the failure, mechanism and limits. Retain a lesson only if it helps on fresh cases. Retire it if an assumption changes. If the user needs to explore the tradeoff, use the existing craft-lab skill.
+
+## First exercise
+
+Two reports agree on 3 of 4 answers. Is the second safe to substitute? Run `python3 -m experiments.transfer_lab demo` and identify who loses a correct result. Then run `python3 -m experiments.transfer_lab select 1`, choose a rule and rerun with `--pick A` or your choice. Inspect the first counterexample. Repeat with `select 9`. Why would stopping at a single survivor be dangerous?
+
+Keep the final handoff short. Show the smallest failure, the tested patch, the exact rerun and one remaining limitation.

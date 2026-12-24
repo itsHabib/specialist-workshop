@@ -1,5 +1,7 @@
 # Specialist Workshop
 
+**[Find a shortcut that fails](experiments/transfer_lab/README.md)** · Two rules score equally. Which one breaks a previously correct decision? Run `python3 -m experiments.transfer_lab` or give your agent the [transfer coach](skills/transfer-coach/SKILL.md).
+
 **[Teach a flock to fly](docs/GROVE.md)** · Draw a route around a rock. Watch 1,000 flights, undo a borrowed move and see which flyers can still land when the wind changes. Open `/grove` on the local app or run `python3 -m workshop grove --out Grove.html` for the offline version.
 
 **[The broken windsock](docs/GROVE.md#the-broken-windsock)** · Pick a flyer for two deliveries, watch both trips at once and decide when a new route should take over. Download your flight plan as runnable JavaScript.

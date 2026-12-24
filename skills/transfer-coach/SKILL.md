@@ -44,3 +44,11 @@ print(finding.status, finding.conflict)  # impossible (0, 1)
 ```
 
 For a repairable row, inspect the closest successful choices. For an impossible row, inspect missing fields or the inclusion-minimal conflicting set, then test one extra action on fresh cases. An unknown result means the replay limit ran out. Keep every row in the denominator. Use `require_reachable(findings)` before fitting to block incomplete or impossible sets. Keep labels, repairs and witnesses out of evaluation prompts.
+
+## Which operation is missing?
+
+A tool can rotate a string. Your agent tried once and failed. Ask it to change xyz into zxy, then into yxzz, with two moves each. Predict which target needs a new operation. Run `python3 -m workshop.operation_repair` to see both witnesses.
+
+The first task takes two rotations. The second needs both a swap and a duplication under the example's rewrite rules. A rewrite like `(2, (1, 0))` reads a two-symbol window and emits the second symbol followed by the first. The action also records where that window starts.
+
+Use [repairs](../../workshop/operation_repair.py) offline with a finite action generator. First allow no additions. If a witness exists, improve search or training. Otherwise generate candidate edits independently of the answer and rerun. Each returned set is sufficient and no strict subset works within the depth bound. Count a repeated operation once. An empty result rules out only the supplied options at that depth. Record SearchLimit as unknown. Replay witnesses independently, freeze the vocabulary, then compare on fresh tasks. Never expose labeled search results during evaluation.

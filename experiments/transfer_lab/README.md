@@ -107,3 +107,13 @@ python3 -m experiments.transfer_lab.forge one-extra "$(mktemp -d)/unsafe.json"
 ```
 
 Expect exit 1 and no file. The request `x` appears in `xyz`, but both `y` and `z` are extra. The original overlap exercise tests implementation consistency. This negative control tests whether evaluation will reject an incomplete hypothesis even when it fits every practice label.
+
+### Learn a missing count
+
+A single symbol in three copies passes. Two adjacent copies in three fail. The original recipe menu could mistake this for a requirement of at least two non-overlapping matches. Try the exact-count hypothesis family instead.
+
+```sh
+python3 -m experiments.transfer_lab.threshold '[["a","aaa",true],["aa","aaa",false]]'
+```
+
+The tool learns three as the count. It needs a label before choosing whether matches can share symbols. Ask the independent checker for the proposed pair, append that labeled triple and repeat. Conflicts return `contradicted`. A unique answer is conditional on the exact-count assumption and the chosen bound (1–6). Challenge it with four copies and a different pattern before trusting it. The recipe name describes this learner's result and is separate from the narrower forge interpreter.

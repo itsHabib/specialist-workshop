@@ -24,3 +24,5 @@ Keep the final handoff short. Show the smallest failure, the tested patch, the e
 ## When no tool fits
 
 Run the [discovery and retirement exercise](../../experiments/transfer_lab/README.md#when-the-menu-has-no-right-answer). Identify which operation the old menu lacked. Compose the smallest bounded alternatives and ask for a case that distinguishes the closest pair. Keep the recipe, counterexample and input limits together. At reuse, get a fresh label under the current rules. If it contradicts the recipe, retire it for that context and demonstrate a replacement. Report tool results separately from what an unaided agent can do.
+
+If every available count rule fails, try the [threshold learner](../../experiments/transfer_lab/README.md#learn-a-missing-count) to separate an unknown count from overlapping matches. Ask for its next label instead of choosing among tied explanations. Test a different pattern and a value just above the inferred count.

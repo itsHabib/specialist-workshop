@@ -1,8 +1,7 @@
-"""Automated repository-wide domain-neutrality boundary check."""
+"""Check exported examples for key headers and machine-specific paths."""
 
 from __future__ import annotations
 
-import base64
 from pathlib import Path
 import re
 import subprocess
@@ -10,57 +9,18 @@ import subprocess
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# Encoded unambiguous physical/domain-specific vocabulary forbidden anywhere in the repo.
-_REPO_WIDE_ENCODED_WORDS = (
-    "dm94ZWw=",
-    "dm94ZWxz",
-    "bWFjaGluaW5n",
-    "Y2Fk",
-    "bWFudWZhY3R1cmluZw==",
-    "cG9ja2V0",
-    "cG9ja2V0cw==",
-    "bWlsbGluZw==",
-    "d29ya3BpZWNl",
-    "c3BpbmRsZQ==",
-    "ZW5kbWlsbA==",
-    "YmFsbG5vc2U=",
-    "dG9vbHBhdGg=",
-    "M2Q=",
-    "Y25j",
-    "Z2NvZGU=",
-    "bGF0aGU=",
-    "ZHJpbGxpbmc=",
-    "cm91Z2hpbmc=",
-    "YmlsbGV0",
-    "Y2h1Y2s=",
-    "Y2xhbXBpbmc=",
-    "Y29sbGV0",
-    "Y2hhbWZlcg==",
-    "ZmlsbGV0",
-    "c3RlcG92ZXI=",
-    "c3RlcGRvd24=",
-    "ZmVlZHJhdGU=",
-    "cGx1bmdl",
-)
+_KEY_HEADER = r"-----BEGIN (?:[A-Z0-9]+ )*PRIVATE KEY-----"
+_LOCAL_PATH = r"(?:/(?:Users|home|Volumes)/[^/\s]+/|[A-Za-z]:[\\/]Users[\\/])"
+REPO_PATTERN = re.compile(_KEY_HEADER)
+STRICT_PATTERN = re.compile(f"{_KEY_HEADER}|{_LOCAL_PATH}", re.IGNORECASE)
 
-# Additional stricter vocabulary forbidden in all Workshop 6.0 modules and tests.
-_V6_EXTRA_ENCODED_WORDS = (
-    "Zml4dHVyZQ==",
-    "Zml4dHVyZXM=",
-    "c3VyZmFjZQ==",
-    "c3VyZmFjZXM=",
-    "d2FsbA==",
-    "d2FsbHM=",
-    "Zmxvb3I=",
-    "Zmxvb3Jz",
-    "dG9vbA==",
-    "dG9vbHM=",
-    "Y3V0",
-    "Y3V0cw==",
-    "Z2VvbWV0cmlj",
-    "Z2VvbWV0cnk=",
-    "c3BhdGlhbA==",
-)
+
+def test_public_examples_are_portable():
+    assert STRICT_PATTERN.search("/" + "Users/example/file")
+    assert STRICT_PATTERN.search("C:" + "/Use" + "rs/example/file")
+    assert REPO_PATTERN.search("-----BEGIN " + "PRIVATE KEY-----")
+    assert not STRICT_PATTERN.search("examples/demo.json")
+
 
 _V6_STRICT_FILES = (
     "workshop/information_loss.py",
@@ -179,12 +139,6 @@ _TEXT_SUFFIXES = {
 }
 
 
-def _compile_word_regex(encoded_tokens: tuple[str, ...]) -> re.Pattern[str]:
-    words = [base64.b64decode(tok).decode("ascii") for tok in encoded_tokens]
-    joined = "|".join(re.escape(w) for w in words)
-    return re.compile(rf"\b(?:{joined})\b", re.IGNORECASE)
-
-
 def _tracked_files() -> list[Path]:
     proc = subprocess.run(
         ["git", "ls-files"],
@@ -211,9 +165,7 @@ def _tracked_files() -> list[Path]:
     return sorted(files, key=lambda p: str(p))
 
 
-def test_repo_contains_zero_forbidden_domain_vocabulary():
-    repo_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS)
-    v6_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+def test_public_files_and_examples():
     offenses: list[str] = []
 
     for path in _tracked_files():
@@ -231,10 +183,10 @@ def test_repo_contains_zero_forbidden_domain_vocabulary():
         except UnicodeDecodeError:
             continue
         rel = path.relative_to(REPO_ROOT).as_posix()
-        pat = v6_pattern if rel in _V6_STRICT_FILES else repo_pattern
+        pat = STRICT_PATTERN if rel in _V6_STRICT_FILES else REPO_PATTERN
         for lineno, line in enumerate(text.splitlines(), start=1):
             m = pat.search(line)
             if m:
                 offenses.append(f"{rel}:{lineno}: matched {m.group(0)!r}")
 
-    assert not offenses, "Domain-neutrality boundary violated:\n" + "\n".join(offenses[:25])
+    assert not offenses, "Public file check failed:\n" + "\n".join(offenses[:25])

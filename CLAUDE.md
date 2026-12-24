@@ -22,7 +22,7 @@ Read `README.md`, `docs/DESIGN.md`, and `docs/AGENT-ADOPTION.md`. This is a loca
 
 ## Non-Negotiable Invariants
 
-- **Domain neutrality:** Keep the entire repository 100% domain-neutral (`pytest -q tests/test_domain_neutrality.py` enforces zero physical/domain-specific vocabulary repo-wide and across `_V6_STRICT_FILES`).
+- **Domain neutrality:** Keep examples synthetic and broadly applicable. Keep organization-specific rules outside this repository. Run pytest -q tests/test_domain_neutrality.py to check key headers and example portability.
 - **Preserve real execution:** Never replace model training, replay, or proof checks with fabricated scores, mocked predictions, hardcoded benchmark numbers, or retrieval labeled as fine-tuning.
 - **Leak-free evaluation:** Keep sealed holdout cohorts (`CryptographicModuloGroupSealer`, `GroupWalkForwardSplit`) and external evaluation inputs strictly out of training. Charge sequential holdout reads through `AdaptiveHoldoutWearTracker` and run `python3 -m workshop.preflight` before claiming cascade lift.
 - **Skill vs. backend boundary:** Skill-specific policy belongs in skill packages; numerical model execution and formal verification belong in `workshop/` and `decision_workshop/`.

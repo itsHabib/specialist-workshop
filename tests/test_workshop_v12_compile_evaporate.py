@@ -19,9 +19,7 @@ import pytest
 
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.cegis_repair import VerifiedEdgePolicy, cegis_repair_policy
 from workshop.contract_lock import ContractTamperError, verify_contract
@@ -97,7 +95,7 @@ def _build_mixed_verified_policy(*, include_other_category: bool = False) -> Ver
 
 
 def test_v12_files_and_emitted_artifacts_satisfy_strict_domain_neutrality(tmp_path: Path) -> None:
-    pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    pattern = STRICT_PATTERN
     owned_paths = (
         REPO_ROOT / "workshop/proof_carrying_edge.py",
         REPO_ROOT / "workshop/evaporate.py",

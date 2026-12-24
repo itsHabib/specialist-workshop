@@ -10,10 +10,8 @@ import workshop
 from experiments.role_handoff import run as run_role_handoff_experiment
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
+    STRICT_PATTERN,
     _V6_STRICT_FILES,
-    _compile_word_regex,
 )
 from workshop.role_handoff import (
     DeferralRecord,
@@ -482,7 +480,7 @@ def test_role_handoff_files_registered_and_pass_strict_v6_domain_neutrality() ->
     for rel in owned_paths:
         assert rel in _V6_STRICT_FILES, f"{rel} must be registered in _V6_STRICT_FILES"
 
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
     for rel in owned_paths:
         path = REPO_ROOT / rel

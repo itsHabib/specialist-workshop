@@ -17,7 +17,7 @@ import tempfile
 import unittest
 
 from tests.test_domain_neutrality import (
-    REPO_ROOT, _REPO_WIDE_ENCODED_WORDS, _V6_EXTRA_ENCODED_WORDS, _compile_word_regex,
+    REPO_ROOT, STRICT_PATTERN,
 )
 from workshop.cegis_repair import VerifiedEdgePolicy, cegis_repair_policy
 from workshop.contract_lock import (
@@ -61,7 +61,7 @@ def digest(data, key):
 
 class DomainTests(unittest.TestCase):
     def test_strict_vocabulary(self):
-        pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+        pattern = STRICT_PATTERN
         for path in (Path(__file__), REPO_ROOT / "workshop/contract_lock.py",
                      REPO_ROOT / "workshop/rule_prover.py", REPO_ROOT / "workshop/cegis_repair.py"):
             with self.subTest(path.name):

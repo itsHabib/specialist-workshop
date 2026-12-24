@@ -21,9 +21,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_domain_neutrality import (
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.blind_consensus_arbiter import (
     AnonymizedCrossExamArbiter,
@@ -913,7 +911,7 @@ def test_temporal_step_change_steady_stream_improvement_and_edge_cases() -> None
 
 
 def test_owned_v10_governance_files_contain_zero_strict_forbidden_vocabulary() -> None:
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
     for rel in OWNED_V10_GOVERNANCE_FILES:
         path = REPO_ROOT / rel

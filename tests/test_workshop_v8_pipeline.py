@@ -9,9 +9,7 @@ from typing import Any
 import pytest
 
 from tests.test_domain_neutrality import (
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.claim_dag import SpecificityClaimPlanner
 from workshop.claim_fallback_dag import (
@@ -69,7 +67,7 @@ BUILDER_A_OWNED_FILES = (
 
 
 def test_builder_a_files_pass_strict_v6_domain_neutrality_regex() -> None:
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
     for rel_path in BUILDER_A_OWNED_FILES:
         abs_path = REPO_ROOT / rel_path

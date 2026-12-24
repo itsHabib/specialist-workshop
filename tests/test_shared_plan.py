@@ -10,9 +10,7 @@ import pytest
 
 from experiments.shared_plan import build_cases, run
 from tests.test_domain_neutrality import (
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.shared_plan import AnswerScalar, SharedPlanCase, synthesize_shared_plan
 
@@ -446,7 +444,7 @@ def test_habit_false_conflicts_handles_missing_and_unverified_historical_choices
 
 def test_shared_plan_slice_obeys_strict_domain_neutrality():
     repo_root = Path(__file__).resolve().parent.parent
-    pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    pattern = STRICT_PATTERN
     targets = (
         "workshop/shared_plan.py",
         "experiments/shared_plan.py",

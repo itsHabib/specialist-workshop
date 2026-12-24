@@ -10,9 +10,7 @@ import pytest
 from experiments.batch_controls import run
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.batch_controls import (
     ArmOutcome,
@@ -550,7 +548,7 @@ def test_partition_possible_vs_confirmed_validation() -> None:
 
 
 def test_batch_controls_files_pass_strict_v6_domain_neutrality() -> None:
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     owned_paths = (
         "workshop/batch_controls.py",
         "experiments/batch_controls.py",

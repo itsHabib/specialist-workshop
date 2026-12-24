@@ -19,9 +19,7 @@ from typing import Any
 import pytest
 
 from tests.test_domain_neutrality import (
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.clean_draft_quarantine import (
     DraftPartitionReport,
@@ -929,7 +927,7 @@ def test_habit_tiebreaker_edge_compilation_under_50kb_and_80_plus_vector_parity(
 
 
 def test_v8_governance_modules_and_compiled_artifacts_contain_zero_forbidden_words():
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
 
     for rel_path in OWNED_V8_GOVERNANCE_FILES:

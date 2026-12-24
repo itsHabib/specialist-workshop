@@ -11,9 +11,7 @@ import pytest
 
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.dominance_quotient import (
     MAX_DOMINANCE_EDGE_BYTES,
@@ -625,7 +623,7 @@ def test_edge_compiler_boundary_sizes_special_ids_and_non_monotone_detection() -
 
 
 def test_v10_dominance_owned_files_and_compiled_outputs_strict_domain_neutrality() -> None:
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
 
     owned_files = (

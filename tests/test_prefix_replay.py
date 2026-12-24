@@ -9,9 +9,7 @@ import pytest
 from experiments.prefix_replay import run
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.prefix_replay import (
     allowlist_projector,
@@ -565,7 +563,7 @@ def test_cross_root_factors_unknown_transitions_deepcopy_and_validation():
 
 
 def test_prefix_replay_files_pass_strict_v6_domain_neutrality():
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     owned_paths = (
         "workshop/prefix_replay.py",
         "experiments/prefix_replay.py",

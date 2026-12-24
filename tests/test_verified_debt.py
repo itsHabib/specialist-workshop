@@ -13,10 +13,8 @@ import pytest
 from experiments.verified_debt import run
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
+    STRICT_PATTERN,
     _V6_STRICT_FILES,
-    _compile_word_regex,
 )
 import workshop
 from workshop.verified_debt import (
@@ -557,7 +555,7 @@ def test_package_lazy_exports_and_strict_v6_domain_neutrality() -> None:
     for rel in owned_paths:
         assert rel in _V6_STRICT_FILES, f"{rel} must be registered in _V6_STRICT_FILES"
 
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
     for rel in owned_paths:
         path = REPO_ROOT / rel

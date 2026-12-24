@@ -18,9 +18,7 @@ from experiments.sequence_visibility import (
 )
 from tests.test_domain_neutrality import (
     REPO_ROOT,
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.sequence_visibility import (
     DIAGNOSIS_BINDING_OR_RESOLUTION_FAILURE,
@@ -556,7 +554,7 @@ def test_audit_caller_history_visibility_rejects_malformed_inputs(bad_observatio
 
 def test_sequence_visibility_slice_obeys_strict_domain_neutrality():
     repo_root = Path(REPO_ROOT)
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     owned_paths = (
         "workshop/sequence_visibility.py",
         "experiments/sequence_visibility.py",

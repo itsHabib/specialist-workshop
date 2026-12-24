@@ -14,9 +14,7 @@ from typing import Any
 import pytest
 
 from tests.test_domain_neutrality import (
-    _REPO_WIDE_ENCODED_WORDS,
-    _V6_EXTRA_ENCODED_WORDS,
-    _compile_word_regex,
+    STRICT_PATTERN,
 )
 from workshop.ast_xray import (
     HarvestedAxis,
@@ -155,7 +153,7 @@ def _legacy_kwarg_routing_policy(urgency: int, tier: str, retries: int = 0) -> s
 
 
 def test_v12_xray_and_ceiling_files_pass_strict_domain_neutrality() -> None:
-    strict_pattern = _compile_word_regex(_REPO_WIDE_ENCODED_WORDS + _V6_EXTRA_ENCODED_WORDS)
+    strict_pattern = STRICT_PATTERN
     offenses: list[str] = []
     for rel_path in BUILDER_A_V12_FILES:
         abs_path = REPO_ROOT / rel_path

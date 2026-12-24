@@ -39,3 +39,18 @@ def test_known_counterexamples():
     assert outcomes["segment-coverage"] == (True, False)
     assert outcomes["maximum-negative"] == (0, -1)
     assert outcomes["question-inverse"] == (4, 5)
+
+
+def test_followups_change_the_rule_and_require_new_reasoning():
+    cases = {row["id"]: row["followup"] for row in lessons() if "followup" in row}
+    assert {key: (task["baseline"], task["expected"]) for key, task in cases.items()} == {
+        "prefix-empty": (6, 2),
+        "budget-reuse": (14, 11),
+        "reach-cycle": (["a", "d", "e"], ["a", "d"]),
+        "path-visited": (8, 6),
+        "question-balance": (4, 5),
+    }
+    for key, task in cases.items():
+        assert task["improved"] == task["expected"], key
+        for field in ("input", "problem", "insight", "temptation", "check", "transfer"):
+            assert task[field], key

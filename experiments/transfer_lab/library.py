@@ -6,7 +6,7 @@ The exhaustive checks are deliberately limited to the small examples here.
 
 from collections import Counter
 from functools import cache
-from itertools import accumulate, combinations
+from itertools import accumulate, combinations, product
 from math import inf
 
 
@@ -30,7 +30,7 @@ def _sums():
         ("repeats", [0, 0, 3], 3, "Remember each earlier total once.",
          "Three distinct boundaries have total zero. Store counts so all three starts survive."),
         ("empty", [2, -2], 0, "Record the new total before querying it.",
-         "Each boundary then pairs with itself. Query first to exclude empty slices."),
+         "Each new right boundary then pairs with itself. Query first to exclude empty slices."),
         ("signed", [5, -2, 1], 3, "Discard a start as soon as its sum exceeds k.",
          "The negative entry brings five back to three. Keep earlier totals even after an overshoot."),
         ("overlap", [1, 2, 1], 3, "Reset the running sum after a hit.",
@@ -72,7 +72,7 @@ def _sums():
 
 
 def _budget():
-    problem = "Maximize total value within budget. Each [cost, value] entry is available once."
+    problem = "Maximize total value within budget. Each [cost, value] entry is available once. Costs and budget are nonnegative integers."
     for name, items, limit, order, trap, why in [
         ("ratio", [[3, 5], [2, 3], [2, 3]], 4, lambda p: -p[1]/p[0],
          "Take the best value per unit first.", "The leftover unit buys nothing. Two lower ratios fit exactly."),
@@ -81,9 +81,9 @@ def _budget():
         ("cheap", [[1, 1], [1, 2], [3, 8]], 3, lambda p: p[0],
          "Buy as many entries as possible.", "Count and value disagree. A single entry wins."),
         ("ties", [[4, 6], [3, 6], [1, 2]], 4, lambda p: -p[1],
-         "Break value ties by input order.", "Equal value at lower cost leaves another option open."),
+         "Take the highest value that fits, breaking ties by input order.", "Equal value at lower cost leaves another option open."),
         ("reuse", [[2, 4], [3, 5]], 4, None,
-         "Update budgets from low to high.", "The second update reuses the same entry from the first update."),
+         "Update budgets from low to high.", "Budget 4 reads the new value at budget 2, using [2, 4] twice. The reported 8 is infeasible."),
     ]:
         def best(descending):
             dp = [0] * (limit + 1)
@@ -105,7 +105,7 @@ def _budget():
         yield _row("budget", name, problem, dict(items=items, budget=limit), trap, bad,
                    why + " For each budget compare skip with take. Descending updates read the prior entry's table.",
                    best(True), "Enumerate index subsets and compare feasible totals.", exact,
-                   "Use for independent one-use entries with small integer budgets. Unlimited reuse needs different updates.")
+                   "Use for independent one-use entries with nonnegative integer costs and small nonnegative integer budgets. Unlimited reuse needs different updates.")
 
 
 def _reach():
@@ -162,7 +162,7 @@ def _reach():
 
 
 def _intervals():
-    problem = "Choose the most nonoverlapping [start, end) intervals. Touching is allowed."
+    problem = "Choose the most nonoverlapping [start, end) intervals with start < end. Touching is allowed."
     for name, spans, key, trap, why in [
         ("start", [[0, 9], [1, 3], [4, 6]], lambda p: p[0],
          "Choose the earliest start.", "The earliest start consumes the entire useful range."),
@@ -173,7 +173,7 @@ def _intervals():
         ("negative", [[-3, -1], [-2, 2], [0, 3]], lambda p: p[1],
          "Initialize the last end to zero.", "A fabricated lower bound rejects legal negative starts."),
         ("arrival", [[4, 6], [0, 2], [2, 5]], None,
-         "Append compatible intervals in arrival order.", "An early arrival can belong at the end of the schedule."),
+         "Scan in arrival order. Accept the first interval and then only starts at or after the last accepted end.", "An early arrival can belong at the end of the schedule."),
     ]:
         def choose(seq, mode=None):
             end = 0 if mode == "negative" else -inf
@@ -195,9 +195,9 @@ def _intervals():
         exact = max(len(s) for s in _subsets(spans)
                     if all(b <= c or d <= a for (a, b), (c, d) in combinations(s, 2)))
         yield _row("interval", name, problem, spans, trap, bad,
-                   why + " Swap the first choice for the earliest finish. Every later interval still fits. Repeat.",
+                   why + " Replace the first interval in an optimal schedule with the earliest finish. Its successors still fit. Repeat.",
                    choose(sorted(spans, key=lambda p: p[1])), "Check pairwise compatibility in every subset.", exact,
-                   "Use for equal rewards with all intervals known. Different rewards break the exchange argument.")
+                   "Use for equal positive rewards with all intervals known. Unequal rewards can invalidate the exchange.")
 
 
 def _paths():
@@ -212,7 +212,7 @@ def _paths():
         ("zero", [["a","z",3], ["a","b",0], ["b","z",1]],
          "Treat a zero cost as an absent edge.", "A free edge still changes which labels you can reach."),
         ("parallel", [["a","b",1], ["a","b",5], ["b","z",1]],
-         "Store the last cost for each ordered pair.", "The second entry hides the cheaper parallel edge."),
+         "Store the last cost for each ordered pair.", "Keeping the last entry hides the cheaper parallel edge."),
     ]:
         def solve(mode):
             arcs = edges
@@ -244,12 +244,12 @@ def _paths():
 
         yield _row("path", name, problem, edges, trap, solve(name),
                    why + " Relax all edges and finalize only the least unsettled total. Nonnegative extensions cannot beat it.",
-                   solve(None), "List all simple routes and sum each route separately.", enumerate_cost("a", {"a"}),
+                   solve(None), "Sum each simple route, treating parallel edges as distinct choices.", enumerate_cost("a", {"a"}),
                    "Use for additive nonnegative costs. A negative edge can improve a finalized total.")
 
 
 def _common():
-    problem = "Find the longest length obtainable from both strings by deleting characters without reordering."
+    problem = "What is the maximum length of a single string obtainable from both inputs by deleting zero or more characters without reordering?"
     for name, a, b, trap, why in [
         ("order", "abc", "cba", "Count shared characters with multiplicity.",
          "Every pair appears in opposite order."),
@@ -289,8 +289,8 @@ def _common():
         shared = {"".join(s) for s in _subsets(a)} & {"".join(s) for s in _subsets(b)}
         yield _row("subsequence", name, problem, [a, b], trap, bad,
                    why + " Track both prefix lengths. Pair equal ends. Otherwise at least one end must go, so try both deletions.",
-                   common(len(a), len(b)), "Intersect all strings produced by deletion and take the longest length.",
-                   max(map(len, shared)), "Use for ordered matches with free gaps. Gap penalties may require tracking open gaps.")
+                   common(len(a), len(b)), "List all subsequences of each input, including the original and empty strings. Take the maximum length in the intersection.",
+                   max(map(len, shared)), "Use for ordered one-to-one matches of equal symbols with unit reward and free gaps. Gap penalties may require tracking open gaps.")
 
 
 def _matching():
@@ -299,9 +299,9 @@ def _matching():
     for name, rows, trap, why in [
         ("reserve", ["ab", "a"], "Give each row its first unused label.",
          "Moving the first row to b frees the only option for the second."),
-        ("chain", ["ab", "bc", "cd", "a"], "Permit only a single earlier row to move.",
-         "Freeing a requires three changes in sequence. The spare label is d."),
-        ("scarcity", ["ab", "ac", "ac"], "Process rows with fewest options first, keeping input order on ties.",
+        ("chain", ["ab", "bc", "cd", "a"], "Scan rows and labels in order. At an occupied label, try moving only its owner to a free label.",
+         "After assigning a, b, c, freeing a requires three changes in sequence. The spare label is d."),
+        ("scarcity", ["ab", "ac", "ac"], "Process rows with fewest options first, keeping input order on ties. Take the first unused label without reassignment.",
          "Every row has two options but only the first can use b. Row sizes hide shared demand."),
         ("union", ["a", "a", "bcd"], "Take the smaller of the row count and distinct label count.",
          "Two rows share a single option. Surplus labels elsewhere cannot help that subset."),
@@ -338,7 +338,7 @@ def _matching():
             return max([search(i+1, used)] + [1+search(i+1, used | {c}) for c in set(rows[i])-used])
 
         yield _row("matching", name, problem, rows, trap, bad,
-                   why + " Follow occupied labels back to their owners. A chain ending at a free label adds one assignment without losing any.",
+                   why + " Follow occupied labels back to their owners. Start at an unassigned row. Alternating new and existing assignments along a simple path to a free label lets every previous owner stay assigned while adding one.",
                    assign(rows, len(rows)), "For each row try skipping it and every unused option recursively.", search(0, set()),
                    "Use for one-to-one eligibility. With unequal rewards a longer matching can be worth less.")
 
@@ -349,7 +349,7 @@ def _segments():
         ("longest", "abc", ["ab", "a", "bc"], "Always take the longest matching prefix.",
          "Taking ab strands c. The shorter a leaves bc."),
         ("shortest", "xxy", ["x", "xxy"], "Take the first shortest matching prefix.",
-         "Consuming one x destroys the only token containing y."),
+         "Taking one x leaves xy, too short for xxy, the only token containing y."),
         ("repeat", "abab", ["ab"], "Remove each token after use.",
          "Both halves require the same token."),
         ("coverage", "abcd", ["abc", "cd"], "Accept when token occurrences cover every position.",
@@ -393,7 +393,7 @@ def _segments():
 
 
 def _maximum():
-    problem = "Find the maximum sum of a nonempty contiguous slice."
+    problem = "Given a nonempty sequence, find the maximum sum of a nonempty contiguous slice."
     for name, xs, trap, why in [
         ("negative", [-4, -1, -3], "Allow zero as an initial best.",
          "Zero comes from an empty slice. Start with the first entry."),
@@ -425,9 +425,9 @@ def _maximum():
             bad = max(accumulate(xs))
         exact = max(sum(xs[i:j]) for i, j in combinations(range(len(xs)+1), 2))
         yield _row("maximum", name, problem, xs, trap, bad,
-                   why + " A slice ending here either starts here or extends the best previous ending. Keep the best over all ends.",
+                   why + " A maximum-sum slice ending here either starts here or extends a maximum-sum slice ending one index earlier. Keep the best over all ends.",
                    best, "Compute a fresh sum for every nonempty slice.", exact,
-                   "Use for unconstrained length. Fixed lengths require tracking the outgoing entry.")
+                   "Use for unconstrained length. For fixed lengths a rolling sum can subtract the outgoing entry.")
 
 
 def _questions():
@@ -473,8 +473,182 @@ def _questions():
                    "Use for one equally priced observation and equal error costs. With unequal losses minimize expected loss per branch.")
 
 
+def _prefix_challenge():
+    xs = [1, -1, -1, 1, 0]
+    active = [0]
+    counts = Counter(active)
+    all_counts = Counter(active)
+    unrestricted = valid = 0
+    for total in accumulate(xs):
+        unrestricted += all_counts[total]
+        all_counts[total] += 1
+        while active and active[-1] > total:
+            counts[active.pop()] -= 1
+        valid += counts[total]
+        active.append(total)
+        counts[total] += 1
+    exact = sum(sum(xs[i:j]) == 0 and min(accumulate(xs[i:j])) >= 0
+                for i, j in combinations(range(len(xs)+1), 2))
+    return dict(
+        problem="How many nonempty contiguous slices sum to zero and never run below zero when summed from their own start?",
+        input=xs, temptation="Count every pair of equal boundary totals.", baseline=unrestricted,
+        insight="Once the total dips below a start, every extension still contains that dip. "
+                "Pop larger totals from a sorted stack before counting equal starts.",
+        improved=valid, expected=exact, check="Resum each slice from zero, checking its minimum running total.",
+        transfer="Discard a start permanently only if no future suffix can repair its violation.",
+    )
+
+
+def _budget_challenge():
+    items = [[2, 5], [2, 8], [2, 6], [3, 9]]
+    limit = 4
+
+    @cache
+    def best(n, left, step):
+        if n <= 0:
+            return 0
+        cost, value = items[n-1]
+        skip = best(n-1, left, step)
+        return skip if cost > left else max(skip, value + best(n-step, left-cost, step))
+
+    exact = max(sum(items[i][1] for i in s) for s in _subsets(range(len(items)))
+                if sum(items[i][0] for i in s) <= limit and all(i+1 not in s for i in s))
+    return dict(
+        problem="Each [cost, value] can be used once. What maximum value fits if consecutive entries cannot both be selected?",
+        input=dict(items=items, budget=limit), temptation="On taking an entry, allow every earlier index.",
+        baseline=best(len(items), limit, 1),
+        insight="The middle pair fits but is forbidden. When taking the last entry, skip its neighbor too. "
+                "When skipping the last entry, keep the neighbor available.",
+        improved=best(len(items), limit, 2), expected=exact,
+        check="Enumerate subsets of indices and reject adjacent indices and excessive total cost.",
+        transfer="Skipping one predecessor handles immediate neighbors only. Other conflicts may need explicit state.",
+    )
+
+
+def _reach_challenge():
+    edges = ["ab", "ac", "bd", "cd", "de", "ef", "fe"]
+
+    def reachable(arcs):
+        seen = {"a"}
+        for _ in arcs:
+            seen |= {v for u, v in arcs if u in seen}
+        return seen
+
+    incoming = Counter(v for _, v in edges)
+    bad = {v for v in reachable(edges) if v == "a" or incoming[v] >= 2}
+    robust = set.intersection(*(reachable(edges[:i] + edges[i+1:]) for i in range(len(edges))))
+
+    def paths(node, seen):
+        yield node, set()
+        for i, (u, v) in enumerate(edges):
+            if u == node and v not in seen:
+                for dest, used in paths(v, seen | {v}):
+                    yield dest, used | {i}
+
+    required = {}
+    for dest, used in paths("a", {"a"}):
+        required.setdefault(dest, used.copy()).intersection_update(used)
+    exact = sorted(v for v, common in required.items() if not common)
+    return dict(
+        problem="Which labels remain reachable from a after every single directed edge deletion? "
+                "Each string gives source then destination. Restart each trial. Zero steps are allowed.",
+        input=edges, temptation="Keep a and reachable labels with two or more incoming edges.", baseline=sorted(bad),
+        insight="The return edge fe needs e to be reached first. Removing de blocks both e and f. "
+                "Intersect the sets reached after each separate deletion.",
+        improved=sorted(robust), expected=exact,
+        check="List simple paths to each label and keep labels with no edge common to all their paths.",
+        transfer="This permits a different route per deletion. It cannot certify a single preselected route.",
+    )
+
+
+def _path_challenge():
+    edges = [["a", "b", 1], ["b", "e", 1], ["e", "z", 1], ["b", "c", 1],
+             ["c", "d", 1], ["d", "b", 1], ["a", "x", 4], ["x", "z", 4]]
+    nodes = {v for u, v, _ in edges} | {"a"}
+    # Remove repeated (label, parity) states without increasing cost.
+    scores = {"a": 0}
+    best = inf
+    for length in range(1, 2*len(nodes)):
+        nxt = {}
+        for u, v, w in edges:
+            if u in scores:
+                nxt[v] = min(nxt.get(v, inf), scores[u]+w)
+        scores = nxt
+        if length % 2 == 0:
+            best = min(best, scores.get("z", inf))
+
+    def walks(path, cost, ceiling=inf):
+        if path[-1] == "z":
+            return cost if len(path) % 2 else inf
+        return min((walks(path+v, cost+w, ceiling) for u, v, w in edges
+                    if path[-1] == u and cost+w <= ceiling and (ceiling < inf or v not in path)),
+                   default=inf)
+
+    bad = walks("a", 0)
+    # The simple route is a feasible upper bound and all example costs are positive.
+    exact = walks("a", 0, bad)
+    return dict(
+        problem="What is the minimum cost from a to z using an even number of directed edges? "
+                "Entries are [from, to, cost]. You may revisit labels.",
+        input=edges, temptation="Consider only simple routes with an even edge count.", baseline=bad,
+        insight="The cycle b-c-d-b changes parity. Track minimum costs at each exact length. "
+                "With n labels there are 2n label and parity pairs. A repeated pair permits removing an even cycle.",
+        improved=best, expected=exact,
+        check="Enumerate walks costing at most the best even simple route. Compare even arrivals.",
+        transfer="Dropping a repeated state is safe here because cycle costs are nonnegative.",
+    )
+
+
+def _question_challenge():
+    rows = ["0000", "0101", "0010", "1100", "1111"]
+    cols = range(3)
+
+    def branches(group, col):
+        return [[r for r in group if r[col] == value] for value in "01"]
+
+    def hits(group, col):
+        return sum(max(Counter(r[-1] for r in part).values(), default=0)
+                   for part in branches(group, col))
+
+    def lookahead(first):
+        return sum(max(hits(group, j) for j in cols if j != first)
+                   for group in branches(rows, first))
+
+    greedy = max(cols, key=lambda i: hits(rows, i))
+    # Enumerate decision trees, including all 16 ways to label the four leaves.
+    exact = 0
+    for first in cols:
+        choices = [i for i in cols if i != first]
+        for left, right in product(choices, repeat=2):
+            leaves = [2*int(r[first]) + int(r[left if r[first] == "0" else right]) for r in rows]
+            for rule in product("01", repeat=4):
+                exact = max(exact, sum(rule[i] == r[-1] for i, r in zip(leaves, rows)))
+    return dict(
+        problem="Each equally likely row gives three binary answers then a target. Ask two distinct questions. "
+                "Choose the second after seeing the first answer. How many rows can you predict correctly?",
+        input=rows, temptation="Choose the best single question first, then optimize each branch.",
+        baseline=lookahead(greedy),
+        insight="The first column tells you which answer to copy. On zero copy the second, on one copy the third. "
+                "Score each possible first question by summing its branches' best final scores.",
+        improved=max(map(lookahead, cols)), expected=exact,
+        check="Enumerate the first question, both second questions and every prediction for the four answer pairs.",
+        transfer="Use only when the next question may depend on the previous answer. A fixed pair cannot do that.",
+    )
+
+
 def lessons():
     """Return fresh practice material, with all outcomes computed on demand."""
     families = (_sums, _budget, _reach, _intervals, _paths, _common, _matching,
                 _segments, _maximum, _questions)
-    return [row for family in families for row in family()]
+    followups = {
+        "prefix-empty": _prefix_challenge,
+        "budget-reuse": _budget_challenge,
+        "reach-cycle": _reach_challenge,
+        "path-visited": _path_challenge,
+        "question-balance": _question_challenge,
+    }
+    rows = [row for family in families for row in family()]
+    for row in rows:
+        if row["id"] in followups:
+            row["followup"] = followups[row["id"]]()
+    return rows

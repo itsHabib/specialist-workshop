@@ -26,3 +26,21 @@ Keep the final handoff short. Show the smallest failure, the tested patch, the e
 Run the [discovery and retirement exercise](../../experiments/transfer_lab/README.md#when-the-menu-has-no-right-answer). Identify which operation the old menu lacked. Compose the smallest bounded alternatives and ask for a case that distinguishes the closest pair. Keep the recipe, counterexample and input limits together. At reuse, get a fresh label under the current rules. If it contradicts the recipe, retire it for that context and demonstrate a replacement. Report tool results separately from what an unaided agent can do.
 
 If every available count rule fails, try the [threshold learner](../../experiments/transfer_lab/README.md#learn-a-missing-count) to separate an unknown count from overlapping matches. Ask for its next label instead of choosing among tied explanations. Test a different pattern and a value just above the inferred count.
+
+## Before training a better chooser
+
+Suppose an agent must fill two slots in one move. It can write either slot. Can any amount of training make it fill both? Run `python3 -m workshop.action_reachability`. The first goal takes one changed decision. The second has a joint conflict even though each slot can be filled individually.
+
+For your own labeled development rows, use independent, finite menus in a fixed order. Supply a deterministic replay function that accepts each tuple of choices and returns a fixed sequence of integers or None. None means an explicit empty field. Every field must match.
+
+```python
+from workshop.action_reachability import assess, require_reachable
+
+def replay(path):
+    return (1, None) if path == ("left",) else (None, 1)
+
+finding = assess([("left", "right")], ("left",), (1, 1), replay)
+print(finding.status, finding.conflict)  # impossible (0, 1)
+```
+
+For a repairable row, inspect the closest successful choices. For an impossible row, inspect missing fields or the inclusion-minimal conflicting set, then test one extra action on fresh cases. An unknown result means the replay limit ran out. Keep every row in the denominator. Use `require_reachable(findings)` before fitting to block incomplete or impossible sets. Keep labels, repairs and witnesses out of evaluation prompts.

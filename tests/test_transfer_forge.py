@@ -44,3 +44,17 @@ def test_new_process(tmp_path):
     result = subprocess.run(cmd + ["disjoint", path, "--use", "xy", "xy"], capture_output=True)
     assert result.returncode == 1 and json.loads(result.stdout)["status"] == "retired"
     assert path.read_bytes() == data
+
+
+def test_extra_symbol_trap_refuses_export(tmp_path):
+    check = oracle("one-extra")
+    assert all(check(w, h) == (w in h) for w, h in cases("ab"))
+    record = mint("one-extra")
+    assert record["status"] == "rejected" and record["candidate"] == "A"
+    assert record["failure"] == {"case": "x/xyz", "expected": False}
+    assert reuse(mint("A"), "one-extra", "x", "x")["status"] == "retired"
+    dst = tmp_path / "unsafe.json"
+    cmd = [sys.executable, "-B", "-m", "experiments.transfer_lab.forge"]
+    run = subprocess.run(cmd + ["one-extra", dst], capture_output=True)
+    assert run.returncode == 1 and json.loads(run.stdout) == record
+    assert not dst.exists()

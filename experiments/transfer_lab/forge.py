@@ -25,6 +25,9 @@ def apply(recipe, want, have):
 
 
 def oracle(context):
+    if context == "one-extra":
+        # Binary development inputs cannot distinguish this from containment.
+        return lambda w, h: w in h and len(set(h).difference(w)) <= 1
     if context == "overlap":
         return lambda w, h: label("?", w, h)
     if context == "disjoint":
@@ -87,7 +90,7 @@ def mint(context):
     held = cases("xyz")
     failure = challenge(recipe, check, held)
     if failure:
-        return dict(status="rejected", failure=failure)
+        return dict(status="rejected", candidate=recipe, failure=failure, trace=result["trace"])
     errors = {n: sum(apply(n, *p) != check(*p) for p in held) for n in MENU}
     if recipe not in MENU and min(errors.values()) == 0:
         return dict(status="abstain", reason="primitive tied")
@@ -128,7 +131,7 @@ def reuse(record, context, w, h):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("context", choices=["overlap", "disjoint", *MENU])
+    parser.add_argument("context", choices=["overlap", "disjoint", "one-extra", *MENU])
     parser.add_argument("path", type=Path)
     parser.add_argument("--use", nargs=2, metavar=("WANT", "HAVE"))
     args = parser.parse_args()

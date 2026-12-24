@@ -97,3 +97,13 @@ The search composes a counting method, comparison and threshold. It asks for ind
 At reuse, the interpreter reproduces the record and checks the new contract over both tiny alphabets before answering. Even the harmless request `x/x` triggers retirement for a changed overlap rule. Keep the old file as evidence. Retirement applies to that context and returns no answer. The fingerprint identifies the record for comparison, without authenticating its author.
 
 This is an exhaustive teaching fixture for nonempty requests of length 1–2 and offers of length 1–4 within either alphabet. The second alphabet is public regression data after the first run. For your own task, supply a separate checker and new unseen cases. Measure agent performance separately.
+
+### Can the challenge actually reject a shortcut?
+
+Require a contiguous match and allow at most one distinct symbol outside the request. On a two-symbol alphabet every nonempty request already uses at least one symbol. A plain substring check gets every development case right. Predict the first failure with a third symbol, then try:
+
+```sh
+python3 -m experiments.transfer_lab.forge one-extra "$(mktemp -d)/unsafe.json"
+```
+
+Expect exit 1 and no file. The request `x` appears in `xyz`, but both `y` and `z` are extra. The original overlap exercise tests implementation consistency. This negative control tests whether evaluation will reject an incomplete hypothesis even when it fits every practice label.

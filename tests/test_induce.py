@@ -77,3 +77,14 @@ def test_rivals_witness_the_actual_ambiguity():
 
 def test_equal_histogram_separates_adjacent_collapse():
     assert infer([["ab"*5, "ab"*5], ["aaaaabbbbb", "ab"]], "ba")["status"] == "contradicted"
+
+
+def test_unanimity_can_be_wrong():
+    labels = [["34", "4"], ["10", "0"]]
+    result = infer(labels, "01")
+    assert result["programs"] == 133 and result["answer"] == "1"
+    check = result["vocabulary_check"]
+    even_digits = lambda text: "".join(c for c in text if int(c) % 2 == 0)
+    assert check["query"] != "01" and check["required"] != even_digits(check["query"])
+    extra = [check["query"], even_digits(check["query"])]
+    assert infer(labels + [extra], "01")["status"] == "contradicted"

@@ -37,6 +37,22 @@ def challenges():
     return [""] + [(pattern * 16)[:n] for n in range(1, 17) for pattern in patterns]
 
 
+def _rename_check(labels, target):
+    # Every operator commutes with strictly increasing symbol renamings.
+    # A single violation rejects the entire vocabulary, even at greater depth.
+    alphabet = sorted(set(target).union(*labels.keys()))
+    for x in sorted(labels):
+        for step in (1, -1):
+            rename = {c: alphabet[i+step] for i, c in enumerate(alphabet)
+                      if 0 <= i+step < len(alphabet)}
+            if x and set(x) <= rename.keys():
+                new = "".join(rename[c] for c in x)
+                if new != target and new not in labels:
+                    return dict(source=x, query=new,
+                                required="".join(rename[c] for c in labels[x]))
+    return None
+
+
 def infer(examples, target, probes=None):
     """All compositions through depth three. Consensus is local to this target."""
     if type(examples) is not list or not 1 <= len(examples) <= 64:
@@ -70,6 +86,7 @@ def infer(examples, target, probes=None):
     outputs = {s[0] for s in classes}
     if len(outputs) == 1:
         return dict(report, status="consensus", answer=next(iter(outputs)),
+                    vocabulary_check=_rename_check(labels, target),
                     example_program=next(iter(classes.values())))
     # Pick two concrete rival outputs even if the probe pool cannot split them.
     alternatives = {}

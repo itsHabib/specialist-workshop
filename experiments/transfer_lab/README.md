@@ -134,3 +134,9 @@ Use an array of input/output pairs, a separate target, and optional unlabeled pr
 - **need_new_probe** means two programs disagree on the target but agree on every available probe. Expand the pool.
 - **contradicted** means the examples rule out every program. Check labels and missing operations.
 - **consensus** means every surviving program gives the same answer for this target. Other inputs and operations outside the vocabulary can still defeat the rule. A witness program is one explanation. Keep tests independent and use fresh inputs before reusing it.
+
+### All 133 programs agree. Can they all be wrong?
+
+Try examples `[["34","4"],["10","0"]]` and target `"01"`. Every surviving program predicts `"1"`. Suppose the real instruction was to keep even digits. The correct answer is `"0"`.
+
+Read the optional `vocabulary_check` on consensus. Every permitted operation behaves the same under an order-preserving renaming of symbols. Ask an independent labeler for the query without showing the required answer. If they differ, add the observed pair and rerun. One violation eliminates this entire vocabulary at any depth. A matching answer only passes that one check. A null check means no unused one-step renaming was found.

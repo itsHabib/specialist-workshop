@@ -117,3 +117,20 @@ python3 -m experiments.transfer_lab.threshold '[["a","aaa",true],["aa","aaa",fal
 ```
 
 The tool learns three as the count. It needs a label before choosing whether matches can share symbols. Ask the independent checker for the proposed pair, append that labeled triple and repeat. Conflicts return `contradicted`. A unique answer is conditional on the exact-count assumption and the chosen bound (1–6). Challenge it with four copies and a different pattern before trusting it. The recipe name describes this learner's result and is separate from the narrower forge interpreter.
+
+## Can two examples teach an agent the wrong program?
+
+You need to turn a string into a shorter one. You know that dbbaac becomes dbac and bbaacc becomes bac. Keeping the first occurrence of each symbol explains both. Keeping the last also works. Those two rules disagree on cabacbd. Before committing either rule, ask for one label.
+
+```sh
+echo '{"examples":[["dbbaac","dbac"],["bbaacc","bac"]],"target":"cabacbd","probes":["aaabbb","ababba","bbbaaa"]}' | python3 -m experiments.transfer_lab.induce --stdin
+```
+
+The tool tries 820 compositions of zero through three operations. It asks about ababba. If a trusted labeler says ba, append ["ababba","ba"] to examples and rerun. The surviving rule keeps last occurrences and predicts acbd. If the label is ababa, none of the programs fit. Collapsing adjacent repeats explains that answer. The current vocabulary cannot do that on these examples.
+
+Use an array of input/output pairs, a separate target, and optional unlabeled probes. If omitted the tool uses a fixed set of short and long strings. The operations are reverse, rotate left one place, keep first occurrences, sort by Unicode code point, double each character, select even or odd indices starting at zero, remove the first character, and remove the last. Empty strings are allowed. Inputs are at most 64 characters, outputs 512. Use up to 64 pairs and 128 probes with trusted local JSON.
+
+- **ask** suggests the probe that minimizes the largest surviving group of distinct output patterns across the target and probe pool.
+- **need_new_probe** means two programs disagree on the target but agree on every available probe. Expand the pool.
+- **contradicted** means the examples rule out every program. Check labels and missing operations.
+- **consensus** means every surviving program gives the same answer for this target. Other inputs and operations outside the vocabulary can still defeat the rule. A witness program is one explanation. Keep tests independent and use fresh inputs before reusing it.

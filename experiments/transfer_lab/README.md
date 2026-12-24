@@ -76,3 +76,24 @@ Save four files in runs, named small.json (unaided), current.json (existing guid
 ```
 
 A task counts only if all 24 predictions match. The scorer rejects incomplete submissions and duplicate keys. Record failures explicitly as null predictions when a run yields no usable answer. Compare against the coded baseline too. The 70% goal is the fraction of the unaided gap closed, undefined when the stronger model does no better. Review paired wins and losses even when totals agree. Model identity, access, cost and originality need independent evidence. This comparison alone measures answers, not the quality of a coding agent's implementation.
+
+## When the menu has no right answer
+
+Try brief 9. A request must occur exactly once. Does `aa` occur once in `aaa`? The answer changes if two matches may share a character. A check using only single characters will miss that difference.
+
+Run in a fresh directory for records. The third command should exit 1 and print a retirement witness.
+
+```sh
+out=$(mktemp -d)
+python3 -m experiments.transfer_lab.forge overlap "$out/tool.json"
+python3 -m experiments.transfer_lab.forge overlap "$out/tool.json" --use xx xxx
+python3 -m experiments.transfer_lab.forge disjoint "$out/tool.json" --use x x
+python3 -m experiments.transfer_lab.forge disjoint "$out/replacement.json"
+python3 -m experiments.transfer_lab.forge disjoint "$out/replacement.json" --use xx xxx
+```
+
+The search composes a counting method, comparison and threshold. It asks for independent labels where rival methods disagree. It prefers an existing rule for equivalent behavior, freezes the survivor, then compares it with all eight original rules on a different alphabet. The JSON holds evidence and a recipe for this interpreter. It cannot supply executable code.
+
+At reuse, the interpreter reproduces the record and checks the new contract over both tiny alphabets before answering. Even the harmless request `x/x` triggers retirement for a changed overlap rule. Keep the old file as evidence. Retirement applies to that context and returns no answer. The fingerprint identifies the record for comparison, without authenticating its author.
+
+This is an exhaustive teaching fixture for nonempty requests of length 1–2 and offers of length 1–4 within either alphabet. The second alphabet is public regression data after the first run. For your own task, supply a separate checker and new unseen cases. Measure agent performance separately.

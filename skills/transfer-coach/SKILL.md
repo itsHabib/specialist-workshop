@@ -20,3 +20,7 @@ The user should leave with a working improvement, a case that used to fail, and 
 Two reports agree on 3 of 4 answers. Is the second safe to substitute? Run `python3 -m experiments.transfer_lab demo` and identify who loses a correct result. Then run `python3 -m experiments.transfer_lab select 1`, choose a rule and rerun with `--pick A` or your choice. Inspect the first counterexample. Repeat with `select 9`. Why would stopping at a single survivor be dangerous?
 
 Keep the final handoff short. Show the smallest failure, the tested patch, the exact rerun and one remaining limitation.
+
+## When no tool fits
+
+Run the [discovery and retirement exercise](../../experiments/transfer_lab/README.md#when-the-menu-has-no-right-answer). Identify which operation the old menu lacked. Compose the smallest bounded alternatives and ask for a case that distinguishes the closest pair. Keep the recipe, counterexample and input limits together. At reuse, get a fresh label under the current rules. If it contradicts the recipe, retire it for that context and demonstrate a replacement. Report tool results separately from what an unaided agent can do.

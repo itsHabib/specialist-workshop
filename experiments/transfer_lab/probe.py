@@ -112,3 +112,40 @@ DEMO = [
     }, **({"expected": "yes"} if text == "a" else {})}
     for text in ("a", "aa", "aabc", "ab")
 ]
+
+
+def exact_small(rows):
+    """Minimize total worst-case labels, assuming one true strategy and unit costs."""
+    from functools import lru_cache
+    from math import inf
+
+    initial = suggest(rows)
+    names = tuple(initial["remaining"])
+    pool = sorted((r for r in rows if "expected" not in r), key=lambda r: r["id"])
+    if len(names) > 12 or len(pool) > 32:
+        raise ValueError("exact search supports up to 12 surviving strategies and 32 open cases")
+    if len(names) < 2:
+        return dict(status=initial["status"], next_id=None, costs={},
+                    labels_needed=0 if names else None)
+
+    def costs(group):
+        for row in pool:
+            parts = {}
+            for name in group:
+                parts.setdefault(row["predictions"][name], []).append(name)
+            if len(parts) > 1:
+                # Every child is strictly smaller. Asked cases are constant below this node.
+                yield row["id"], 1 + max(depth(tuple(p)) for p in parts.values())
+
+    @lru_cache(None)
+    def depth(group):
+        if len(group) == 1:
+            return 0
+        return min((n for _, n in costs(group)), default=inf)
+
+    scores = dict(costs(names))
+    best = min(scores.values(), default=inf)
+    if best == inf:
+        return dict(status="inseparable", next_id=None, labels_needed=None, costs={})
+    return dict(status="suggested", next_id=min(k for k, n in scores.items() if n == best),
+                labels_needed=best, costs=scores)

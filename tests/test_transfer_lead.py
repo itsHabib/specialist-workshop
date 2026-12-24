@@ -82,3 +82,25 @@ def test_executable_choices_match_independent_check_on_development_pool():
     for w, h in cases("ab"):
         for name, value in candidates(w, h).items():
             assert value == label(name, w, h)
+
+
+def test_balanced_question_can_cost_an_extra_label():
+    from experiments.transfer_lab.probe import exact_small, suggest
+
+    trap = ("00000", "01000", "00100", "00010", "00001", "00111",
+            "11000", "10100", "10010", "11010", "11001", "10101")
+    control = ("00000", "00010", "00001", "01010", "00101", "00011",
+               "10000", "11000", "10100", "11001", "10110", "11100")
+    for table, first in [(trap, "a"), (control, "g")]:
+        rows = [{"id": k, "predictions": {str(i): s[j] for i, s in enumerate(table)}}
+                for j, k in enumerate("gabcd")]
+        assert suggest(rows)["next_id"] == "g"
+        result = exact_small(rows)
+        assert result["next_id"] == first
+        assert result["labels_needed"] == 4
+        assert result["costs"] == {k: 4 if k == first else 5 for k in "gabcd"}
+        assert exact_small(rows[:1])["status"] == "inseparable"
+        rows[0]["expected"] = "unknown"
+        assert exact_small(rows)["status"] == "contradicted"
+    with pytest.raises(ValueError):
+        exact_small([{"id": "big", "predictions": {str(i): str(i) for i in range(13)}}])

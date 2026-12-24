@@ -58,7 +58,9 @@ def main():
     choose = commands.add_parser("select")
     choose.add_argument("index", type=int, choices=range(1,10))
     choose.add_argument("--pick", choices=tuple("ABCDEFGH"))
-    commands.add_parser("probe").add_argument("path", nargs="?")
+    probe = commands.add_parser("probe")
+    probe.add_argument("path", nargs="?")
+    probe.add_argument("--exact", action="store_true")
     commands.add_parser("diagnose").add_argument("path")
     commands.add_parser("find").add_argument("words")
     commands.add_parser("list")
@@ -88,8 +90,8 @@ def main():
             key = list(BRIEFS)[a.index - 1]
             result = trial(key, a.pick) if a.pick else {"question": BRIEFS[key], "rules": MENU}
         elif a.action == "probe":
-            from .probe import DEMO as probes, suggest
-            result = suggest(read(a.path) if a.path else probes)
+            from .probe import DEMO as probes, exact_small, suggest
+            result = (exact_small if a.exact else suggest)(read(a.path) if a.path else probes)
         elif a.action in ("packet", "score"):
             from .exam import tasks
             items = tasks(a.seed)

@@ -46,6 +46,8 @@ Which strings can be split into tokens a, ab and bc? Start with `python3 -m expe
 
 Checking aa cannot separate the rules. Check aabc by hand. The split a + a + bc works. Add its expected label and rerun. Checking ab now eliminates shortest. The selector minimizes the largest remaining group after **one** answer. It assumes correct labels and equally costly questions. Use separate examples to test the winner.
 
+For at most 12 remaining rules and 32 open questions, use `probe --exact choices.json` to minimize the total worst-case number of questions. This assumes one supplied rule is correct and each label costs the same. The result shows how many questions each first choice could cost including later decisions. In the paired test in `tests/test_transfer_lead.py`, splitting 12 rules evenly takes five questions in one table. An 8–4 split takes four. In the other table the even split wins. Check for a missing rule separately.
+
 ### When the right rule might be absent
 
 ```sh

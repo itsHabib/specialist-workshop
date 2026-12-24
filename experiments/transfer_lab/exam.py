@@ -289,7 +289,7 @@ _SPECS = (
      ([[1, 1, 1, 0]], []), ([[0, 1, 1, 1], [0, 0, 0, 0]], [1]),
      ([[0, 0, 0, 0], [0, 1, 0, 1], [1, 0, 0, 1]], [0, 1])),
     (_threshold, (5, 1, (1, 5)),
-     "Rows are [score,label,weight]. Predict 1 for score >= t and 0 otherwise. "
+     "Rows are [score,label,weight], label 0 or 1, weight positive. Predict 1 for score >= t and 0 otherwise. "
      "Return integer t in 0..6 minimizing total misclassified weight, smallest t on ties.",
      ([[5, 0, 2]], 6), ([[2, 1, 1], [3, 0, 1]], 0),
      ([[4, 0, 5], [3, 1, 2], [3, 1, 2]], 5)),
@@ -312,33 +312,33 @@ _SPECS = (
      ([[2, 3, 1, 0]], 2), ([[1, 0, 2, 3], [0, 2, 1, 3]], 0),
      ([[0, 1, 2, 3], [1, 0, 2, 3], [2, 1, 0, 3]], 1)),
     (_replicas, (4, 2),
-     "Rows are [replica,value] in arrival order. Keep only each replica's final "
+     "Rows are [replica,value] in arrival order. Values are nonnegative. Keep only each replica's final "
      "report. Return the value held by strictly more than half the reporting "
      "replicas, or -1 if none.",
      ([[0, 2], [1, 1]], -1), ([[0, 0], [0, 1]], 1),
      ([[0, 0], [1, 0], [0, 2], [2, 2]], 2)),
     (_snapshot, (3, 3, (-1, 3)),
      "Rows are [key,revision,value] in arrival order. For each key keep the "
-     "highest revision, breaking ties by latest arrival. Value -1 deletes "
+     "highest revision, breaking ties by latest arrival. Values are >= -1. Value -1 deletes "
      "that key. Return surviving [key,value] rows sorted by key.",
      ([[1, 2, 2], [1, 3, -1]], []), ([[1, 1, 2], [0, 2, 0]], [[0, 0], [1, 2]]),
      ([[1, 3, 2], [1, 3, -1], [1, 1, 0]], [])),
     (_cache, (2, 2),
-     "Rows are [elapsed,key]. Start with an empty two-entry cache at time 0. "
+     "Rows are [elapsed,key] with elapsed >= 0. Start with an empty two-entry cache at time 0. "
      "Advance by elapsed, purge entries aged >=4 since insertion, then read key. "
      "A hit refreshes recency only. On miss insert it, evicting the least recently "
      "accessed entry if full. Return hit count.",
      ([[0, 0], [1, 0]], 1), ([[0, 0], [1, 1], [1, 2], [1, 0]], 0),
      ([[0, 1], [2, 1], [2, 1]], 1)),
     (_bucket, (5, (1, 6)),
-     "Start with 5 credits. For each [elapsed,cost] add elapsed credits up to "
+     "Start with 5 credits. For each [elapsed,cost] (elapsed >= 0, cost > 0) add elapsed credits up to "
      "a balance of 5. If affordable accept and spend cost, else spend nothing. "
      "Return accepted row indices in order.",
      ([[0, 5], [0, 1]], [0]), ([[1, 6], [0, 2]], [1]),
      ([[5, 5], [0, 1], [1, 1]], [0, 2])),
     (_batch, (1, 1, 1, 1, 1, 1),
      "Start registers at [0,0]. Each row is two concatenated [register,expected,new] "
-     "triples. Apply in order, replacing the indexed register if equal to expected. "
+     "triples. All six entries are binary. Apply in order, replacing the indexed register if equal to expected. "
      "On any mismatch undo this whole row and skip its remainder. Continue with "
      "the next row. Return final registers.",
      ([[0, 0, 1, 0, 1, 0]], [0, 0]), ([[0, 0, 1, 1, 0, 1]], [1, 1]),
@@ -356,13 +356,13 @@ _SPECS = (
      ([[4], [4]], [1]), ([[5], [2], [5]], []),
      ([[4], [5], [3], [2], [0], [1]], [1, 5])),
     (_shares, ((1, 9),),
-     "Rows are [weight]. Allocate 11 units in proportion to weights. Take the "
+     "Rows are [weight] with weight > 0. Allocate 11 units in proportion to weights. Take the "
      "floor of each exact quota and distribute leftovers one each in descending "
      "order of fractional remainder, smaller indices first on ties. Return units in row order.",
      ([[1], [1]], [6, 5]), ([[1], [2]], [4, 7]),
      ([[2], [4]], [4, 7])),
     (_median, ((-5, 5), (1, 5)),
-     "Rows are [value,weight]. Return the smallest integer x minimizing the "
+     "Rows are [value,weight] with weight > 0. Return the smallest integer x minimizing the "
      "sum of weight times absolute distance from value to x.",
      ([[-2, 1], [3, 1]], -2), ([[0, 1], [2, 3]], 2),
      ([[-1, 1], [0, 1], [3, 3]], 3)),
@@ -374,19 +374,19 @@ _SPECS = (
      ([[11], [0], [1]], 0)),
     (_align, (9, 9),
      "Rows are [a,b]. For shift d compare each a at index i to b at (i+d) modulo "
-     "row count n. Sum absolute differences after removing one largest difference. "
+     "row count n. Sum absolute differences after removing one largest difference (an empty sum is zero). "
      "Return d in 0..n-1 minimizing this sum, smallest d on ties.",
      ([[1, 3], [3, 1]], 1), ([[2, 9]], 0),
      ([[0, 2], [2, 4], [4, 9]], 2)),
     (_infer, (1, 1, 1, 1, 2),
      "Infer four unknown bits. Each row [a,b,c,d,total] claims that the dot "
-     "product of its first four entries and the bits equals total. Allow at most "
+     "product of its first four entries and the bits equals total. Coefficients are binary. Repeated rows count separately. Allow at most "
      "one false row. Return the bits shared by all feasible assignments with -1 "
      "at each uncertain position, or [] if impossible.",
      ([[1, 1, 1, 1, 0]], [-1] * 4), ([[0, 0, 0, 0, 1], [0, 0, 0, 0, 2]], []),
      ([[1, 1, 1, 1, 0], [1, 1, 1, 1, 0], [1, 1, 1, 1, 1]], [0] * 4)),
     (_rates, (),
-     "Rows are [successes,attempts] with 0 <= successes <= attempts <= 1000000000. "
+     "Rows are [successes,attempts] with 0 <= successes <= attempts <= 1000000000 and attempts > 0. "
      "Return all row indices in descending order of the exact ratio successes / "
      "attempts, smaller indices first on ties.",
      ([[1, 2], [2, 4]], [0, 1]), ([[0, 1], [1, 2]], [1, 0]),

@@ -134,6 +134,13 @@ _V6_STRICT_FILES = (
     "tests/test_native_kernel_foundry.py",
     "tests/test_instrument_lab_ui.py",
     "tests/test_domain_neutrality.py",
+    "workshop/verifier_diversity.py",
+    "src/specialist_workshop/__init__.py",
+    "src/specialist_workshop/second_check.py",
+    "experiments/verifier_lab/__init__.py",
+    "experiments/verifier_lab/inspect_second_check.py",
+    "experiments/verifier_lab/README.md",
+    "tests/test_second_check_evidence.py",
 )
 
 _TEXT_SUFFIXES = {
@@ -173,7 +180,7 @@ def _tracked_files() -> list[Path]:
         files = [p for p in REPO_ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
 
     seen = {p.resolve() for p in files}
-    for sub in ("workshop", "tests", "experiments", "skills", "static", "docs"):
+    for sub in ("workshop", "src", "tests", "experiments", "skills", "static", "docs"):
         sub_dir = REPO_ROOT / sub
         if sub_dir.is_dir():
             for p in sub_dir.rglob("*"):

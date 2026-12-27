@@ -1,15 +1,8 @@
-# Monday: bring one recurring work problem
+# Try a recurring decision
 
-Start at **http://127.0.0.1:8787/packages**. The goal is a repeatable experiment
-that can find a worthwhile specialist task—not a mandatory fine-tuning win.
-The generic package path supports contracts, JSON schemas, examples/provenance,
-family-separated splits, real supervised LoRA, checkpoint inference, comparisons,
-corrections as new versions, and a resettable environment interface.
+Start [the local app](../README.md#local-development) and open [Task packages](http://127.0.0.1:8787/packages). A support request arrives. Can a small model route it better than always choosing the most common answer? Import the starter package, run the majority baseline and inspect its mistakes before deciding whether to train.
 
-Use actual company data only in a separately approved work environment with an
-approved state directory and provider. This repository contains
-synthetic examples and existing personal research fixtures. This workflow does
-not connect employer systems or authorize moving company data here.
+The starter uses invented requests. Keep sensitive inputs and generated artifacts in a separate approved environment. Training runs save the entire package locally. Use only data you can retain.
 
 ## 1. Decide whether the problem fits
 
@@ -85,19 +78,9 @@ TASK_REF='support-intake@dd72cbdfb154394c1a5aceefe8f808e4f82ba7356902f02e230c1f3
 .venv/bin/python -m workshop.experiment preview "$TASK_REF"
 ```
 
-`preview` shows the actual serialized assistant target, tokenizer-template hash,
-token length, pinned model and completion protocol. This matters: the pinned
-Qwen template adds an empty thinking channel during SFT. The substrate records
-raw output separately and recognizes only that exact empty channel boundary.
-It does not extract arbitrary JSON from prose, rewrite labels or discard nonempty
-reasoning to manufacture a pass.
+The preview uses the [pinned local model](../workshop/local_model.py) and can download the snapshot on first use. It shows the serialized assistant target, tokenizer template hash, token count and output protocol. Check the first target before training. A package run records raw output. It can remove an empty leading thinking channel before a JSON object. Prose, nonempty reasoning and malformed JSON remain visible to the grader.
 
-The current package backend is pinned Qwen3-4B on Apple Silicon, with greedy
-260-token generation and a 4,000-token inference limit. Training rejects examples
-above 2,048 tokens. Changing model/backend or arbitrary decoding recipes still
-requires a small reviewed code/configuration extension; there is no claim of
-universal model support. The original classification UI separately retains its
-pinned 1.5B backend.
+For Apple Silicon the classifier and packages share a 4-bit MLX conversion of Granite 4.2 3B. Inference requests direct JSON replies. Package generation is greedy with a 260-token generation limit and a 4,000-token input limit. Package training rejects examples over 2,048 tokens. Earlier measurements use the model identified in each historical report. Re-evaluate with the current revision before making a comparison.
 
 ## 4. Establish baselines, then train only if justified
 

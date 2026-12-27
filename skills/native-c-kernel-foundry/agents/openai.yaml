@@ -1,0 +1,4 @@
+interface:
+  display_name: "Native C Kernel Foundry"
+  short_description: "Compile specialist MLPs and Set-Attention Transformers into verified C11/Accelerate & C99 kernels"
+  default_prompt: "Use $native-c-kernel-foundry to compile specialist weights (.safetensors or JSON) into a 64-byte-aligned C11/Accelerate or C99 shared library and gate <= 1e-12 float64 parity, ctypes FFI bounds, and ASan/UBSan safety."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Instrument Lab UI & Thin-Client Gate"
+  short_description: "Compile #FAF8F4 pre-commit SHA-256 research instruments and audit <= 4 KB IP-locked thin clients"
+  default_prompt: "Use $instrument-lab-ui to compile a #FAF8F4 pre-commit counterfactual & conformal research instrument, prove zero postEventReveal leakage, and audit <= 4,096 B thin-client IP lockdown."

@@ -4,7 +4,7 @@ The platform works end to end and trained real adapter weights. The first CI spe
 
 ## Final matched comparison
 
-Both runs used the same Qwen2.5-1.5B 4-bit base revision, skill prompt, numbered-line representation, 51 external inputs, greedy decoding, 220-token output limit, and v2 scorer. The specialist adds the locally trained adapter.
+Both runs used the same Local-Open-1.5B 4-bit base revision, skill prompt, numbered-line representation, 51 external inputs, greedy decoding, 220-token output limit, and v2 scorer. The specialist adds the locally trained adapter.
 
 | Metric | Base model | Specialist |
 | --- | ---: | ---: |
@@ -26,7 +26,7 @@ Selecting an existing source line guarantees a mechanically faithful quote when 
 - Training run: `job-0ef50463c8e3` ([loss telemetry](../artifacts/experiments/job-0ef50463c8e3.log)).
 - Specialist run: `job-5405ebec4cab` ([raw outputs](../artifacts/experiments/job-5405ebec4cab.json)).
 - All completed runs: [index](../artifacts/experiments/index.json), including unsuccessful earlier experiments.
-- Base model: `mlx-community/Qwen2.5-1.5B-Instruct-4bit`, revision `8b403126fc14f14cfc99bb4cfa72ecbc129ea677`.
+- Base model: `local-open/compact-1.5b-instruct-4bit`, revision `8b403126fc14f14cfc99bb4cfa72ecbc129ea677`.
 - Adapter SHA-256: `906c3dc24dded32a6dba10ffa1456016ea3885a2d3e0a7751c4ec5c0adfe69fc`.
 - Skill snapshot: `db48dc6e83a8110605b72dd41024331893d9dc92c37755ba7a34d035364b30f3`.
 - Test fingerprint: `1a0f19e8c4087c96c6e9b345fc77bd08802642e1ae7e736397bcf2999e1eb7ff`.
@@ -48,7 +48,7 @@ The CI corpus was never used for gradient updates. However, observed errors info
 
 Supervision improved short-input behavior substantially, while transfer to noisy CI excerpts remained weak. The gap between 10/10 isolated lines and 18/41 real excerpts points to the next useful work: production-like examples, clearer label adjudication, and a genuinely fresh evaluation set. It does not justify more platform infrastructure or a claim that the model beats frontier models.
 
-The DeepSeek book's chapters 7–8 informed the staged approach: supervised adaptation first, checked teacher demonstrations as a possible next data source, and reward-based optimization only after the grader is trustworthy. This POC implements QLoRA; it does not implement GRPO, teacher distillation, or foundation-model pretraining.
+The Open-PostTrain book's chapters 7–8 informed the staged approach: supervised adaptation first, checked teacher demonstrations as a possible next data source, and reward-based optimization only after the grader is trustworthy. This POC implements QLoRA; it does not implement GRPO, teacher distillation, or foundation-model pretraining.
 
 ## Live application check
 

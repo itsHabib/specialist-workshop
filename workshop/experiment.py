@@ -13,7 +13,7 @@ import tempfile
 import time
 from workshop import packages,store
 from workshop.completion import decode,VERSION
-from workshop.analytics import MODEL_ID,MODEL_REVISION
+from workshop.local_model import MODEL_ID, MODEL_REVISION, json_prompt
 from workshop.domain import check_training_length,digest
 
 
@@ -68,7 +68,7 @@ class Local:
         from mlx_lm import generate
         from mlx_lm.sample_utils import make_sampler
         mx.random.seed(29)
-        prompt=self.tokenizer.apply_chat_template(packages.messages(package,value),tokenize=False,add_generation_prompt=True)
+        prompt=json_prompt(self.tokenizer, packages.messages(package, value))
         tokens=len(self.tokenizer.encode(prompt))
         if tokens>4000:raise ValueError('Input exceeds 4000-token limit')
         start=time.perf_counter()

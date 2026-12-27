@@ -8,11 +8,10 @@ import time
 import uuid
 
 from workshop.domain import Skill, digest
+from workshop.local_model import MODEL_ID, MODEL_REVISION
 
 ROOT = Path(__file__).resolve().parents[1]
 STATE = Path(os.environ.get("WORKSHOP_STATE", ROOT / ".state")).resolve()
-MODEL_ID = "mlx-community/Qwen2.5-1.5B-Instruct-4bit"
-MODEL_REVISION = "8b403126fc14f14cfc99bb4cfa72ecbc129ea677"
 
 
 def atomic_json(path, value):

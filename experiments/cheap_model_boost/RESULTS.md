@@ -38,9 +38,9 @@ outline: this is a test of supplied guidance, not same-model self-improvement.
 | Model | Source-only baseline | With algorithm guide |
 |---|---|---|
 | Llama 3.2 1B | 0/18; incomplete function, 1.7 seconds | Hit the 6,000-output-token cap in 75.7 seconds; execution-invalid, no candidate scored |
-| Qwen 2.5 7B | 0/18; indexing exception, 21.3 seconds | 0/18; undefined helper/scope errors, 42.4 seconds |
+| Local-Open 7B | 0/18; indexing exception, 21.3 seconds | 0/18; undefined helper/scope errors, 42.4 seconds |
 
-No rescue here either. The guide changed Qwen's approach but did not produce a
+No rescue here either. The guide changed Local-Open's approach but did not produce a
 working implementation. A longer answer from 1B mostly spent the output budget.
 [Follow-up receipts](receipts/representation-01/) retain the guide, identities,
 source and failures. This follow-up did not give execution feedback or retries;

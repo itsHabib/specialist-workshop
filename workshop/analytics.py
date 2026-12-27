@@ -3,8 +3,8 @@ import json
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-MODEL_ID = 'mlx-community/Qwen3-4B-Instruct-2507-4bit'
-MODEL_REVISION = '50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b'
+from workshop.local_model import MODEL_ID, MODEL_REVISION
+
 METRICS = ('total_time','run_total','best_run_lap','run_1','run_8','rowing','sled_pull','wall_balls','roxzone')
 POOLED = set(METRICS) - {'run_total','best_run_lap'}
 

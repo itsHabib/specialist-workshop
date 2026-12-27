@@ -1,8 +1,8 @@
 {
-  "provider": "qwen2.5:7b",
-  "requested_model": "qwen2.5:7b",
+  "provider": "local-open:7b",
+  "requested_model": "local-open:7b",
   "usage": {
-    "model": "qwen2.5:7b",
+    "model": "local-open:7b",
     "prompt_eval_count": 4450,
     "eval_count": 629,
     "total_duration": 36656368084,

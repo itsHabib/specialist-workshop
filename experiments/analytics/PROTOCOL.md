@@ -21,13 +21,13 @@ This is independent model adjudication, not human expert validation. Shared
 vocabulary and conceptual primitives are intentional; no random-row split or
 production-quality claim. Test family descriptions are absent from model input.
 
-Local model: mlx-community/Qwen3-4B-Instruct-2507-4bit, pinned revision
+Local model: local-open/compact-4b-instruct-4bit, pinned revision
 50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b. It fits the available Mac with batch one.
-Shopify Flow used Qwen3-32B, proprietary artifacts, much more training and real
+Shopify Flow used Local-Open-32B, proprietary artifacts, much more training and real
 corrective feedback; this small local experiment is not a comparable test of its
 performance. Download uses available local disk, not a paid training service.
 
-Comparisons: Qwen base; the same base plus an explicit interpretation checklist;
+Comparisons: Local-Open base; the same base plus an explicit interpretation checklist;
 a fresh supervised adapter with the baseline prompt; existing tool-free Claude
 reference with the baseline prompt on all 24 final inputs. Decode greedily for
 MLX, max 260 output tokens. Do not hand-code an intent-answer table. An always-

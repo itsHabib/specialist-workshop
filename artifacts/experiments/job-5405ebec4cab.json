@@ -10,7 +10,7 @@
     "created_at": 1789240873.656169,
     "progress": 51,
     "total": 51,
-    "model_id": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+    "model_id": "local-open/compact-1.5b-instruct-4bit",
     "model_revision": "8b403126fc14f14cfc99bb4cfa72ecbc129ea677",
     "skill_fingerprint": "db48dc6e83a8110605b72dd41024331893d9dc92c37755ba7a34d035364b30f3",
     "test_fingerprint": "1a0f19e8c4087c96c6e9b345fc77bd08802642e1ae7e736397bcf2999e1eb7ff",

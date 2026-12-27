@@ -1,0 +1,93 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Read the break · Specialist Workshop</title>
+<style>
+*{box-sizing:border-box}body{background:#f6f5ed;color:#152e31;font:16px/1.4 system-ui;margin:0 auto;max-width:1080px;padding:20px 4% 70px}
+header,.line,nav{display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap}
+header{font-size:13px;letter-spacing:.04em;border-bottom:1px solid #a8b7ae;padding-bottom:12px}
+h1{font:normal clamp(33px,4.4vw,51px)/1.1 Georgia;margin:20px 0 8px}p{max-width:65ch;margin:8px 0 14px}button,select{color:inherit;font:inherit;min-height:44px;background:#fff;border:1px solid #70837c;border-radius:6px;padding:9px 13px;cursor:pointer;max-width:100%}button:focus-visible,select:focus-visible,input:focus-visible{outline:3px solid #c96929;outline-offset:2px}
+#stage{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:24px;margin:20px 0}canvas{display:block;width:100%;border-radius:9px;background:#153f39}small{color:#405c54}
+#choices{display:flex;gap:10px}#choices button{flex:1;background:#174f48;color:white;font-weight:600}#choices button[aria-pressed=true]{background:#ffda83;color:#192b27}
+input{width:100%;min-height:32px;accent-color:#185648;margin:0}#feedback{border-left:4px solid #bb6a23;padding:5px 12px;margin:15px 0}
+h2{font:normal 26px Georgia;margin:0 0 10px}#panel{border-top:1px solid #a8b7ae;padding-top:14px;margin-top:20px}
+#chart{display:grid;grid-template-columns:auto 1fr auto;gap:10px;align-items:center;margin-top:15px;font-size:15px;font-variant-numeric:tabular-nums}i{background:#dfe4dc}i b{height:12px;background:#366c7e;display:block}
+@media(max-width:720px){#stage{display:block;margin:12px 0}header{font-size:12px}h1{margin-top:15px}#choices{margin-top:8px}h2{margin-top:8px}#chart{font-size:14px}}
+</style>
+<header><strong>Specialist Workshop</strong><span>Football · Synthetic plays</span></header>
+<h1>Will the receiver cut?</h1>
+<p>The white dot has run for one second. The orange dot is a defender. A cut takes the receiver away from that defender. Pick where the receiver will be 1.5 seconds later, then see what a model trained on 40 games chose.</p>
+<section id="preview"><p>Preview mode. Open in a browser for the animated field.</p><!--PREVIEW--></section><main hidden>
+<div class="line"><strong id="id"></strong><select id="mode" aria-label="Opponent behavior"></select></div>
+<div id="stage"><div>
+<canvas width="1000" height="680" id="field" aria-label="Receiver path with two projected endpoints" role="img"></canvas>
+<div class="line"><small id="time"></small><small>Grid · 5 yards</small></div>
+<input type="range" id="clock" min="0" max="100" value="100" aria-label="Time since snap in hundredths of a second">
+<nav><button id="replay">Replay start</button><button id="next">Next play →</button></nav></div>
+<div>
+<h2 id="gap"></h2>
+<div id="choices"><button>Straight</button><button>Cut</button></div>
+<div id="feedback" role="status">Make your pick to reveal the run.</div>
+<small id="note"></small>
+<div id="panel" hidden><strong>Mean miss across 96 plays</strong>
+<div id="chart"></div>
+<p><small>Lower is better. Shuffled training breaks the link between the defender and the outcome. Change the opponent tendency to test the same model on the same starting positions.</small></p>
+<button id="failure">Find a model mistake</button>
+</div></div></div>
+<details><summary>What did the model learn?</summary>
+<p>The selector compares straight and cut forecasts using defender distance or receiver speed. It learns a rule on 320 plays grouped by game. In the training scenario a close defender usually means a cut away. Reversing that tendency changes which routes are likely without moving the starting dots. We keep the trained selector fixed.</p>
+<p>The ending is a generated point. The curve interpolates to it. This exercise illustrates a failure under changing conditions. It cannot measure performance on real games.</p></details>
+</main><script>
+const study=/*STUDY*/, $=s=>document.getElementById(s), ctx=$('field').getContext('2d'),names=['Straight','Cut'],buttons=[...$('choices').children]
+let index=0,choice=null,anim=0;
+for(const key of Object.keys(study))$('mode').add(new Option(key,key))
+const batch=()=>study[$('mode').value],row=()=>batch().rows[index]
+function draw(){
+ const r=row(),[gap,side,speed,drift]=r.x,t=+$('clock').value/100;
+ const xy=([x,y])=>[360+x*35,340-y*35]
+ const path=(points,col,w,dash=[])=>{ctx.beginPath();ctx.setLineDash(dash);ctx.strokeStyle=col;ctx.lineWidth=w;for(const p of points)ctx.lineTo(...xy(p));ctx.stroke();ctx.setLineDash([])}
+ const dot=(p,c,n)=>{ctx.fillStyle=c;ctx.beginPath();ctx.arc(...xy(p),n,0,2*Math.PI);ctx.fill()}
+ const label=(p,s,color)=>{ctx.fillStyle=color;ctx.font='bold 34px system-ui';ctx.fillText(s,...xy(p))}
+ ctx.fillStyle='#133f39';ctx.fillRect(0,0,1000,680)
+ for(let i=-10;i<20;i+=5)path([[i,-10],[i,10]],'#386359',2)
+ for(let j=-5;j<=5;j+=5)path([[-11,j],[19,j]],'#386359',2)
+ const point=(end,u)=>{const f=Math.max(0,u/1.5)**2;return [speed*u+f*(end[0]-1.5*speed),drift*u+f*(end[1]-1.5*drift)]}
+ const line=(end,from,to)=>Array.from({length:61},(_,i)=>point(end,from+(to-from)*i/60))
+ const defender=[1.6,-side*gap]
+ dot(defender,'#ffa75a',16);label([-4.7,-side*gap+.15],'Defender','#ffbe80')
+ if(t>=1)r.paths.forEach((end,j)=>{const col=j?'#ffe188':'#98dbfa';path(line(end,0,1.5),col,5,[12,10]);dot(end,col,10);label([13,end[1]+.12],names[j],col)})
+ path(line(r.actual,-1,t-1),'#fff',7);dot(point(r.actual,t-1),'#fff',15)
+ if(t===1)label([-8,side*4],'Receiver','#fff')
+ $('time').textContent=t.toFixed(2)+' s after snap'
+}
+function play(){
+ cancelAnimationFrame(anim);let start=performance.now(),from=choice===null?0:100,to=choice===null?100:250
+ function tick(now){$('clock').value=Math.min(to,from+Math.floor((now-start)/14));draw();if(+$('clock').value<to)anim=requestAnimationFrame(tick)}
+ anim=requestAnimationFrame(tick)
+}
+function start(){
+ cancelAnimationFrame(anim);choice=null;const r=row()
+ $('id').textContent='Game '+(r.game+1)+' · Play '+(r.play+1)
+ $('gap').textContent=r.x[0].toFixed(1)+' yards of lateral space'
+ $('clock').max=100;$('clock').value=100;$('replay').textContent='Replay start'
+ $('feedback').textContent='Make your pick to reveal the run.';$('note').textContent='The white line shows the route so far. Dashed lines show two possible endings.'
+ $('panel').hidden=true;buttons.forEach(b=>b.setAttribute('aria-pressed','false'));draw()
+}
+function reveal(j){
+ choice=j;buttons.forEach((b,k)=>b.setAttribute('aria-pressed',String(j===k)))
+ const r=row(),m=r.pick,other=1-m
+ $('feedback').textContent='Your miss was '+r.errors[j].toFixed(2)+' yd. The model chose '+names[m]+' and missed by '+r.errors[m].toFixed(2)+' yd.'
+ $('note').textContent=names[other]+' was '+Math.abs(r.errors[other]-r.errors[m]).toFixed(2)+' yd '+(r.errors[other]<r.errors[m]?'closer.':'farther away.')
+ $('clock').max=250;$('replay').textContent='Replay finish';$('panel').hidden=false;$('chart').replaceChildren()
+ for(const label of ['Straight','Cut','Learned','Shuffled']){
+ const value=batch().summary[label],el=document.createElement('i'),bar=document.createElement('b')
+ bar.style.width=value/6*100+'%';if(label==='Learned')bar.style.background='#ab5b1f';el.append(bar);const name=document.createElement('span'),num=document.createElement('span');name.textContent=label;num.textContent=value.toFixed(2)+' yd';$('chart').append(name,el,num)
+ }
+ play()
+}
+buttons.forEach((b,j)=>b.onclick=()=>reveal(j))
+$('mode').onchange=()=>{let old=choice;start();if(old!==null)reveal(old)}
+$('clock').oninput=()=>{cancelAnimationFrame(anim);draw()}
+$('next').onclick=()=>{index=(index+1)%batch().rows.length;start()}
+$('replay').onclick=play
+$('failure').onclick=()=>{for(let i=1;i<=batch().rows.length;i++){let k=(index+i)%batch().rows.length,r=batch().rows[k];if(r.errors[r.pick]>r.errors[1-r.pick]){index=k;start();reveal(1-r.pick);$('field').scrollIntoView({block:'nearest'});return}}}
+start();$('preview').hidden=true;document.querySelector('main').hidden=false
+</script></html>

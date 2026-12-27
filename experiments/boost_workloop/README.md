@@ -12,7 +12,7 @@ replacement for your editor or a general hosted agent service.
 ## Try it
 
 Requires Python 3.12+, Docker, and either authenticated Claude Code (`haiku`,
-`sonnet`) or Ollama (`qwen2.5:7b`, `llama3.2:1b`). From this repository:
+`sonnet`) or Ollama (`local-open:7b`, `llama3.2:1b`). From this repository:
 
 ```sh
 python3 - <<'PY'

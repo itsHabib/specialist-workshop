@@ -14,12 +14,12 @@ Final acceptance used the original regression tests and 14 external CLI cases.
 
 | Intervention | Model | Final acceptance | First valid candidate / run duration | Calls | Reported model cost |
 |---|---|---|---|---:|---:|
-| Ordinary loop, v0 | Local Qwen 2.5 7B | Failed | — / 291s | 12 | Unpriced |
-| Tests after each edit, v0 | Qwen 7B | Failed | — / 458s | 12 | Unpriced |
+| Ordinary loop, v0 | Local Local-Open 7B | Failed | — / 291s | 12 | Unpriced |
+| Tests after each edit, v0 | Local-Open 7B | Failed | — / 458s | 12 | Unpriced |
 | Same feedback loop, v0 | Haiku | Passed | 40s / 110s | 8 | $0.210 |
-| Frozen prose lesson, v1 | Qwen 7B | Failed; stopped repeating | — / 270s | 6 | Unpriced |
-| Verified geometry source available, v1 | Qwen 7B | Failed; stalled on comments | — / 290s | 7 | Unpriced |
-| Fresh worker after stalled Qwen, v0 | Haiku | Passed; call allowance reached | 35s / 89s | 8 | $0.289 |
+| Frozen prose lesson, v1 | Local-Open 7B | Failed; stopped repeating | — / 270s | 6 | Unpriced |
+| Verified geometry source available, v1 | Local-Open 7B | Failed; stalled on comments | — / 290s | 7 | Unpriced |
+| Fresh worker after stalled Local-Open, v0 | Haiku | Passed; call allowance reached | 35s / 89s | 8 | $0.289 |
 | Fresh worker after reuse, v1 | Haiku | Failed compact JSON; numeric results correct | — / 67s | 6 | $0.167 |
 | External development check after that failure | Haiku | Passed | 23s / 45s | 5 | $0.119 |
 | Actual `--check` CLI, original broken v1 source | Haiku | Passed | 113s / 122s | 6 | $0.210 |
@@ -39,13 +39,13 @@ execution, not a model capability ceiling.
 2. **Test the contract beyond the existing suite.** Haiku's v1 rescue passed all
    five visible tests but emitted spaced JSON. A caller-owned development check
    exposed the mismatch; the next edit fixed it. Keep final grading separate.
-3. **Reuse correct work.** A verified geometry component got Qwen past the math.
+3. **Reuse correct work.** A verified geometry component got Local-Open past the math.
    It still missed CLI details. Prior acceptance covers the old contract, not
    the new integration. Source reuse is useful even when prose lessons fail.
 4. **Escalate with evidence.** A fresh Haiku continuation solved the stalled v0
    task. Preserve the current patch, raw failure and original tests; count both
    attempts. Changing models is not proof that more agents improve one model.
-5. **Keep lessons provisional.** A generated lesson changed Qwen's approach but
+5. **Keep lessons provisional.** A generated lesson changed Local-Open's approach but
    did not produce a correct program. The later lesson export is a candidate
    for future use, not a promoted policy or learned model weights.
 

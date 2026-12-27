@@ -1,7 +1,7 @@
 {
   "variant": 1,
   "final_seed": 90149,
-  "worker": "qwen2.5:7b",
+  "worker": "local-open:7b",
   "component": {
     "schema": "boost-component.v1",
     "source_name": "rectarea.py",

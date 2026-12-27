@@ -1175,13 +1175,13 @@
     }
   },
   {
-    "model": "qwen2.5:7b",
+    "model": "local-open:7b",
     "arm": "simple",
     "receipt": {
-      "provider": "qwen2.5:7b",
-      "requested_model": "qwen2.5:7b",
+      "provider": "local-open:7b",
+      "requested_model": "local-open:7b",
       "usage": {
-        "model": "qwen2.5:7b",
+        "model": "local-open:7b",
         "prompt_eval_count": 537,
         "eval_count": 435,
         "total_duration": 21207082792,
@@ -2389,13 +2389,13 @@
     }
   },
   {
-    "model": "qwen2.5:7b",
+    "model": "local-open:7b",
     "arm": "guided",
     "receipt": {
-      "provider": "qwen2.5:7b",
-      "requested_model": "qwen2.5:7b",
+      "provider": "local-open:7b",
+      "requested_model": "local-open:7b",
       "usage": {
-        "model": "qwen2.5:7b",
+        "model": "local-open:7b",
         "prompt_eval_count": 724,
         "eval_count": 1039,
         "total_duration": 42338511500,

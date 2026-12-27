@@ -16,8 +16,8 @@ Gold answers scored the completed trajectory and never selected an attempt.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | GPT-6 Astra, one shot | 12/12 | 12/12 (no retries allowed) | 12 | $0.1380500 | 2.15 / 4.11 |
 | GPT-5.6 Luna, up to 3 | 11/12 | 12/12 | 13 | $0.0035842 | 1.75 / 4.16 |
-| Local Qwen3-4B base, up to 3 | 3/12 | 5/12 | 17 | Unknown local cost | 2.32 / 6.95 |
-| Existing Qwen3-4B adapter, up to 3 | 7/12 | 7/12 | 16 | Unknown local cost | 1.74 / 5.65 |
+| Local Local-Open-4B base, up to 3 | 3/12 | 5/12 | 17 | Unknown local cost | 2.32 / 6.95 |
+| Existing Local-Open-4B adapter, up to 3 | 7/12 | 7/12 | 16 | Unknown local cost | 1.74 / 5.65 |
 
 Astra cost approximately $0.011504 per successful task; Luna with repair cost
 $0.000299. Those denominators include costs of failed attempts and all assigned

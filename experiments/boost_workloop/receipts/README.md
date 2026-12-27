@@ -7,7 +7,7 @@ model responses, usage, test observations and external grading when present.
 Failed and stopped trials are retained. The lesson-call directory contains the
 original ad-hoc distillation; `workloop-learn-cli` is the later live CLI export.
 Neither demonstrates transfer. `geometry-component` is the code supplied to
-Qwen; `workloop-component-cli` exercises export from the final accepted CLI run.
+Local-Open; `workloop-component-cli` exercises export from the final accepted CLI run.
 
 Native request/process files and raw client logs are excluded. Host home and
 client temporary paths are replaced with markers; sandbox paths remain useful

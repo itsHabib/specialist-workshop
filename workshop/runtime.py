@@ -4,7 +4,7 @@ import os
 import time
 
 from workshop.domain import messages_for
-from workshop.store import MODEL_ID, MODEL_REVISION
+from workshop.local_model import MODEL_ID, MODEL_REVISION, json_prompt
 
 
 class LocalModel:
@@ -19,8 +19,7 @@ class LocalModel:
         from mlx_lm import generate
         from mlx_lm.sample_utils import make_sampler
         mx.random.seed(17)
-        prompt = self.tokenizer.apply_chat_template(messages_for(skill, text), tokenize=False,
-                                                   add_generation_prompt=True)
+        prompt = json_prompt(self.tokenizer, messages_for(skill, text))
         tokens = len(self.tokenizer.encode(prompt))
         if tokens > 6000:
             raise ValueError("Input exceeds the local 6000-token limit; provide a smaller excerpt.")

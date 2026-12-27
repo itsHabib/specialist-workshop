@@ -1,8 +1,6 @@
 # Original classifier and API
 
-The earlier text-classification interface remains available at `http://127.0.0.1:8787/`. It uses a pinned Qwen2.5-1.5B model; task packages use Qwen3-4B. These details and measurements describe the original classifier experiment.
-
-
+Open the classifier at [localhost](http://127.0.0.1:8787/). It uses the same [pinned local model](../workshop/local_model.py) as task packages. Historical scores below used earlier models. A checkpoint from a different base revision cannot be reused.
 
 ```sh
 curl http://127.0.0.1:8787/api/infer \
@@ -61,4 +59,4 @@ node --check static/analytics.js
 
 This is a single-user localhost application. Run one Uvicorn worker. It is not ready for exposure to other machines: hosted use requires authentication, tenant isolation, quotas, and a durable job service.
 
-Architecture and the connection to the DeepSeek book: [design notes](DESIGN.md). Initial measurements and limitations: [experiment report](EXPERIMENT.md).
+Architecture and the connection to the open post-training book: [design notes](DESIGN.md). Initial measurements and limitations: [experiment report](EXPERIMENT.md).

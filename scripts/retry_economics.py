@@ -19,6 +19,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from workshop import packages, store
 from workshop.completion import decode
 from workshop.experiment import Local, checkpoint, read_run, MODEL_ID, MODEL_REVISION
+from workshop.local_model import json_prompt
 from workshop.domain import digest
 
 RATES = {'gpt-6-astra': (10, 1, 50), 'gpt-5.6-luna': (.2, .02, 1.2)}
@@ -151,7 +152,7 @@ def main(argv=None):
                 from mlx_lm import generate
                 from mlx_lm.sample_utils import make_sampler
                 mx.random.seed(29)
-                prompt=local.tokenizer.apply_chat_template(messages,tokenize=False,add_generation_prompt=True)
+                prompt=json_prompt(local.tokenizer, messages)
                 tokens=len(local.tokenizer.encode(prompt))
                 if tokens>4000: raise RuntimeError('Local context budget exhausted')
                 start=time.perf_counter()

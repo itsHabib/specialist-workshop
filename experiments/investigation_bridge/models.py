@@ -15,7 +15,7 @@ SCHEMA = {"type": "object", "additionalProperties": False, "properties": {
 
 def complete(prompt, provider, out, timeout=150, stop=None, schema=None, max_budget_usd=0.8):
     schema = SCHEMA if schema is None else schema
-    if provider not in ("opus", "astra", "sonnet", "haiku", "llama3.2:1b", "qwen2.5:7b"):
+    if provider not in ("opus", "astra", "sonnet", "haiku", "llama3.2:1b", "granite4.2:3b"):
         raise ValueError("unknown model provider")
     out = Path(out).resolve(); out.mkdir(parents=True, exist_ok=False)
     os.chmod(out, 0o700)
@@ -28,7 +28,7 @@ def complete(prompt, provider, out, timeout=150, stop=None, schema=None, max_bud
     if provider in ("sonnet", "haiku"):
         command[3] = provider
         del command[4:6]  # Use provider default effort consistently across treatments.
-    if provider in ("llama3.2:1b", "qwen2.5:7b"):
+    if provider in ("llama3.2:1b", "granite4.2:3b"):
         payload = {"model": provider, "messages": [{"role": "user", "content": prompt}],
                    "stream": False, "format": schema, "keep_alive": "5m",
                    "options": {"temperature": 0, "num_ctx": 16384, "num_predict": 6000}}
@@ -66,7 +66,7 @@ def complete(prompt, provider, out, timeout=150, stop=None, schema=None, max_bud
 
 
 def decode(receipt, out):
-    if receipt["provider"] in ("llama3.2:1b", "qwen2.5:7b"):
+    if receipt["provider"] in ("llama3.2:1b", "granite4.2:3b"):
         raw = json.loads((out / "stdout.log").read_text())
         receipt["usage"] = {k: raw.get(k) for k in ("model", "prompt_eval_count", "eval_count", "total_duration", "done_reason")}
         if receipt["exit_code"] or not raw.get("done") or raw.get("done_reason") == "length":

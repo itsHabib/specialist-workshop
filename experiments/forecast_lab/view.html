@@ -1,0 +1,88 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'sha256-SCRIPT_DIGEST'; style-src 'sha256-STYLE_DIGEST'; base-uri 'none'; form-action 'none'">
+<title>At the turn · Specialist Workshop</title>
+<style>/* stylesheet */</style>
+</head>
+<body>
+<header>
+<div class="brand"><svg viewBox="0 0 40 34" aria-hidden="true">
+<path d="M4 23Q19 24 27 7M4 23Q19 24 36 24M4 23Q18 24 25 32" fill="none" stroke="currentColor" stroke-width="2"/>
+<circle cx="5" cy="23" r="4" fill="currentColor"/><circle cx="28" cy="6" r="5" fill="#E7693A"/>
+</svg>Specialist Workshop</div><span class="stamp">Forecast lab</span>
+</header>
+<main>
+<noscript><article><h1>Would you switch?</h1><p>A sensor suggests a landing point ten units above your current prediction. In nine trials the dot lands 5.1 units higher. In the tenth it stays put. Which forecast has the smaller average miss?</p><details><summary>See the arithmetic</summary>Staying costs (9 × 5.1 + 0) ÷ 10 = 4.59. Switching costs (9 × 4.9 + 10) ÷ 10 = 5.41. The single expensive miss outweighs nine small wins.</details></article></noscript>
+<section id="stage" hidden>
+<div class="opening">
+<div><h1>Where will the dot land?</h1>
+<p>The old model predicts straight ahead. A sensor suggests a turn. Pick a finish and see how far you miss.</p></div>
+<div class="badge">Simulation <span>·</span> <span id="index"></span></div>
+</div>
+<div class="desk">
+<div class="plot">
+<div class="plothead"><span id="signal"></span><span id="gridnote">One square = 2 units</span></div>
+<svg id="track" viewBox="0 0 576 350" role="img" aria-label="Three possible landing points"></svg>
+<div class="legend" id="legend"><span><i class="ink"></i>Start</span><span><i class="choice"></i>Possible finish</span></div>
+</div>
+<div class="panel">
+<div id="guess">
+<h2>Your forecast</h2><p id="hint"></p>
+<div class="picks" role="group" aria-label="Choose a landing point">
+<button data-arm="a"><b>↗</b>Turn up <span>+8</span></button>
+<button data-arm="direct"><b>→</b>Straight <span>0</span></button>
+<button data-arm="b"><b>↘</b>Turn down <span>−8</span></button>
+</div>
+<button class="primary" id="reveal" disabled>Reveal the landing <span>→</span></button>
+</div>
+<div id="answer" hidden>
+<h2 id="summary" tabindex="-1"></h2>
+<p id="explain"></p>
+<dl id="cost"></dl>
+<button class="primary" id="next">Try another <span>→</span></button>
+<button class="subtle" id="undo">Replay this turn</button>
+</div>
+<div role="status" id="announce" class="sr"></div>
+</div>
+</div>
+<p id="after" class="notice">Which strategy keeps the average miss small, even when the sensor is wrong?</p>
+</section>
+<section id="evidence" hidden>
+<div class="barheading">
+<h2>Does the change hold up?</h2>
+<label>Scenario<select id="world">
+<option value="0">Sensor on</option><option value="1">Sensor hidden</option>
+<option value="2">Direction reversed</option><option value="3">Beyond reach</option>
+</select></label></div>
+<p id="story"></p>
+<div class="board">
+<div class="analysis">
+<label>Compare with straight<select id="method">
+<option value="risk">Distance model</option><option value="nearest">Win-rate model</option>
+<option value="hidden">Trained without the sensor</option><option value="shuffled">Shuffled training groups</option>
+<option value="correction">Trained only on mistakes</option><option value="gate">Simple decision rule</option>
+<option value="original">Random choice</option><option value="oracle">Hindsight only</option>
+</select></label>
+<div class="bars" id="bars"></div>
+<div class="pair">
+<button id="better"><strong></strong>Closer</button><button id="worse"><strong></strong>Farther</button>
+<button id="fixed"><strong></strong>Fixed</button><button id="broke"><strong></strong>Broke</button></div>
+<p id="counts"></p>
+<label class="switch"><input type="checkbox" id="short"> Use only the first six groups</label>
+</div>
+<div class="interpret">
+<h3 id="verdict"></h3><p id="why"></p>
+<svg viewBox="0 0 344 98" role="img" id="swarm" aria-label="Error changes across trials"></svg>
+<p id="swarmcaption"></p>
+<details><summary>How the test works</summary><p>These are four versions of the same 192 synthetic trials. Each has 24 groups of eight. We trained on 32 earlier groups, then used 12 separate groups to choose the strongest simple competitor and when to switch.</p><p>The win-rate model learns which point wins most often. The distance model learns how many units each choice could save or cost.</p><p>A fix crosses from more than five units away to five or less. A break goes the other way. Click any nonzero count to inspect a case. The range below uses 10,000 resamples of entire groups. A short window is descriptive only.</p>
+<p id="interval"></p><p>Prediction receipt</p><code id="pin"></code></details>
+</div>
+</div>
+</section>
+</main>
+<script>/* behavior */</script>
+</body>
+</html>

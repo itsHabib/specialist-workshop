@@ -1094,7 +1094,7 @@
       "guided"
     ],
     [
-      "qwen2.5:7b",
+      "local-open:7b",
       "simple"
     ],
     [
@@ -1102,7 +1102,7 @@
       "simple"
     ],
     [
-      "qwen2.5:7b",
+      "local-open:7b",
       "guided"
     ]
   ],
@@ -1132,17 +1132,17 @@
         ]
       },
       {
-        "name": "qwen2.5:7b",
-        "model": "qwen2.5:7b",
+        "name": "local-open:7b",
+        "model": "local-open:7b",
         "modified_at": "2026-08-02T14:33:49.972382924-07:00",
         "size": 4683087332,
         "digest": "845dbda0ea48ed749caafd9e6037047aa19acfcfd82e704d7ca97d631a0b697e",
         "details": {
           "parent_model": "",
           "format": "gguf",
-          "family": "qwen2",
+          "family": "local-open",
           "families": [
-            "qwen2"
+            "local-open"
           ],
           "parameter_size": "7.6B",
           "quantization_level": "Q4_K_M",

@@ -31,9 +31,22 @@ def _invalid_number(_):
     raise ValueError("Use finite JSON numbers.")
 
 
-async def _body(request: Request):
+async def _body(request: Request, *, limit: int | None = None):
+    if limit is None:
+        raw = await request.body()
+    else:
+        lengths = request.headers.getlist("content-length")
+        if lengths and (len(lengths) != 1 or len(lengths[0]) > 12 or
+                        not lengths[0].isascii() or not lengths[0].isdigit() or
+                        int(lengths[0]) > limit):
+            raise HTTPException(413, f"Send at most {limit} bytes.")
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > limit:
+                raise HTTPException(413, f"Send at most {limit} bytes.")
+            raw.extend(chunk)
     try:
-        data = json.loads((await request.body()).decode("utf-8"), object_pairs_hook=_unique,
+        data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique,
                           parse_constant=_invalid_number)
         # Escaped unpaired surrogates cannot be written to a UTF-8 checkpoint.
         json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")

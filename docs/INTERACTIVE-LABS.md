@@ -4,6 +4,13 @@ A developer has a slow queue. Retrying immediately rescues a stalled job, but so
 
 You or your agent choose the goal. The [craft-lab skill](../skills/craft-lab/SKILL.md) works with the interface and evaluator in your project. The optional Workshop commands below handle repeated choices with measured outcomes. They use local files and the Python standard library. Run them from the checkout. No server or provider account is needed.
 
+## Two examples to try
+
+- [Train an early predictor](../experiments/forecast_lab/TEACHING.md) with a teacher that gets one extra reading. Train the same model on labels alone and on scrambled hints. Compare predictions, then change the cost of a wrong call. This lab uses one local app worker.
+- [Pick a landing point](../experiments/forecast_lab/README.md) and reveal how two rules would have done. Turn off the cue and see a case that needs more information. The exported HTML works offline and includes the answers.
+
+The forecast examples use the repository environment. The queue exercise below can run with the standard library.
+
 ## Give this to an agent
 
 > Read skills/craft-lab/SKILL.md and inspect this project. Honor any goal I gave you. Otherwise choose the most useful question you can resolve from the evidence and explain why. State the current behavior, a concrete alternative, what must stay true and how much improvement would matter. Build a local interactive comparison on identical inputs. Show the first difference, what happened afterward, a case that challenges the idea and what's still unknown. Check one result independently, try the interface with a keyboard and at phone width, and return the artifact, evidence and a command to repeat the check.

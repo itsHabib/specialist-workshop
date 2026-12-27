@@ -131,7 +131,7 @@ def _drive(plan,out,resume,checker=None):
                        +'\nObserved evidence:\n'+evidence(state['history'])+'\nQuestion:\n'+state['need_helper'])
                     schema=HELP_SCHEMA
                 call_model=plan.get('helper_model',model) if role=='helper' else model
-                if call_model in ('llama3.2:1b','qwen2.5:7b') and len(prompt)>24000:
+                if call_model in ('llama3.2:1b','granite4.2:3b') and len(prompt)>24000:
                     state['status']='prompt_budget';break
                 directory=f'call-{len(state["calls"])+1:02d}-{role}'
                 state['pending']={'role':role,'directory':directory};save()

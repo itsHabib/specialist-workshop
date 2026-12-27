@@ -1,5 +1,6 @@
 .venv/
 .venv-decisions/
+.claude/
 .state/
 __pycache__/
 .pytest_cache/
@@ -7,6 +8,7 @@ __pycache__/
 .DS_Store
 .env
 artifacts/screenshots/
+/workshop-trial.zip
 .env.*
 .keys
 *.pem

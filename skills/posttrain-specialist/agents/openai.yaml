@@ -1,0 +1,4 @@
+interface:
+  display_name: "Post-Training Specialist"
+  short_description: "Diagnose Pass@K bottlenecks, mine deceptive counterfactuals, and gate GPU post-training"
+  default_prompt: "Use $posttrain-specialist to audit Pass@K vs Top-1 bottlenecks, verify zero group leakage, mine counterfactual curricula, and gate the GPU post-training manifest."

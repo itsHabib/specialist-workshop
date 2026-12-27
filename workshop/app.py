@@ -18,6 +18,7 @@ from typing import Any
 
 from workshop.domain import Example, Skill, digest, input_key
 from workshop import store
+from workshop.forecast_api import BODY_LIMITS as FORECAST_LIMITS, router as forecast_router
 from workshop.lab_api import router as lab_router
 from workshop.improve_api import router as improve_router
 
@@ -48,6 +49,7 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Specialist Workshop", version="0.1.0", lifespan=lifespan)
+app.include_router(forecast_router)
 app.include_router(lab_router)
 app.include_router(improve_router)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
@@ -61,9 +63,12 @@ async def local_requests(request: Request, call_next):
             return JSONResponse({"detail": "Cross-origin writes are disabled."}, status_code=403)
         if request.headers.get("content-type", "").split(";")[0] != "application/json":
             return JSONResponse({"detail": "Use application/json."}, status_code=415)
-        body = await request.body()
-        if len(body) > 4_000_000:
-            return JSONResponse({"detail": "Request exceeds 4 MB."}, status_code=413)
+        # The forecast endpoints enforce smaller limits while reading the
+        # stream. Do not buffer the whole request ahead of those checks.
+        if request.scope["path"] not in FORECAST_LIMITS:
+            body = await request.body()
+            if len(body) > 4_000_000:
+                return JSONResponse({"detail": "Request exceeds 4 MB."}, status_code=413)
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Content-Security-Policy"] = "default-src 'self'; style-src 'self'; img-src 'self' data:; frame-ancestors 'none'"
@@ -885,6 +890,11 @@ def improve():
 @app.get("/practice")
 def practice_page():
     return FileResponse(store.ROOT / "static" / "practice.html")
+
+
+@app.get("/teach")
+def teaching():
+    return FileResponse(store.ROOT / "static" / "teach.html")
 
 
 @app.get("/")

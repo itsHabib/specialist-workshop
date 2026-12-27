@@ -48,4 +48,4 @@ Source anchors (read-only): Workbench cmd/gate/internal/verify/ciclassify.go and
 ciclassify_test.go; RoxIQ blox/internal/blox/genplan/validate.go; workout-lab
 2026-09-07/experiment/{comparison-report.md,failure-cases.json}. Ivy is deferred:
 no independently reviewed learner/hint labels were established in this task.
-DeepSeek v4 MEAP chapter 7 supports verified demonstrations before reward training.
+Open-PostTrain v4 MEAP chapter 7 supports verified demonstrations before reward training.

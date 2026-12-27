@@ -32,15 +32,15 @@ flowchart LR
 
 The platform owns the experiment lifecycle. The skill owns the task. MLX owns gradient computation and execution on Apple Silicon. A new trainer or inference backend can be added without copying a skill's labels into application code.
 
-## What the DeepSeek book contributes
+## What staged post-training literature contributes
 
-Source: the operator's local *Build a DeepSeek Model (From Scratch)*, v4 MEAP EPUB, chapters 6–8, by Raj Abhijit Dandekar, Rajat Dandekar, Sreedath Panat, and Naman Dwivedi. Read from the existing Ivy library; no book content or code is redistributed here.
+Source: the operator's local *Build a Reasoning Specialist Model (From Scratch)*, v4 MEAP EPUB, chapters 6–8, by Raj Abhijit Dandekar, Rajat Dandekar, Sreedath Panat, and Naman Dwivedi. Read from the existing Ivy library; no book content or code is redistributed here.
 
 - Chapter 6 assembles the foundation-model architecture and pretraining pipeline. That is valuable for understanding the machinery; this POC starts from an existing pretrained model so the experiment isolates specialization.
 - Chapter 7 explains policy gradients, GRPO, verifier rewards, cold-start supervision, and the staged R1 pipeline. The design takeaway is to define and validate the reward source before optimizing against it.
 - Sections 7.7.2 and 7.7.6 discuss cold-start data and transfer to smaller models. Chapter 8 develops knowledge distillation. Their connection here is a clean place for checked teacher demonstrations in the skill's practice dataset.
 
-The implemented method is supervised QLoRA, not RL or a DeepSeek architecture reimplementation. It trains on authored label/quote demonstrations with loss masked to assistant outputs. There is no claimed teacher distillation in this first dataset. The design can later accept verified teacher-generated examples through the same package API.
+The implemented method is supervised QLoRA, not RL or a open post-training architecture reimplementation. It trains on authored label/quote demonstrations with loss masked to assistant outputs. There is no claimed teacher distillation in this first dataset. The design can later accept verified teacher-generated examples through the same package API.
 
 For this task, a quote being present is an exact mechanical property. Whether that quote proves a causal CI diagnosis is not. Historical bucket labels also carry ambiguity. Therefore an automatic GRPO reward made only from those checks would overstate what we know. Before an RL phase, independently adjudicate representative incidents and adversarially test the grader. A future executable task could offer a stronger verifier.
 
@@ -81,7 +81,7 @@ follow-ups when a concrete task requires them. This change adds none of those.
 4. Add teacher-generated practice only after checking its labels and evidence. Evaluate the contribution separately from model size and prompting.
 5. Consider reward-based training after the grader withstands adversarial tests. Start with the smallest credible experiment.
 
-Useful implementation references: [MLX-LM LoRA guide](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md), [pinned model](https://huggingface.co/mlx-community/Qwen2.5-1.5B-Instruct-4bit/tree/8b403126fc14f14cfc99bb4cfa72ecbc129ea677), [Shopify Flow](https://shopify.engineering/fine-tuning-agent-shopify-flow).
+Useful implementation references: [MLX-LM LoRA guide](https://github.com/ml-explore/mlx-lm/blob/main/mlx_lm/LORA.md), [pinned MLX conversion](https://huggingface.co/lmstudio-community/granite-4.2-3b-MLX-4bit/tree/4fe06f1699e99e288bf765ebc57f629cbca3bbfe), [Shopify Flow](https://shopify.engineering/fine-tuning-agent-shopify-flow).
 
 ## Resettable workflow specimen
 
@@ -89,4 +89,4 @@ Useful implementation references: [MLX-LM LoRA guide](https://github.com/ml-expl
 
 ## Reusable task packages
 
-`packages.py` owns versioned contracts, examples, split boundaries and correction versions. `experiment.py` owns finite supervised jobs and artifact/checkpoint binding. `completion.py` separates a pinned model transport envelope from task JSON. `environments.py` exposes reviewed observe/step/outcome implementations. Generic package APIs and the `/packages` page call these same boundaries; they do not execute uploaded code. [Monday walkthrough and explicit extension limits](MONDAY.md).
+`packages.py` owns versioned contracts, examples, split boundaries and correction versions. `experiment.py` owns finite supervised jobs and artifact/checkpoint binding. `completion.py` separates a pinned model transport envelope from task JSON. `environments.py` exposes reviewed observe/step/outcome implementations. Generic package APIs and the `/packages` page call these same boundaries; they do not execute uploaded code. [Task walkthrough and extension limits](MONDAY.md).

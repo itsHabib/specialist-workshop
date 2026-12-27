@@ -12,6 +12,7 @@ import time
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from workshop.analytics import METRICS,MODEL_ID,MODEL_REVISION,Plan,canonical,execute,grade,messages,validate_plan
+from workshop.local_model import json_prompt
 from workshop.domain import check_training_length
 from workshop import store
 
@@ -31,7 +32,7 @@ def predict(model,case,structured=False):
     from mlx_lm.sample_utils import make_sampler
     network,tokenizer=model
     mx.random.seed(29)
-    prompt=tokenizer.apply_chat_template(messages(case,structured),tokenize=False,add_generation_prompt=True)
+    prompt=json_prompt(tokenizer, messages(case, structured))
     tokens=len(tokenizer.encode(prompt))
     if tokens>4000:raise ValueError('Input exceeds 4000 tokens')
     start=time.perf_counter()

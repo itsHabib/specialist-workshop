@@ -924,7 +924,7 @@
   ],
   "skill_id": "blox-arithmetic",
   "policy": "base",
-  "model_id": "mlx-community/Qwen2.5-1.5B-Instruct-4bit",
+  "model_id": "local-open/compact-1.5b-instruct-4bit",
   "revision": "8b403126fc14f14cfc99bb4cfa72ecbc129ea677",
   "skill_sha": "d03e484f8f895b4b410cfa3eb6bad4015aabe3741dcc7e10148a692094a359f1",
   "checkpoint": null,

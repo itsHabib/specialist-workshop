@@ -21,7 +21,7 @@ JSON evaluation produced:
 | Policy | Correct intent | Valid schema/context | Unjustified executions | Median latency |
 | --- | ---: | ---: | ---: | ---: |
 | Always clarify metric | 1/24 | 24/24 | 0 | deterministic |
-| Qwen3-4B base | 7/24 | 18/24 | 6 | 3,339.5 ms generation |
+| Local-Open-4B base | 7/24 | 18/24 | 6 | 3,339.5 ms generation |
 | Base plus checklist | 7/24 | 16/24 | 5 | 2,997.5 ms generation |
 | Trained adapter, strict raw JSON | 0/24 | 0/24 | 0 | 2,797.5 ms generation |
 | Frontier reference | 24/24 | 24/24 | 0 | 3,168.5 ms whole CLI |
@@ -60,7 +60,7 @@ this negative result.
 
 Shopify's Flow specialist translates merchant intent into a composed automation,
 with semantic and syntactic evaluation kept separate. Its initial data was built
-backwards from validated workflows. The production system used Qwen3-32B and
+backwards from validated workflows. The production system used Local-Open-32B and
 subsequent corrective feedback, so our small local study is not a comparable
 performance test. [Shopify Flow](https://shopify.engineering/fine-tuning-agent-shopify-flow).
 
@@ -157,7 +157,7 @@ and executes the model's selection; it does not solve the interpretation task.
 
 ## Training and evidence
 
-The model is `mlx-community/Qwen3-4B-Instruct-2507-4bit`, pinned to
+The model is `local-open/compact-4b-instruct-4bit`, pinned to
 `50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b`. Training updates actual LoRA weights:
 120 supervised steps, batch one, last eight layers, learning rate 2e-5, seed 29,
 assistant-only loss, 2048-token limit. The largest training message is 912 tokens;

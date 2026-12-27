@@ -1,10 +1,25 @@
 # Specialist Workshop
 
+***The Open Post-Training, Decision-Cost & Native Inference Foundry for Calibrated Domain Specialists.***
+
+Specialist Workshop turns compact open models (defaulting to **IBM Granite `ibm-granite/granite-4.2-3b`**) into calibrated domain specialists, pairing weight updates with deterministic diagnostic gates, mathematical solvers, zero-dependency `clang -O3` C11/SIMD inference kernels, and tactile `#FAF8F4` counterfactual labs. It encodes subtle empirical post-training judgment into executable guardrails and portable agent skills so smaller models and coding agents never fall into premature-RL, Brier-vs-decision-cost mismatch, seed-drift, or catastrophic-forgetting traps.
+
+[60-Second CPU Quick Start](#60-second-cpu-intuition--quick-start) · [Post-Training Playbook](docs/LOWER-MODEL-POSTTRAINING-PLAYBOOK.md) · [Forecast & Decision Trials](experiments/forecast_lab/README.md) · [Interactive Labs](docs/INTERACTIVE-LABS.md) · [13 Agent Skills](#give-an-agent-one-job) · [Agent Adoption Guide](docs/AGENT-ADOPTION.md)
+
+| Pillar | Modules & Labs | What It Solves |
+|---|---|---|
+| **1. 5-Regime Post-Training & Curriculum Foundry** | [`workshop/posttrain_foundry.py`](workshop/posttrain_foundry.py) · [`workshop/posttrain_xray.py`](workshop/posttrain_xray.py) · [Playbook](docs/LOWER-MODEL-POSTTRAINING-PLAYBOOK.md) | `Pass@K` vs `Top-1` bottleneck diagnosis (`CAPABILITY_DEFICIT` .. `CALIBRATION_DRIFT`), deceptive Top-1/Top-2 hard-negative mining, variance-quarantined GRPO, and zero-forgetting replay mix solver. |
+| **2. Decision-Cost, Observation-Value & Keyed-Draw Trials** | [`decision_workshop/`](decision_workshop/) · [`experiments/forecast_lab/`](experiments/forecast_lab/README.md) · [`decision_cost.py`](workshop/decision_cost.py) · [`observation_value.py`](workshop/observation_value.py) · [`displacement.py`](workshop/displacement.py) · [`keyed_draws.py`](workshop/keyed_draws.py) | Asymmetric jump-boundary cost sweeps ([`COSTS.md`](experiments/forecast_lab/COSTS.md)), `+1s` observation delay vs coordinate-jitter pricing ([`TIMING.md`](experiments/forecast_lab/TIMING.md), [`DISPLACEMENT.md`](experiments/forecast_lab/DISPLACEMENT.md)), and seed-aligned ablation draws ([`DRAWS.md`](experiments/forecast_lab/DRAWS.md)). |
+| **3. Native C11/SIMD Inference Kernel Foundry** | [`workshop/native_kernel_foundry.py`](workshop/native_kernel_foundry.py) · [`native-c-kernel-foundry`](skills/native-c-kernel-foundry/SKILL.md) | Compiles distilled MLPs & Set-Attention specialists into zero-dependency `clang -O3` C11/Accelerate & C99 `.dylib`/`.so` kernels (`~160 µs` inference, bit-exact numerical parity gates). |
+| **4. `#FAF8F4` Tactile Counterfactual Lab UIs & 13 Portable Agent Skills** | [`workshop/lab_ui.py`](workshop/lab_ui.py) · [`workshop/instrument_lab_ui.py`](workshop/instrument_lab_ui.py) · [`skills/`](skills/) | Zero-server, CSP-locked (`connect-src 'none'`) SHA-256 pre-commit canvas labs, `<= 4,096 B` thin-client shells, and drop-in fail-closed agent skills ([`posttrain-specialist`](skills/posttrain-specialist/SKILL.md), [`next-experiment`](skills/next-experiment/SKILL.md), [`contract-lock-harness`](skills/contract-lock-harness/SKILL.md), [`policy-xray`](skills/policy-xray/SKILL.md)). |
+
+---
+
+## 60-Second CPU Intuition & Quick Start
+
 You updated six entries in a directory. The model still gets 15 of 18 unchanged entries right. Is it safe to switch? It now gets one old answer wrong and another one right.
 
 Specialist Workshop helps you find those swaps, compare training methods and test a fix on fresh examples. Start with the directory experiment on your CPU.
-
-## Quick start
 
 From the checkout root, try this with Python 3.12 or newer. It uses only the standard library.
 

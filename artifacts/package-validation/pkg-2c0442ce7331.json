@@ -9,7 +9,7 @@
   "source": null,
   "status": "completed",
   "created_at": 1789258067.024966,
-  "model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "model": "local-open/compact-4b-instruct-4bit",
   "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
   "contract_hash": "978253438c45e04b1a9dac2e194826d9ff0c32f042a3c8b68ad7b0d103f8ff07",
   "final_hash": "8e861db9340493b17696d871343b30e995318291dd938716980a4d9166f77657",

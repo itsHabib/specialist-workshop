@@ -116,10 +116,10 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": {
-          "model": "qwen2.5:7b",
+          "model": "local-open:7b",
           "prompt_eval_count": 2978,
           "eval_count": 629,
           "total_duration": 47510944917,
@@ -139,10 +139,10 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": {
-          "model": "qwen2.5:7b",
+          "model": "local-open:7b",
           "prompt_eval_count": 3580,
           "eval_count": 626,
           "total_duration": 44472970417,
@@ -162,10 +162,10 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": {
-          "model": "qwen2.5:7b",
+          "model": "local-open:7b",
           "prompt_eval_count": 4016,
           "eval_count": 631,
           "total_duration": 45237416000,
@@ -185,10 +185,10 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": {
-          "model": "qwen2.5:7b",
+          "model": "local-open:7b",
           "prompt_eval_count": 4450,
           "eval_count": 629,
           "total_duration": 36656368084,
@@ -208,10 +208,10 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": {
-          "model": "qwen2.5:7b",
+          "model": "local-open:7b",
           "prompt_eval_count": 4592,
           "eval_count": 629,
           "total_duration": 44427826500,
@@ -231,10 +231,10 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": {
-          "model": "qwen2.5:7b",
+          "model": "local-open:7b",
           "prompt_eval_count": 4582,
           "eval_count": 637,
           "total_duration": 45431608041,
@@ -254,8 +254,8 @@
     {
       "role": "worker",
       "receipt": {
-        "provider": "qwen2.5:7b",
-        "requested_model": "qwen2.5:7b",
+        "provider": "local-open:7b",
+        "requested_model": "local-open:7b",
         "usage": null,
         "estimated_cost_usd": null,
         "error": "stopped",

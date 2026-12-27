@@ -1,4 +1,4 @@
-"""Unified flagship CLI for Specialist Workshop: xray, ceiling, compile, evaporate-demo, studio, grove."""
+"""Unified flagship CLI for Specialist Workshop: posttrain, native-foundry, instrument-ui, lab-ui, xray, ceiling, compile, evaporate-demo, studio, grove."""
 
 from __future__ import annotations
 
@@ -210,6 +210,358 @@ def _cmd_grove(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_lab_ui(args: argparse.Namespace) -> int:
+    from workshop.lab_ui import build_demo_lab_spec, export_tactile_lab, verify_tactile_lab_html
+
+    if args.action == "demo":
+        spec = build_demo_lab_spec()
+        print(json.dumps(export_tactile_lab(spec, args.out), indent=2, sort_keys=True))
+        return 0
+    if args.action == "render":
+        if not args.input:
+            raise ValueError("lab-ui render requires --input <spec.json>")
+        spec = json.loads(Path(args.input).read_text(encoding="utf-8"))
+        js_code = Path(args.eval_js).read_text(encoding="utf-8") if args.eval_js else ""
+        print(json.dumps(export_tactile_lab(spec, args.out, custom_evaluator_js=js_code), indent=2, sort_keys=True))
+        return 0
+    if args.action == "verify":
+        if not args.input:
+            raise ValueError("lab-ui verify requires --input <lab.html>")
+        report = verify_tactile_lab_html(Path(args.input).read_text(encoding="utf-8"))
+        print(json.dumps(report, indent=2, sort_keys=True))
+        return 0 if report["passed"] else 1
+    raise ValueError(f"unknown lab-ui action: {args.action}")
+
+
+def _read_jsonl(path_str: str) -> list[dict[str, Any]]:
+    in_path = Path(path_str).resolve()
+    return [json.loads(ln) for ln in in_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+
+
+def _cmd_posttrain(args: argparse.Namespace) -> int:
+    from workshop.posttrain_foundry import (
+        build_demo_foundry_spec,
+        build_reference_posttrain_manifest,
+        compile_foundry_workbench,
+        diagnose_posttrain_bottleneck,
+        mine_counterfactual_curriculum,
+        solve_zero_forgetting_replay_mix,
+        validate_gpu_posttrain_manifest,
+    )
+
+    action = args.posttrain_cmd
+    if action == "diagnose":
+        rows = _read_jsonl(args.records)
+        ks = tuple(int(x.strip()) for x in args.k_values.split(",") if x.strip())
+        diag = diagnose_posttrain_bottleneck(
+            rows,
+            k_values=ks,
+            solve_threshold=args.solve_threshold,
+            hard_slice=args.hard_slice or None,
+            empirical_coverage=args.empirical_coverage,
+            target_coverage=args.target_coverage,
+        )
+        payload = diag.to_dict()
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "curriculum":
+        rows = _read_jsonl(args.records)
+        slices: list[str] = []
+        for raw_s in args.hard_slice or []:
+            slices.extend(part.strip() for part in raw_s.split(",") if part.strip())
+        curr = mine_counterfactual_curriculum(
+            rows,
+            hard_slices=slices,
+            top_hard_fraction=args.top_hard_fraction,
+            min_margin=args.min_margin,
+            solve_threshold=args.solve_threshold,
+        )
+        payload = curr.to_dict()
+        if args.out_dir:
+            dest = Path(args.out_dir).resolve()
+            dest.mkdir(parents=True, exist_ok=True)
+            for fname, items in (
+                ("sft_anchors.jsonl", curr.sft_anchors),
+                ("hard_negative_pairs.jsonl", curr.hard_negative_pairs),
+                ("grpo_advantage_groups.jsonl", curr.grpo_advantage_groups),
+                ("quarantined_grpo_groups.jsonl", curr.quarantined_grpo_groups),
+            ):
+                body = "\n".join(json.dumps(row, sort_keys=True) for row in items)
+                (dest / fname).write_text((body + "\n") if body else "", encoding="utf-8")
+            (dest / "curriculum_summary.json").write_text(
+                json.dumps(curr.summary_dict(), indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+            payload["saved_out_dir"] = str(dest)
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "replay-mix":
+        before_rows = _read_jsonl(args.before)
+        after_rows = _read_jsonl(args.after_probe)
+        plan = solve_zero_forgetting_replay_mix(
+            before_rows,
+            after_rows,
+            retention_floor=args.retention_floor,
+            modality_dropout_p=args.modality_dropout_p,
+            solve_threshold=args.solve_threshold,
+        )
+        payload = plan.to_dict()
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "manifest":
+        if args.validate:
+            manifest = json.loads(Path(args.validate).resolve().read_text(encoding="utf-8"))
+            audit = validate_gpu_posttrain_manifest(manifest)
+            payload = audit.to_dict()
+            if args.out:
+                out_p = Path(args.out).resolve()
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0 if audit.valid else 2
+
+        manifest = build_reference_posttrain_manifest(
+            task_name=args.task_name,
+            base_model=args.base_model,
+            group_key=args.group_key,
+            modality_dropout_p=args.modality_dropout_p,
+            conformal_alpha=args.conformal_alpha,
+        )
+        audit = validate_gpu_posttrain_manifest(manifest)
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps({"manifest": manifest, "audit": audit.to_dict()}, indent=2, sort_keys=True))
+        return 0 if audit.valid else 2
+
+    if action == "demo":
+        spec = build_demo_foundry_spec()
+        result = compile_foundry_workbench(spec, args.out_dir)
+        print(json.dumps(result, indent=2, sort_keys=True))
+        return 0
+
+    raise ValueError(f"unknown posttrain subcommand: {action!r}")
+
+
+def _cmd_posttrain_xray(args: argparse.Namespace) -> int:
+    from workshop.posttrain_xray import audit_capability_vs_selection
+
+    in_path = Path(args.records).resolve()
+    rows = [json.loads(ln) for ln in in_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    ks = tuple(int(x.strip()) for x in args.k_values.split(",") if x.strip())
+    report = audit_capability_vs_selection(
+        rows,
+        k_values=ks,
+        solve_threshold=args.solve_threshold if args.solve_threshold >= 0 else None,
+        shifted_slice=args.shifted_slice or None,
+    )
+    print(json.dumps(report.to_dict(), indent=2, sort_keys=True))
+    return 0
+
+
+def _cmd_native_foundry(args: argparse.Namespace) -> int:
+    from workshop.native_kernel_foundry import (
+        audit_ffi_bounds_safety,
+        benchmark_native_kernel,
+        build_demo_mlp_spec,
+        build_demo_set_transformer_spec,
+        compile_native_kernel,
+        export_spec_to_safetensors,
+        load_kernel_spec,
+        run_asan_ubsan_check,
+        verify_native_parity,
+    )
+
+    action = args.native_cmd
+    if action == "demo":
+        out_root = Path(args.out_dir).resolve()
+        out_root.mkdir(parents=True, exist_ok=True)
+        mlp_spec = build_demo_mlp_spec()
+        st_spec = build_demo_set_transformer_spec()
+        mlp_st = export_spec_to_safetensors(mlp_spec, out_root / "specialist_mlp.safetensors")
+        st_st = export_spec_to_safetensors(st_spec, out_root / "entity_set_attn.safetensors")
+
+        results: dict[str, Any] = {}
+        all_ok = True
+        for tag, st_file in (("specialist_mlp", mlp_st), ("set_attention_transformer", st_st)):
+            loaded = load_kernel_spec(st_file)
+            comp = compile_native_kernel(loaded, out_root / tag, backend=args.backend)
+            parity = verify_native_parity(loaded, comp, atol=args.atol)
+            ffi = audit_ffi_bounds_safety(loaded, comp)
+            asan = run_asan_ubsan_check(loaded, backend=comp.backend) if not args.skip_asan else None
+            bench = benchmark_native_kernel(
+                loaded,
+                comp,
+                batch_size=args.batch_size,
+                iterations=40,
+                warmup=6,
+                python_iterations=10,
+            )
+            ok = parity.passed and ffi.passed and (asan.passed if asan is not None else True)
+            all_ok = all_ok and ok
+            results[tag] = {
+                "passed": ok,
+                "safetensors": str(st_file),
+                "compiled": comp.to_dict(),
+                "parity": parity.to_dict(),
+                "ffi_bounds": ffi.to_dict(),
+                "sanitizer": asan.to_dict() if asan is not None else None,
+                "benchmark": bench.to_dict(),
+            }
+        payload = {"passed": all_ok, "out_dir": str(out_root), "kernels": results}
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if all_ok else 2
+
+    if action == "compile":
+        spec = load_kernel_spec(args.weights, config_path=args.config or None)
+        comp = compile_native_kernel(spec, args.out_dir, backend=args.backend)
+        payload = comp.to_dict()
+        if args.verify:
+            parity = verify_native_parity(spec, comp, atol=args.atol)
+            ffi = audit_ffi_bounds_safety(spec, comp)
+            payload["parity"] = parity.to_dict()
+            payload["ffi_bounds"] = ffi.to_dict()
+            print(json.dumps(payload, indent=2, sort_keys=True))
+            return 0 if (parity.passed and ffi.passed) else 2
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "verify":
+        spec = load_kernel_spec(args.weights, config_path=args.config or None)
+        comp = compile_native_kernel(spec, args.kernel_dir, backend=args.backend)
+        parity = verify_native_parity(spec, comp, atol=args.atol)
+        ffi = audit_ffi_bounds_safety(spec, comp)
+        asan = run_asan_ubsan_check(spec, backend=comp.backend) if not args.skip_asan else None
+        passed = parity.passed and ffi.passed and (asan.passed if asan is not None else True)
+        print(
+            json.dumps(
+                {
+                    "passed": passed,
+                    "compiled": comp.to_dict(),
+                    "parity": parity.to_dict(),
+                    "ffi_bounds": ffi.to_dict(),
+                    "sanitizer": asan.to_dict() if asan is not None else None,
+                },
+                indent=2,
+                sort_keys=True,
+            )
+        )
+        return 0 if passed else 2
+
+    if action == "benchmark":
+        spec = load_kernel_spec(args.weights, config_path=args.config or None)
+        comp = compile_native_kernel(spec, args.kernel_dir, backend=args.backend)
+        bench = benchmark_native_kernel(
+            spec,
+            comp,
+            batch_size=args.batch_size,
+            iterations=args.iterations,
+            python_iterations=max(8, args.iterations // 4),
+        )
+        print(json.dumps(bench.to_dict(), indent=2, sort_keys=True))
+        return 0
+
+    raise ValueError(f"unknown native-foundry subcommand: {action!r}")
+
+
+def _cmd_instrument_ui(args: argparse.Namespace) -> int:
+    from workshop.instrument_lab_ui import (
+        build_demo_instrument_spec,
+        build_prediction_receipt,
+        export_instrument_lab,
+        export_thin_client_bundle,
+        verify_instrument_lab_html,
+        verify_prediction_receipt,
+        verify_thin_client_lockdown,
+        verify_zero_post_event_leakage,
+    )
+
+    action = args.instrument_cmd
+    if action == "demo":
+        spec = build_demo_instrument_spec()
+        info = export_instrument_lab(spec, args.out)
+        leak = verify_zero_post_event_leakage(spec)
+        info["zero_leakage"] = leak.to_dict()
+        print(json.dumps(info, indent=2, sort_keys=True))
+        return 0 if leak.passed else 2
+
+    if action == "render":
+        spec = json.loads(Path(args.spec).resolve().read_text(encoding="utf-8"))
+        info = export_instrument_lab(spec, args.out)
+        print(json.dumps(info, indent=2, sort_keys=True))
+        return 0
+
+    if action == "thin-client":
+        spec = (
+            json.loads(Path(args.spec).resolve().read_text(encoding="utf-8"))
+            if args.spec
+            else build_demo_instrument_spec()
+        )
+        info = export_thin_client_bundle(args.out_dir, spec=spec, api_endpoint=args.endpoint)
+        print(json.dumps(info, indent=2, sort_keys=True))
+        return 0
+
+    if action == "verify":
+        if args.thin_dir:
+            td = Path(args.thin_dir).resolve()
+            rep = verify_thin_client_lockdown(
+                (td / "index.html").read_text(encoding="utf-8"),
+                (td / "engine-client.js").read_text(encoding="utf-8"),
+            )
+            print(json.dumps(rep.to_dict(), indent=2, sort_keys=True))
+            return 0 if rep.passed else 2
+        if args.html:
+            rep = verify_instrument_lab_html(Path(args.html).resolve().read_text(encoding="utf-8"), mode="standalone")
+            print(json.dumps(rep.to_dict(), indent=2, sort_keys=True))
+            return 0 if rep.passed else 2
+        if args.spec:
+            spec = json.loads(Path(args.spec).resolve().read_text(encoding="utf-8"))
+            l_rep = verify_zero_post_event_leakage(spec)
+            print(json.dumps(l_rep.to_dict(), indent=2, sort_keys=True))
+            return 0 if l_rep.passed else 2
+        raise ValueError("instrument-ui verify requires --html, --thin-dir, or --spec")
+
+    if action == "receipt":
+        if args.verify_receipt:
+            rec_obj = json.loads(Path(args.verify_receipt).resolve().read_text(encoding="utf-8"))
+            v_rep = verify_prediction_receipt(rec_obj, hmac_key=args.hmac_key or None)
+            print(json.dumps(v_rep.to_dict(), indent=2, sort_keys=True))
+            return 0 if v_rep.passed else 2
+        probs = [float(x.strip()) for x in args.probs.split(",") if x.strip()]
+        rec = build_prediction_receipt(
+            case_id=args.case_id,
+            probabilities=probs,
+            commit_time_t=args.commit_t,
+            hypothesis_id=args.hypothesis,
+            hmac_key=args.hmac_key or None,
+        )
+        payload = rec.to_dict()
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    raise ValueError(f"unknown instrument-ui subcommand: {action!r}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m workshop",
@@ -258,6 +610,136 @@ def build_parser() -> argparse.ArgumentParser:
     p_grove = sub.add_parser("grove", help="Export the Grove flight experiment as one offline HTML file")
     p_grove.add_argument("--out", default="Grove.html", help="Output standalone HTML path")
     p_grove.set_defaults(func=_cmd_grove)
+
+    p_lab = sub.add_parser("lab-ui", help="Compile or verify tactile spatial-temporal & counterfactual Lab UIs")
+    p_lab.add_argument("action", choices=("demo", "render", "verify"), help="demo, render, or verify")
+    p_lab.add_argument("--input", default="", help="Input TactileLabSpec JSON (for render) or HTML path (for verify)")
+    p_lab.add_argument("--eval-js", default="", help="Optional custom JS counterfactual model kernel path")
+    p_lab.add_argument("--out", default="tactile-lab.html", help="Output standalone HTML path")
+    p_lab.set_defaults(func=_cmd_lab_ui)
+
+    p_ptx = sub.add_parser("posttrain-xray", help="Decompose Pass@K generator capability vs Top-1 selection regret")
+    p_ptx.add_argument("records", help="JSONL file with candidate_losses, selected_loss, baseline_loss, group_id, slices")
+    p_ptx.add_argument("--k-values", default="1,2,4,8", help="Comma-separated K values for Pass@K")
+    p_ptx.add_argument("--solve-threshold", type=float, default=-1.0, help="Optional solve loss threshold (>=0 enables)")
+    p_ptx.add_argument("--shifted-slice", default="", help="Optional shifted/reversal slice name to gate shortcut collapse")
+    p_ptx.set_defaults(func=_cmd_posttrain_xray)
+
+    p_pt = sub.add_parser(
+        "posttrain",
+        help="Post-Training Foundry: bottleneck diagnosis, counterfactual curriculum, replay-mix solver, GPU manifest & tactile lab demo",
+    )
+    sub_pt = p_pt.add_subparsers(dest="posttrain_cmd", required=True)
+
+    p_pt_diag = sub_pt.add_parser("diagnose", help="Classify K-rollout records into 5 exact post-training regimes")
+    p_pt_diag.add_argument("records", help="JSONL file with candidate_losses, selected_loss/index, group_id, slices")
+    p_pt_diag.add_argument("--k-values", default="1,2,4,8", help="Comma-separated K values")
+    p_pt_diag.add_argument("--solve-threshold", type=float, default=None, help="Optional solve threshold")
+    p_pt_diag.add_argument("--hard-slice", default="", help="Optional disguised/shifted slice tag to audit degradation")
+    p_pt_diag.add_argument("--empirical-coverage", type=float, default=None, help="Observed conformal coverage in [0, 1]")
+    p_pt_diag.add_argument("--target-coverage", type=float, default=None, help="Target conformal coverage in (0, 1)")
+    p_pt_diag.add_argument("--out", default="", help="Optional output JSON path")
+    p_pt.set_defaults(func=_cmd_posttrain)
+
+    p_pt_curr = sub_pt.add_parser("curriculum", help="Mine SFT anchors, deceptive near-miss DPO pairs, and quarantined GRPO groups")
+    p_pt_curr.add_argument("records", help="JSONL file with K-rollout candidate_losses")
+    p_pt_curr.add_argument("--hard-slice", action="append", default=[], help="Hard/disguised slice name(s)")
+    p_pt_curr.add_argument("--top-hard-fraction", type=float, default=0.25, help="Top regret fraction for hard anchors")
+    p_pt_curr.add_argument("--min-margin", type=float, default=0.05, help="Minimum loss margin for deceptive negatives")
+    p_pt_curr.add_argument("--solve-threshold", type=float, default=None, help="Optional maximum loss for solved anchors")
+    p_pt_curr.add_argument("--out-dir", default="", help="Optional directory to emit ready-to-train JSONL splits")
+    p_pt_curr.add_argument("--out", default="", help="Optional single summary JSON path")
+
+    p_pt_mix = sub_pt.add_parser("replay-mix", help="Solve bounded zero-forgetting replay weights + modality dropout")
+    p_pt_mix.add_argument("before", help="JSONL baseline/before-checkpoint per-case records")
+    p_pt_mix.add_argument("after_probe", help="JSONL probe-checkpoint per-case records")
+    p_pt_mix.add_argument("--retention-floor", type=float, default=0.98, help="Minimum required retention on prior solved cases")
+    p_pt_mix.add_argument("--modality-dropout-p", type=float, default=0.50, help="Training modality-dropout rate for single-snapshot invariance")
+    p_pt_mix.add_argument("--solve-threshold", type=float, default=1.0, help="Maximum loss counted as solved")
+    p_pt_mix.add_argument("--out", default="", help="Optional output JSON path")
+
+    p_pt_man = sub_pt.add_parser("manifest", help="Generate or validate a declarative GPU post-training manifest")
+    p_pt_man.add_argument("--validate", default="", help="Validate an existing manifest JSON file (exits 2 on violation)")
+    p_pt_man.add_argument("--task-name", default="multi_agent_spatial_formation_decoder", help="Task identifier")
+    p_pt_man.add_argument("--base-model", default="ibm-granite/granite-4.2-3b", help="Approved open base model ID")
+    p_pt_man.add_argument("--group-key", default="formation_family_id", help="Mandatory leak-free group split key")
+    p_pt_man.add_argument("--modality-dropout-p", type=float, default=0.50, help="Temporal/sensor modality dropout probability")
+    p_pt_man.add_argument("--conformal-alpha", type=float, default=0.10, help="Target miscoverage alpha in (0, 0.50]")
+    p_pt_man.add_argument("--out", default="", help="Optional output JSON path")
+
+    p_pt_demo = sub_pt.add_parser("demo", help="Compile an end-to-end Foundry workbench + #FAF8F4 Tactile Counterfactual Lab")
+    p_pt_demo.add_argument("--out-dir", default="foundry-demo", help="Output directory for diagnosis, curriculum, manifest & lab.html")
+
+    p_nf = sub.add_parser(
+        "native-foundry",
+        help="Native C11/Accelerate & C99 Kernel Foundry: compile .safetensors/JSON MLPs & Set-Transformers with <=1e-12 parity",
+    )
+    sub_nf = p_nf.add_subparsers(dest="native_cmd", required=True)
+    p_nf.set_defaults(func=_cmd_native_foundry)
+
+    p_nf_demo = sub_nf.add_parser("demo", help="Compile, parity-check, FFI-audit, ASan-test, and benchmark MLP + Set-Transformer")
+    p_nf_demo.add_argument("--out-dir", default="native-foundry-demo", help="Output directory for .safetensors, C sources & dylibs")
+    p_nf_demo.add_argument("--backend", choices=("auto", "accelerate_c11", "portable_c99"), default="auto", help="C backend")
+    p_nf_demo.add_argument("--atol", type=float, default=1e-12, help="Float64 parity tolerance")
+    p_nf_demo.add_argument("--batch-size", type=int, default=8, help="Batch size for benchmark")
+    p_nf_demo.add_argument("--skip-asan", action="store_true", help="Skip ASan/UBSan check")
+
+    p_nf_comp = sub_nf.add_parser("compile", help="Compile .safetensors or JSON weights into .h/.c/.dylib + hardened ctypes wrapper")
+    p_nf_comp.add_argument("weights", help="Path to .safetensors or .json specialist weights")
+    p_nf_comp.add_argument("--config", default="", help="Optional external config JSON")
+    p_nf_comp.add_argument("--out-dir", required=True, help="Output directory")
+    p_nf_comp.add_argument("--backend", choices=("auto", "accelerate_c11", "portable_c99"), default="auto", help="C backend")
+    p_nf_comp.add_argument("--verify", action="store_true", help="Run <=1e-12 parity and 20-point FFI bounds audit")
+    p_nf_comp.add_argument("--atol", type=float, default=1e-12, help="Float64 parity tolerance")
+
+    p_nf_ver = sub_nf.add_parser("verify", help="Verify <=1e-12 float64 parity, ThreadPool stress, FFI bounds, and ASan/UBSan")
+    p_nf_ver.add_argument("weights", help="Path to .safetensors or .json specialist weights")
+    p_nf_ver.add_argument("--config", default="", help="Optional external config JSON")
+    p_nf_ver.add_argument("--kernel-dir", required=True, help="Build directory for compiled shared library")
+    p_nf_ver.add_argument("--backend", choices=("auto", "accelerate_c11", "portable_c99"), default="auto", help="C backend")
+    p_nf_ver.add_argument("--atol", type=float, default=1e-12, help="Float64 parity tolerance")
+    p_nf_ver.add_argument("--skip-asan", action="store_true", help="Skip ASan/UBSan check")
+
+    p_nf_bench = sub_nf.add_parser("benchmark", help="Benchmark p50/p95/p99 microseconds and CPU speedup vs pure Python")
+    p_nf_bench.add_argument("weights", help="Path to .safetensors or .json specialist weights")
+    p_nf_bench.add_argument("--config", default="", help="Optional external config JSON")
+    p_nf_bench.add_argument("--kernel-dir", required=True, help="Build directory for compiled shared library")
+    p_nf_bench.add_argument("--backend", choices=("auto", "accelerate_c11", "portable_c99"), default="auto", help="C backend")
+    p_nf_bench.add_argument("--batch-size", type=int, default=8, help="Batch size")
+    p_nf_bench.add_argument("--iterations", type=int, default=60, help="Measured native iterations")
+
+    p_iu = sub.add_parser(
+        "instrument-ui",
+        help="Tactile #FAF8F4 Pre-Commit SHA-256 Research Instrument & <= 4,096 B Thin-Client Lockdown Kit",
+    )
+    sub_iu = p_iu.add_subparsers(dest="instrument_cmd", required=True)
+    p_iu.set_defaults(func=_cmd_instrument_ui)
+
+    p_iu_demo = sub_iu.add_parser("demo", help="Export & verify standalone #FAF8F4 Pre-Commit & Conformal Instrument HTML")
+    p_iu_demo.add_argument("--out", default="instrument-lab.html", help="Output HTML path")
+
+    p_iu_ren = sub_iu.add_parser("render", help="Compile an InstrumentLabSpec JSON to standalone #FAF8F4 HTML")
+    p_iu_ren.add_argument("spec", help="Path to InstrumentLabSpec JSON")
+    p_iu_ren.add_argument("--out", default="instrument-lab.html", help="Output HTML path")
+
+    p_iu_thin = sub_iu.add_parser("thin-client", help="Export & audit a <= 4,096 B IP-locked thin-client HTML + engine-client.js bundle")
+    p_iu_thin.add_argument("--out-dir", required=True, help="Output directory for index.html and engine-client.js")
+    p_iu_thin.add_argument("--spec", default="", help="Optional InstrumentLabSpec JSON")
+    p_iu_thin.add_argument("--endpoint", default="/api/v1/instrument/evaluate", help="Authorized server endpoint")
+
+    p_iu_ver = sub_iu.add_parser("verify", help="Verify standalone instrument HTML, <=4KB thin-client bundle, or zero-leakage spec")
+    p_iu_ver.add_argument("--html", default="", help="Standalone instrument HTML path")
+    p_iu_ver.add_argument("--thin-dir", default="", help="Thin-client directory with index.html and engine-client.js")
+    p_iu_ver.add_argument("--spec", default="", help="InstrumentLabSpec JSON path for zero-leakage poisoning check")
+
+    p_iu_rec = sub_iu.add_parser("receipt", help="Mint or verify a canonical half-up SHA-256 / HMAC-SHA256 pre-commit receipt")
+    p_iu_rec.add_argument("--case-id", default="inst_01", help="Case identifier")
+    p_iu_rec.add_argument("--probs", default="0.14,0.74,0.12", help="Comma-separated probabilities")
+    p_iu_rec.add_argument("--commit-t", type=float, default=0.0, help="Pre-commit timestamp (must be <= 0.0)")
+    p_iu_rec.add_argument("--hypothesis", default="top1", help="Committed hypothesis identifier")
+    p_iu_rec.add_argument("--hmac-key", default="", help="Optional HMAC-SHA256 secret key")
+    p_iu_rec.add_argument("--verify-receipt", default="", help="Path to existing receipt JSON to verify")
+    p_iu_rec.add_argument("--out", default="", help="Optional output receipt JSON path")
 
     return parser
 

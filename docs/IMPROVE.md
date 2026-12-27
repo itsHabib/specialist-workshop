@@ -2,7 +2,7 @@
 
 Suppose you store messages. Compressing a repeated chorus saves space. Wrapping a short note in gzip can actually make it bigger. You want a small rule that decides when to compress, before paying for compression. Workshop can help you measure the tradeoff, test a rule on new messages and take it home as a Python file.
 
-[Start Workshop](../README.md#quick-start-zero-model-downloads-required) with one worker. Open **[Improve a decision](http://127.0.0.1:8787/improve)**. The page runs on your computer. The example uses generated messages. It reads none of your files.
+[Start Workshop](../README.md#local-development) with one worker. Open **[Improve a decision](http://127.0.0.1:8787/improve)**. The page runs on your computer. The example uses generated messages. It reads none of your files.
 
 ## Try one real decision
 

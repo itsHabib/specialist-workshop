@@ -2,7 +2,7 @@
 
 Suppose every software change runs every test. Testing just the changed files can save time. Missing a failure can cost more than the shortcut saved. Use **Decision lab** to find the costly exceptions, decide when the shortcut is worth taking, and keep a version you can restore.
 
-Start [Workshop](../README.md#quick-start-zero-model-downloads-required) with one local worker and open [Decision lab](http://127.0.0.1:8787/lab). The two trees train on your CPU. No external provider or model download is needed.
+Start [Workshop](../README.md#local-development) with one local worker and open [Decision lab](http://127.0.0.1:8787/lab). The two trees train on your CPU. No external provider or model download is needed.
 
 ## Try the synthetic example
 

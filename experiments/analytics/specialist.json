@@ -1,7 +1,7 @@
 {
   "status": "completed",
   "policy": "specialist",
-  "model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "model": "local-open/compact-4b-instruct-4bit",
   "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
   "input_manifest": {
     "test-inputs.json": "4cada7fc034aa386e1c1a0f7af82aa4d38724538165c84ec8f5fe0a99ae04981",

@@ -157,7 +157,7 @@ function renderMetrics() {
       const run = metricFor(model),
         m = run?.metrics;
       const subtitle = {
-        base: "Qwen 2.5 · 1.5B",
+        base: "IBM Granite 4.2 · 3B",
         specialist: "Same model + your adapter",
         reference: state.status.reference_model || "Connect a provider",
       }[model];

@@ -74,12 +74,13 @@ page overflow. The result history is horizontally scrollable on narrow screens.
 [Desktop capture](../artifacts/packages-desktop.png) ·
 [Mobile capture](../artifacts/packages-mobile.png).
 
-## Boundaries for Monday
+## Limits of the current implementation
 
 Changing an ordinary JSON-output task is mainly package/data work. New semantic
 equivalence rules, tools, environments, models or decoding recipes require a
 trusted code extension and checks. The current numerical backend is pinned
-Qwen3-4B on Apple Silicon; there is no universal backend plugin system.
+to a [4-bit MLX snapshot of Granite 4.2 3B](../workshop/local_model.py) on Apple Silicon.
+Earlier experiment scores do not measure this revision.
 
 Schema-valid output and a match to supplied labels are distinct from trustworthy
 labels, live approval and useful outcomes. Family separation relies partly on

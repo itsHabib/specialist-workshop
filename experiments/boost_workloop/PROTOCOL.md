@@ -5,7 +5,7 @@ production codebase. Both policies get identical files, goals, test commands,
 read/edit/run tools, visible test feedback and persistent conversation state.
 They may write tests and retry. Candidate code runs in networkless Docker.
 
-Start with Qwen 2.5 7B on rectangle-union variant 0, one solo and one assisted
+Start with Local-Open 7B on rectangle-union variant 0, one solo and one assisted
 run. The same model supplies assistance: the worker may request an investigator;
 two consecutive official test failures also trigger one investigation. No
 mandatory end-of-task critic. An investigator returns advice and optionally an

@@ -11,12 +11,12 @@
     "test_command": "python -m unittest discover -s tests -v",
     "entrypoint": "rectarea.py"
   },
-  "model": "qwen2.5:7b",
+  "model": "local-open:7b",
   "policy": "solo",
   "max_calls": 12,
   "seconds": 7200,
   "max_dollars": 4,
   "auto_test": true,
-  "helper_model": "qwen2.5:7b",
+  "helper_model": "local-open:7b",
   "lessons": []
 }

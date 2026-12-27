@@ -13,7 +13,7 @@ also appear in the skill library and can be exported or supplied through the API
 
 ## Results
 
-| Task | Training-majority baseline | Rules | Untrained Qwen 1.5B | Fresh trained adapter |
+| Task | Training-majority baseline | Rules | Untrained Local-Open 1.5B | Fresh trained adapter |
 | --- | ---: | ---: | ---: | ---: |
 | Blox arithmetic, 48 synthetic final cases | 12/48 (25%) | 48/48 (100%) | 12/48 (25%) | 22/48 (45.8%) |
 | CI diagnostic procedure, 16 synthetic final episodes | 4/16 (25%) | 16/16 (100%) | 0/16 (0%) | 4/16 (25%) |
@@ -146,7 +146,7 @@ check would not clear loads, treadmill instructions, suitability or safety.
 ## Training, latency and cost
 
 Both runs used the existing supervised QLoRA worker: pinned
-`mlx-community/Qwen2.5-1.5B-Instruct-4bit` revision
+`local-open/compact-1.5b-instruct-4bit` revision
 `8b403126fc14f14cfc99bb4cfa72ecbc129ea677`, 200 iterations, batch two, last eight
 layers, learning rate 2e-5, seed 17, assistant-only loss, 1024-token limit.
 The recipe was fixed before the final evaluations and was not tuned afterward.
@@ -195,7 +195,7 @@ independently checked trajectories from genuinely different incidents. Ivy was
 deferred because no reviewed learner-error/hint dataset was established; learner
 ownership and teaching quality cannot be inferred from synthetic labels.
 
-The DeepSeek book's chapter 7 distinction remains useful: verified trajectories
+The Open-PostTrain book's chapter 7 distinction remains useful: verified trajectories
 can supply supervised cold-start data; reliable outcome rewards can later support
 RL. Here the trajectories train by supervised imitation of a rule policy.
 There is no teacher-model distillation, RL, GRPO or architecture-from-scratch claim.

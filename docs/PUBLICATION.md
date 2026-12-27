@@ -7,14 +7,16 @@ Specialist Workshop is a local research application with inspected examples and 
 - The application, tests, synthetic task packages, and MIT license.
 - The copied CI evaluation corpus with its original license, revision, and byte hash. These are personal-project CI excerpts and historical labels, not independently adjudicated diagnoses.
 - Synthetic analytics and workflow examples, plus explicitly identified retained personal experiment cases.
-- Original model outputs, failed runs, and provenance needed to interpret the recorded results.
+- Selected outputs and failed trials from earlier experiments. Older model names and paths have been generalized in published copies. Labels such as `local-open/compact-4b-instruct-4bit` identify historical experiments only. They are not download locations. Retained hashes from the original runs may describe the source before these edits.
 
-Historical logs and provenance can contain the author's original workstation paths. They are inert experiment metadata, not runtime configuration. They remain unchanged so the recorded hashes and raw evidence keep their meaning. The seeding script reads the bundled licensed corpus; the optional retained-case replay requires an explicit source-file argument.
+## Running a comparison
 
-Model weights, adapters, credentials, imported user data, local state, and books are not part of the repository. The design notes discuss ideas from a book; its text and code are not redistributed.
+Start the local app using the [local setup](../README.md#local-development). From `/packages`, import the synthetic support starter. Choose **Run majority baseline**. This evaluates the most frequent practice answer on development cases without running a language model. Inspect the split and the recorded case count before comparing methods.
 
-## First-run check
+The optional classifier and package model share one [pinned MLX snapshot](../workshop/local_model.py). The declarative GPU training plan uses the upstream model identifier. Creating that plan does not launch training. Existing adapters and metrics belong to the base revision recorded in their runs. A new base requires new training and evaluation.
 
-The README includes a deterministic `majority` evaluation so a new user can import a package and inspect a real recorded run without an API key or model download. It is labeled as a control. Model inference and training remain separate, explicit operations on Apple Silicon.
+No model weights, credentials or private training state ship with the code. Even an offline run can contain the full input package, model output and corrections. Review files before sharing. The [portable exercise](../experiments/forecast_lab/KIT.md) builds a separate, fixed set of source files with fictional inputs. It excludes local state and saved runs.
 
-The release checks include the full Python test suite, all four browser-script syntax checks, the documented starter import and majority evaluation in fresh state, inspected desktop/mobile browser captures, and a secret scan over Git history. Numerical training results and their limits remain in [READINESS.md](READINESS.md).
+## Release checks
+
+Run the checks in [the README](../README.md) on a clean checkout. Exercise the package baseline with a fresh state directory, inspect the desktop and phone layouts and verify the examples in an isolated directory. Keep local software checks separate from measurements on a new model or real deployment. Read [the experiment limits](READINESS.md) before interpreting results.

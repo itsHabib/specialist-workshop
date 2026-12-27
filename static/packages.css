@@ -1,0 +1,25 @@
+.ask button, .answer button {
+  display: block;
+  width: 100%;
+  margin-top: 12px;
+}
+button[hidden] { display: none; }
+input:not([type="file"]), select {
+  width: 100%;
+  padding: 11px;
+  border: 1px solid #d8ded0;
+  border-radius: 6px;
+  background: white;
+  color: inherit;
+}
+input[type="file"] { max-width: 100%; }
+#message, .boundary { overflow-wrap: anywhere; }
+@media (max-width: 750px) {
+  header {
+    height: auto;
+    flex-wrap: wrap;
+    padding-block: 16px;
+  }
+  header a:first-child { width: 100%; }
+  header a { font-size: 13px; }
+}

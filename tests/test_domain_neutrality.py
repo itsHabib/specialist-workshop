@@ -113,6 +113,26 @@ _V6_STRICT_FILES = (
     "tests/test_workshop_v12_xray_ceiling.py",
     "tests/test_workshop_v12_compile_evaporate.py",
     "tests/test_workshop_v12_studio_cli.py",
+    "workshop/posttrain_xray.py",
+    "workshop/lab_ui.py",
+    "tests/test_workshop_v13_posttrain_and_lab_ui.py",
+    "README.md",
+    "workshop/posttrain_foundry.py",
+    "docs/LOWER-MODEL-POSTTRAINING-PLAYBOOK.md",
+    "skills/posttrain-specialist/SKILL.md",
+    "skills/posttrain-specialist/agents/openai.yaml",
+    "skills/posttrain-specialist/scripts/foundry_gate.py",
+    "tests/test_workshop_v14_posttrain_foundry.py",
+    "workshop/native_kernel_foundry.py",
+    "workshop/instrument_lab_ui.py",
+    "skills/native-c-kernel-foundry/SKILL.md",
+    "skills/native-c-kernel-foundry/agents/openai.yaml",
+    "skills/native-c-kernel-foundry/scripts/foundry_kernel_gate.py",
+    "skills/instrument-lab-ui/SKILL.md",
+    "skills/instrument-lab-ui/agents/openai.yaml",
+    "skills/instrument-lab-ui/scripts/instrument_ui_gate.py",
+    "tests/test_native_kernel_foundry.py",
+    "tests/test_instrument_lab_ui.py",
     "tests/test_domain_neutrality.py",
 )
 
@@ -153,7 +173,7 @@ def _tracked_files() -> list[Path]:
         files = [p for p in REPO_ROOT.rglob("*") if p.is_file() and ".git" not in p.parts]
 
     seen = {p.resolve() for p in files}
-    for sub in ("workshop", "tests", "experiments", "skills", "static"):
+    for sub in ("workshop", "tests", "experiments", "skills", "static", "docs"):
         sub_dir = REPO_ROOT / sub
         if sub_dir.is_dir():
             for p in sub_dir.rglob("*"):
@@ -163,6 +183,12 @@ def _tracked_files() -> list[Path]:
                         files.append(p)
                         seen.add(rp)
     return sorted(files, key=lambda p: str(p))
+
+
+_MAC_HOST_PATH_PATTERN = re.compile(
+    r"(?:/(?:Users|Volumes)/[A-Za-z0-9._-]+|C:[\\/]Users[\\/][A-Za-z0-9._-]+)",
+    re.IGNORECASE,
+)
 
 
 def test_public_files_and_examples():
@@ -188,5 +214,78 @@ def test_public_files_and_examples():
             m = pat.search(line)
             if m:
                 offenses.append(f"{rel}:{lineno}: matched {m.group(0)!r}")
+            m_host = _MAC_HOST_PATH_PATTERN.search(line)
+            if m_host:
+                offenses.append(f"{rel}:{lineno}: host path matched {m_host.group(0)!r}")
 
     assert not offenses, "Public file check failed:\n" + "\n".join(offenses[:25])
+
+
+_PROPRIETARY_DOMAIN_PATTERN = re.compile(
+    r"\b(?:"
+    r"NFL|NextGenStats|quarterback|touchdown|scrimmage|pass_rush|"
+    r"DXF|LandXML|SWMM|CAD\s+Preflight|Civil3D|AutoCAD|"
+    r"ThetaData|MetaTrader|greeks_all|vanna|charm|option_chain"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def test_zero_proprietary_domain_leakage_across_tracked_files():
+    offenses: list[str] = []
+    for path in _tracked_files():
+        if not path.is_file() or path.name.startswith("._"):
+            continue
+        if path.name == "test_domain_neutrality.py":
+            continue
+        if path.suffix.lower() not in _TEXT_SUFFIXES and path.name not in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            "LICENSE",
+        ):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            m = _PROPRIETARY_DOMAIN_PATTERN.search(line)
+            if m:
+                offenses.append(f"{rel}:{lineno}: proprietary domain token {m.group(0)!r}")
+
+    assert not offenses, "Proprietary domain leakage detected:\n" + "\n".join(offenses[:25])
+
+
+def test_zero_disallowed_model_tokens_across_tracked_files():
+    from workshop.posttrain_foundry import DEFAULT_OPEN_BASE_MODEL, find_disallowed_model_tokens
+
+    assert DEFAULT_OPEN_BASE_MODEL == "ibm-granite/granite-4.2-3b"
+    assert find_disallowed_model_tokens(DEFAULT_OPEN_BASE_MODEL) == ()
+
+    offenses: list[str] = []
+    for path in _tracked_files():
+        if not path.is_file() or path.name.startswith("._"):
+            continue
+        rel = path.relative_to(REPO_ROOT).as_posix()
+        path_hits = find_disallowed_model_tokens(rel)
+        if path_hits:
+            offenses.append(f"{rel}:path: disallowed model token(s) {path_hits!r}")
+        if path.suffix.lower() not in _TEXT_SUFFIXES and path.name not in (
+            "AGENTS.md",
+            "CLAUDE.md",
+            "README.md",
+            "LICENSE",
+        ):
+            continue
+        try:
+            text = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            continue
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            hits = find_disallowed_model_tokens(line)
+            if hits:
+                offenses.append(f"{rel}:{lineno}: disallowed model token(s) {hits!r}")
+
+    assert not offenses, "Disallowed model family token(s) found:\n" + "\n".join(offenses[:25])

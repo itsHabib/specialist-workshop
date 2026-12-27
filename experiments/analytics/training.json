@@ -1,6 +1,6 @@
 {
   "status": "completed",
-  "model": "mlx-community/Qwen3-4B-Instruct-2507-4bit",
+  "model": "local-open/compact-4b-instruct-4bit",
   "revision": "50d427756c6b1b2fe0c0a10f67fbda1fc8e82c1b",
   "started_at": 1789256920.795934,
   "max_training_tokens": 912,

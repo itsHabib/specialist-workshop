@@ -9,5 +9,5 @@ Iter 10: Train loss 2.268, Learning Rate 2.000e-05, It/sec 1.191, Tokens/sec 25.
 Calculating loss...:   0%|          | 0/2 [00:00<?, ?it/s]Calculating loss...:  50%|█████     | 1/2 [00:00<00:00,  5.06it/s]Calculating loss...: 100%|██████████| 2/2 [00:00<00:00,  5.03it/s]Calculating loss...: 100%|██████████| 2/2 [00:00<00:00,  5.03it/s]
 Iter 20: Val loss 0.523, Val took 0.405s
 Iter 20: Train loss 0.647, Learning Rate 2.000e-05, It/sec 2.574, Tokens/sec 55.090, Trained Tokens 430, Peak mem 2.991 GB
-Iter 20: Saved adapter weights to /Users/mh/dev/specialist-workshop/.state/package-runs/pkg-a4fcda2473de/adapter/adapters.safetensors and /Users/mh/dev/specialist-workshop/.state/package-runs/pkg-a4fcda2473de/adapter/0000020_adapters.safetensors.
-Saved final weights to /Users/mh/dev/specialist-workshop/.state/package-runs/pkg-a4fcda2473de/adapter/adapters.safetensors.
+Iter 20: Saved adapter weights to .state/package-runs/pkg-a4fcda2473de/adapter/adapters.safetensors and .state/package-runs/pkg-a4fcda2473de/adapter/0000020_adapters.safetensors.
+Saved final weights to .state/package-runs/pkg-a4fcda2473de/adapter/adapters.safetensors.

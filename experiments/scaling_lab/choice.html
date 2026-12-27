@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Which answer would you keep?</title>
+<style>
+*{box-sizing:border-box}body{margin:auto;background:#f9f8f3;color:#182e38;font:17px/1.45 system-ui;max-width:940px;padding:24px clamp(15px,4vw,45px) 80px}
+header,.row,nav{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}header{border-bottom:2px solid;padding-bottom:10px;font-size:14px}h1,h2{font:normal clamp(34px,5vw,55px)/1.04 Georgia;letter-spacing:-.03em;margin:30px 0 12px}h2{font-size:29px}p{max-width:66ch;margin:10px 0 18px}small,summary{color:#46606a}small{display:block}section{border-top:1px solid #adbcb9;padding:18px 0 4px;margin-top:20px}button,select{border:1px solid #46606a;font:inherit;color:inherit;background:white;cursor:pointer;padding:9px 13px;border-radius:5px;min-height:44px;max-width:100%}button:hover{border-color:#126f61;background:#e5f5ee}button:focus-visible,select:focus-visible{outline:3px solid #d27829;outline-offset:3px}button[aria-pressed=true],#guess button{background:#124e49;color:white}button:disabled{opacity:.55;cursor:default}#guess,#filters{display:flex;flex-wrap:wrap;gap:9px}
+#draws{display:grid;grid-template-columns:repeat(8,1fr);gap:5px;margin:16px 0}#draws span{background:#dfebe7;text-align:center;padding:9px 0;font:600 22px Georgia;border-bottom:3px solid #548f86}#draws .off{background:transparent;color:#7a8185;border-color:#d5d9d7;text-decoration:line-through}
+#bars{display:grid;grid-template-columns:auto 1fr 55px;gap:8px 12px;align-items:center;font-variant-numeric:tabular-nums;margin:16px 0}#bars i{background:#e4e7e6;height:15px}#bars b{display:block;background:#2c6584;height:100%}#bars span{overflow-wrap:anywhere}#bars strong{font-size:15px}#answer{border-left:4px solid #b15a24;padding-left:13px}#case{overflow-wrap:anywhere}#summary{font-variant-numeric:tabular-nums;font-size:19px}summary{cursor:pointer}details{margin-top:22px}
+@media(max-width:500px){body{font-size:16px}#guess button{flex:auto;padding:9px}header{font-size:13px}h1{margin-top:20px}section{margin-top:13px;padding-top:13px}}
+#answer:not(:empty){margin-top:12px;padding:12px;background:#e7eee9;border-left:4px solid #15654a}#answer button{display:block;margin-top:9px}#draws span.hit{background:#124e49;color:white;text-decoration:underline}#guess button[aria-pressed=true]{outline:3px solid #c67621;outline-offset:2px}#case{scroll-margin:20px}summary{padding:12px 0}
+</style>
+<header><b>Specialist Workshop</b><span id="source"></span></header>
+<section id="fallback"><h2>Which answer would you keep?</h2>
+<p>This preview can’t run the full lab. Open the file in a browser for all cases, or try this one here.</p>
+<!--STATIC-->
+</section>
+<main hidden>
+<h1>Which answer would you keep?</h1>
+<p id="intro"></p>
+<section><div class="row"><strong id="case"></strong><label>Attempts <select id="budget"><option>8</option><option>4</option><option>2</option><option>1</option></select></label></div>
+<div id="draws" aria-label="Sample order"></div>
+<small>Counts show votes. Bars show model preference. Scores can be negative. Higher wins.</small>
+<div id="bars"></div>
+<div id="guess"></div>
+<div id="answer" tabindex="-1" role="status"></div>
+</section>
+<section id="study" hidden><h2>What changes across the whole set?</h2>
+<label>Cases <select id="slice"><option value="">All</option></select></label>
+<p id="summary"></p><div id="filters"></div><div style="height:16px"></div>
+<nav><button id="prev">← Previous</button><span id="index"></span><button id="next">Next →</button></nav>
+</section>
+<details><summary>How to read this test</summary><p>Voting picks the most frequent answer. Ranking picks the highest model score among the same attempts. Ties go to the first seen. Bars show the exponential of each score minus the highest sampled score. They do not estimate accuracy.</p><p>Changing the budget takes a shorter prefix of the same draws. A fix means ranking rescued a voting error. A loss means it broke a correct vote. Totals count cases equally. Related cases may share a group. Scores are raw values, so only differences matter. The opening example favors a disagreement when one exists.</p></details>
+</main>
+<script>
+const evidence=/*EVIDENCE*/, rows=evidence.rows,$=id=>document.getElementById(id),letter=i=>'ABCD'[i];
+$('source').textContent=evidence.synthetic?'Synthetic directory · replay':'Imported evidence';
+$('intro').textContent=evidence.synthetic?'A model sends each ticket number to one of four desks. It tried the same number eight times. Which rule will send the ticket to the right desk?':'Each case has four possible answers. Compare the most frequent answer with the highest model score on the same attempts.';
+for(const v of new Set(rows.map(r=>r.bucket))) $('slice').add(new Option(v,v));
+function pick(r){
+ const a=r.draws.slice(0,+$('budget').value),count=i=>a.filter(v=>v===i).length;
+ const top=f=>a.reduce((i,j)=>f(j)>f(i)?j:i);
+ return {a,v:top(count),s:top(i=>r.scores[i])}
+}
+function kind(r){const {v,s}=pick(r);return v===r.target?(s===r.target?'Both right':'Loss'):(s===r.target?'Fix':'Both wrong')}
+const first=rows.find(r=>kind(r)==='Loss')||rows.find(r=>pick(r).v!==pick(r).s)||rows[0];
+let current=first,filter='All',shown=[],revealed=false;
+function add(parent,tag,label){const el=document.createElement(tag);el.textContent=label;$(parent).append(el);return el}
+function show(choice=null){
+ const r=current,{a,v,s}=pick(r);
+ $('case').textContent='Group '+r.group+(evidence.synthetic?' · Ticket ':' · Case ')+r.case;
+ for(const id of ['draws','bars','guess','answer'])$(id).replaceChildren();
+ r.draws.forEach((x,i)=>{let el=add('draws','span',i<a.length?letter(x):'–');if(i>=a.length)el.className='off'});
+ for(const x of [...new Set(a)].sort()){
+ add('bars','strong',letter(x)+' × '+a.filter(i=>i===x).length);
+ const bar=add('bars','i','');bar.append(document.createElement('b'));bar.firstChild.style.width=100*Math.exp(r.scores[x]-r.scores[s])+'%';
+ add('bars','span',r.scores[x].toFixed(2))}
+
+ for(const [name,x] of [['Vote',v],['Score',s]]){
+ const b=add('guess','button',name+' · '+letter(x));
+ b.setAttribute('aria-pressed',String(name===choice));
+ b.onclick=()=>{revealed=true;$('study').hidden=false;refresh();show(name);$('answer').focus({preventScroll:true});$('answer').scrollIntoView({block:'nearest'})}
+ }
+ if(revealed){
+ const target=letter(r.target),right=(choice==='Vote'?v:s)===r.target;
+ const outcome=choice?(right?'Correct! ':'Miss. You chose '+letter(choice==='Vote'?v:s)+'. '):'';
+ const why={'Loss':'Voting got it right. Ranking lost this one.','Fix':'Ranking fixed the voting error.','Both right':'Both rules got it right.','Both wrong':a.includes(r.target)?'Both rules missed it, even though it was sampled.':'The correct answer never appeared.'};
+ $('answer').textContent=outcome+'Correct answer '+target+'. '+why[kind(r)];
+ for(const [i,el] of [...$('draws').children].entries())if(a[i]===r.target)el.classList.add('hit');
+ if(choice)add('answer','button','Try another case →').onclick=()=>{
+ const others=rows.filter(x=>x!==r&&pick(x).v!==pick(x).s);
+ const j=rows.indexOf(r),next=others.find(x=>rows.indexOf(x)>j&&kind(x)!==kind(r))||others[0]||rows[(j+1)%rows.length];
+ current=next;filter='All';$('slice').value='';revealed=false;$('study').hidden=true;show();$('case').scrollIntoView({block:'start'});$('guess').firstChild.focus({preventScroll:true})};
+ }
+}
+function refresh(reset=false){
+ const base=rows.filter(r=>!$('slice').value||r.bucket===$('slice').value),count=k=>base.filter(r=>kind(r)===k).length;
+ $('summary').textContent='Vote '+(count('Both right')+count('Loss'))+' / '+base.length+' correct. Score '+(count('Both right')+count('Fix'))+' / '+base.length+' correct.';
+ $('filters').replaceChildren();
+ for(const k of ['All','Fix','Loss','Both wrong','Both right']){
+ const n=k==='All'?base.length:count(k),b=add('filters','button',k+' · '+n);b.disabled=!n;b.setAttribute('aria-pressed',k===filter);b.onclick=()=>{filter=k;refresh(true);show();$('filters').querySelector('[aria-pressed=true]').focus()}}
+ shown=base.filter(r=>filter==='All'||kind(r)===filter);
+ if(reset||!shown.includes(current))current=shown[0];
+ $('index').textContent=(shown.indexOf(current)+1)+' / '+shown.length;
+ $('prev').disabled=$('next').disabled=shown.length<2;
+}
+$('slice').onchange=()=>{filter='All';refresh(true);show()};
+$('budget').onchange=()=>{filter='All';if(revealed)refresh();show()};
+for(const [id,d] of [['prev',-1],['next',1]])$(id).onclick=()=>{current=shown[(shown.indexOf(current)+d+shown.length)%shown.length];refresh();show()};
+show();$('fallback').hidden=true;document.querySelector('main').hidden=false;
+</script></html>

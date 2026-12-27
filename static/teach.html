@@ -1,0 +1,405 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="stylesheet" href="/static/teach.css" />
+    <link rel="icon" type="image/svg+xml" href="/static/favicon.svg" />
+    <script defer src="/static/teach.js"></script>
+    <title>Teach an early model · Specialist Workshop</title>
+  </head>
+  <body>
+    <header>
+      <div class="frame top">
+        <a class="brand" href="/"
+          ><svg viewBox="0 0 42 30" width="37" height="30" aria-hidden="true">
+            <path
+              d="M21 25 6 16 26 5M6 16H34"
+              stroke="currentColor"
+              stroke-width="2"
+              fill="none"
+            />
+            <circle cx="6" cy="16" r="4" fill="currentColor" />
+            <circle cx="26" cy="5" r="4" fill="#d86030" />
+            <circle cx="34" cy="16" r="3" fill="currentColor" /></svg
+          >Specialist Workshop</a
+        ><span>Teaching lab</span>
+      </div>
+    </header>
+    <main class="frame">
+      <noscript
+        ><p>
+          To try this exercise without a browser, run
+          <code>python -B -m experiments.forecast_lab.distill</code> from the
+          Workshop folder.
+        </p></noscript
+      >
+      <section id="setup">
+        <div id="open">
+          <h1 id="question">Can you teach a model to call it early?</h1>
+          <p class="intro">
+            Will the dot land above or below the line? Your model must decide at
+            launch. Its teacher gets a second look in flight. Can that clue help
+            the model when it works alone?
+          </p>
+        </div>
+        <div class="split">
+          <figure id="scene">
+            <svg
+              viewBox="0 0 580 258"
+              role="img"
+              aria-label="The student gets the launch cue. The teacher can see one more reading before the landing."
+            >
+              <defs>
+                <pattern
+                  id="grid"
+                  width="20"
+                  height="20"
+                  patternUnits="userSpaceOnUse"
+                >
+                  <path
+                    d="M0 20V0H20"
+                    fill="none"
+                    stroke="#d7e3de"
+                    stroke-width="1.5"
+                  />
+                </pattern>
+              </defs>
+              <rect width="580" height="258" fill="url(#grid)" />
+              <path
+                d="M32 133H553"
+                stroke="#799791"
+                stroke-dasharray="4 6"
+                stroke-width="2"
+              />
+              <g
+                stroke="#739d97"
+                stroke-width="2"
+                stroke-dasharray="6 7"
+                fill="none"
+              >
+                <path d="M69 133 Q256 49 489 46" />
+                <path d="M69 133 Q256 217 489 220" />
+              </g>
+              <g
+                fill="#346862"
+                text-anchor="middle"
+                font-size="22"
+                font-weight="560"
+              >
+                <text x="489" y="105">Above</text>
+                <text x="489" y="179">Below</text>
+              </g>
+              <g stroke="#266662" stroke-width="3" fill="#fcfaf5">
+                <circle cx="489" cy="46" r="18" />
+                <circle cx="489" cy="220" r="18" />
+              </g>
+              <path
+                stroke="#195b58"
+                stroke-width="5"
+                d="M69 133 Q152 96 263 73"
+                fill="none"
+              />
+              <circle cx="69" cy="133" r="22" fill="#0e5754" />
+              <path
+                d="M63 139 75 127M63 127H75V139"
+                stroke="white"
+                stroke-width="3.5"
+                fill="none"
+              />
+              <circle
+                cx="263"
+                cy="73"
+                r="27"
+                fill="#fff0da"
+                stroke="#d56832"
+                stroke-width="1.7"
+              />
+              <circle cx="263" cy="73" r="13.5" fill="#d56832" />
+              <g
+                text-anchor="middle"
+                fill="#153e40"
+                font-weight="620"
+                font-size="21"
+              >
+                <text x="69" y="187">Launch</text>
+                <text x="263" y="30" fill="#963918">Extra clue</text>
+              </g>
+            </svg>
+            <figcaption>
+              Practice only · The teacher gives the student a probability. At
+              test time the student gets just the launch signal.
+            </figcaption>
+          </figure>
+          <form id="settings">
+            <h2>Run a practice session</h2>
+            <p>
+              The hint is the teacher’s estimate of the chance the dot lands
+              above the line. Start with three copies. One learns from landings,
+              one gets hints and one gets another group’s hints.
+            </p>
+            <fieldset>
+              <legend>How much should hints count?</legend>
+              <div class="tiles" id="mix"></div>
+            </fieldset>
+            <fieldset>
+              <legend>How many times through 256 dots?</legend>
+              <div class="tiles" id="epochs"></div>
+            </fieldset>
+            <div class="slim">
+              <label for="seed">Sample seed</label
+              ><input
+                type="number"
+                min="0"
+                max="999999"
+                step="1"
+                id="seed"
+                required
+                value="261226"
+                inputmode="numeric"
+              /><button type="button" id="another" class="link">
+                Next sample
+              </button>
+            </div>
+            <button id="train" type="submit" class="primary">
+              Train all three <span aria-hidden="true">→</span>
+            </button>
+            <div id="error" role="alert" hidden></div>
+          </form>
+        </div>
+        <details id="method">
+          <summary>See the experiment design</summary>
+          <p>
+            We fit a 13-weight model on 512 synthetic dots, then copy it three
+            ways. The launch signal is one useful direction and twelve random
+            signs. The next reading agrees with the useful direction about 90%
+            of the time. The landing follows the next reading about 75% of the
+            time.
+          </p>
+          <p>
+            The teacher learns how often each later reading led to an upward
+            landing in the first 512 examples. At 75% hints, each practice
+            target is three parts teacher probability and one part actual
+            landing. The control takes each hint from the next group, wrapping
+            the last group back to the first. One pass means visiting each
+            practice dot once. At 0% all three copies see identical targets.
+          </p>
+          <p>
+            We freeze the students before grading 24 groups of 16 dots. Each
+            group shares a launch cue. To count as evidence here, the taught
+            copy must reduce mean squared probability error by at least 0.005
+            and win at least 16 groups against each control. A pass is a reason
+            to test an unseen sample. Replaying the same sample adds no
+            evidence.
+          </p>
+        </details>
+      </section>
+      <section id="results" hidden>
+        <div class="top crumb">
+          <button class="link" id="back">← Settings</button
+          ><span id="stamp"></span>
+        </div>
+        <h1 id="answer" tabindex="-1"></h1>
+        <p id="why" class="intro"></p>
+        <div id="world" class="tiles" role="group" aria-label="Test conditions">
+          <button id="stable">Original cue</button
+          ><button id="reversed">Reverse the cue</button>
+        </div>
+        <p id="treatment"></p>
+        <div class="split review">
+          <section id="inspect">
+            <div class="top">
+              <h2 id="inspectTitle">One landing</h2>
+              <div class="arrows">
+                <button id="prev" aria-label="Previous dot">←</button
+                ><button id="next" aria-label="Next dot">→</button>
+              </div>
+            </div>
+            <p class="note">
+              We start with the biggest change in penalty on the original
+              sample.
+            </p>
+            <p id="index"></p>
+            <div id="ribbon">
+              <div><span>Launch</span><b id="first"></b></div>
+              <div><span>Teacher saw</span><b id="second"></b></div>
+              <div><span>Landed</span><b id="truth"></b></div>
+            </div>
+            <div class="top chartKey">
+              <span>Chance of landing above</span><span>Penalty ↓</span>
+            </div>
+            <div id="forecasts"></div>
+            <p id="case"></p>
+            <div class="top filters">
+              <button id="fix" class="link"></button
+              ><button id="break" class="link"></button>
+            </div>
+            <details>
+              <summary>Why did this score change?</summary>
+              <p id="math"></p>
+            </details>
+          </section>
+          <section id="scores">
+            <h2>All 384 landings</h2>
+            <div class="top chartKey">
+              <span>Training</span><span>Mean penalty ↓</span>
+            </div>
+            <div id="means"></div>
+            <p id="verdict"></p>
+            <p id="caveat">
+              Lower is better. The waiting teacher saw an extra reading, so it
+              sits outside the contest.
+            </p>
+          </section>
+        </div>
+        <section id="costs">
+          <h2>What if one mistake costs more?</h2>
+          <p>
+            Call “above” too often and you lose a point when the dot lands
+            below. What if that mistake costs three points? Keep the same
+            forecasts and change the rules.
+          </p>
+          <div
+            class="tiles"
+            role="group"
+            aria-label="Points lost for a wrong call"
+            id="stakes"
+          >
+            <button id="expensiveBelow">Wrong below ×3</button
+            ><button id="equalCost">Equal cost</button
+            ><button id="expensiveAbove">Wrong above ×3</button>
+          </div>
+          <div aria-live="polite" aria-atomic="true">
+            <p id="decisionRule"></p>
+            <div class="costGrid">
+              <div><span>Landings only</span><b id="directCost"></b></div>
+              <div><span>With hints</span><b id="hintCost"></b></div>
+            </div>
+            <p id="decisionResult"></p>
+          </div>
+          <details id="between">
+            <summary id="betweenTitle">
+              What happens between those settings?
+            </summary>
+            <div class="cutStudy">
+              <p>
+                Move the cutoff. At 60%, a wrong “above” costs 0.60 points and a
+                wrong “below” costs 0.40. The chart shows points saved or lost
+                per 100 calls.
+              </p>
+              <div class="cutHeader">
+                <label for="cutSlider">Cutoff <b id="cutLabel"></b></label>
+                <button id="findLoss" type="button">Show a loss</button>
+              </div>
+              <div class="cutFigure">
+                <div class="cutSides">
+                  <span>Hints help</span><span id="cutLimit"></span>
+                </div>
+                <svg
+                  id="cutGraph"
+                  viewBox="0 0 500 170"
+                  preserveAspectRatio="none"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M0,85 H500"
+                    stroke="#879b98"
+                    stroke-dasharray="4 5"
+                  />
+                  <path id="helpArea" fill="#238a77" />
+                  <path id="hurtArea" fill="#ce652e" />
+                  <path
+                    id="cutTrace"
+                    fill="none"
+                    stroke="#2d4e50"
+                    stroke-width="1"
+                    vector-effect="non-scaling-stroke"
+                  />
+                  <path
+                    id="cutPin"
+                    stroke="#132d37"
+                    stroke-width="1.5"
+                    stroke-dasharray="4 3"
+                    vector-effect="non-scaling-stroke"
+                  />
+                </svg>
+                <div class="cutSides">
+                  <span>Hints hurt</span><span id="cutLimitDown"></span>
+                </div>
+              </div>
+              <input
+                type="range"
+                id="cutSlider"
+                min="250"
+                max="750"
+                step="1"
+                value="500"
+                aria-describedby="cutReadout"
+              />
+              <div class="cutScale" aria-hidden="true">
+                <span>25%</span><span>50%</span><span>75%</span>
+              </div>
+              <div id="cutReadout" role="status" aria-atomic="true">
+                <b id="cutOutcome"></b>
+                <span id="cutCount"></span>
+              </div>
+              <p class="note" id="cutNote"></p>
+            </div>
+          </details>
+          <details>
+            <summary>How do points relate to the penalty?</summary>
+            <p>
+              The penalty measures how close each probability was to the answer.
+              Points depend on the call you make. A probability moving from 60%
+              to 80% changes the call at a 75% cutoff, but stays above 50%
+              either way.
+            </p>
+            <p id="totalCost"></p>
+          </details>
+        </section>
+        <section id="groups">
+          <div class="top compare">
+            <h2>Where did the hints help?</h2>
+            <label
+              >Compare with
+              <select id="against">
+                <option value="hard">Landings only</option>
+                <option value="rotated">Mixed-up hints</option>
+              </select></label
+            >
+          </div>
+          <p id="groupsBrief"></p>
+          <div
+            id="plot"
+            role="group"
+            aria-label="Select a group to inspect one of its dots"
+          ></div>
+          <div id="selection" class="top">
+            <span id="groupText"></span
+            ><button id="see" class="link">See this dot ↑</button>
+          </div>
+        </section>
+        <details id="proof">
+          <summary>Repeat this fit or inspect the raw numbers</summary>
+          <p id="effort"></p>
+          <p id="hash"></p>
+          <pre id="repeat"></pre>
+          <button class="link" id="save">Save run JSON ↓</button>
+          <p>
+            Both conditions use these exact weights. These examples were
+            generated for practice. The file contains every answer.
+          </p>
+        </details>
+        <div class="bottom">
+          <button id="again" class="primary">
+            Change practice <span aria-hidden="true">↗</span></button
+          ><button id="newSeed" class="link">Train on the next sample →</button>
+        </div>
+      </section>
+      <footer>
+        Local CPU · Synthetic examples · Nothing saved unless you download the
+        run
+      </footer>
+    </main>
+  </body>
+</html>

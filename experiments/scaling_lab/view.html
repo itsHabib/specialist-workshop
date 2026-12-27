@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Should we train longer?</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#faf9f5;color:#172f37;font:17px/1.5 system-ui}
+main{max-width:870px;margin:auto;padding:30px 5% 72px}header{display:flex;justify-content:space-between;color:#006759;border-bottom:2px solid;padding-bottom:12px;font-size:14px}
+h1,h2{font-family:Georgia,serif;line-height:1.1;font-weight:500}h1{font-size:clamp(34px,6vw,54px);margin:32px 0 14px}h2{font-size:27px}
+p{max-width:68ch}button,select{overflow-wrap:anywhere;font:inherit;border:1px solid #789291;border-radius:5px;padding:9px;background:white;max-width:100%;color:inherit}
+button{background:#12564e;color:white;cursor:pointer;padding:12px}label{display:block;margin:12px 0}
+section{margin-top:24px;padding:18px 0;border-top:1px solid #b6c9c6}small{display:block;color:#42595e}
+table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:clamp(13px,2vw,17px)}
+td,th{padding:10px 3px;text-align:right;border-bottom:1px solid #dce1dd;overflow-wrap:anywhere}th:first-child{text-align:left}
+td{background:linear-gradient(to right,#ddede8 var(--v),transparent var(--v)) bottom/100% 22% no-repeat}
+#result{border-left:4px solid #ba551d;padding-left:16px}#grid{display:grid;grid-template-columns:repeat(6,1fr);gap:5px;margin:12px 0}#grid button{padding:8px 0;background:#d3ebe3;color:#13443a;border:1px solid transparent}
+#grid button.bad{background:#fce1d5;color:#692405}#grid button[aria-pressed=true]{border:2px solid #142b31}#trace{min-height:80px}
+#choices{display:flex;gap:8px;flex-wrap:wrap}li{margin:6px 0}
+</style>
+<main><header><b>Specialist Workshop</b><span id="group"></span></header>
+<h1>Should we train longer?</h1>
+<p id="setup"></p><p id="explain"></p>
+<label>Training run <select id="run"></select></label>
+<table><thead><tr><th>Updates</th><th>Revised</th><th>Unchanged</th><th>Both right</th></tr></thead><tbody id="scores"></tbody></table>
+<p id="ask"></p><div id="choices"></div>
+<div aria-live="polite"><p id="result" hidden></p></div>
+<section hidden id="detail"><h2>Did the forecast help?</h2><p id="forecast"></p>
+<p id="decision"></p><ul id="reasons"></ul>
+<div id="cases"><h2>What would a lookup table do?</h2><p id="control"></p><h2>Which answers changed?</h2><label>World <select id="world"></select></label>
+<small>First row: six revised entries. Other rows: unchanged entries. × marks a wrong answer. Select an entry to compare both training methods.</small>
+<div id="grid"></div><p id="trace" aria-live="polite"></p></div>
+<h2>Change one thing</h2><div id="pairs"></div>
+<small>Changes are percentage points at equal update counts. Wider models use more arithmetic. Ranges are paired group bootstrap percentiles, descriptive only. A hold applies to more updates on this run.</small>
+</section>
+<section id="loss" hidden>
+<small>Separate example · World 1 · Replay · Width 12</small>
+<h2>Same score. Same answers?</h2>
+<p id="tie"></p>
+<button id="show">Compare the entries</button>
+<div id="difference" hidden>
+<p id="swap"></p>
+<p id="why"></p>
+<table><thead><tr><th>Entry 13</th><th>Score for 1</th><th>Score for 3</th></tr></thead><tbody id="logits"></tbody></table>
+<p>What happens if we skip that update and continue with the same examples through step 96?</p>
+<div id="predict"><button>Entry 13 recovers</button> <button>Still wrong</button></div>
+<p id="outcome" aria-live="polite"></p>
+</div></section>
+<noscript>Enable JavaScript locally to explore the recorded results.</noscript></main>
+<script>
+const {report:r,examples,case:study}=__BUNDLE__
+const el=id=>document.getElementById(id)
+const put=(id,s)=>el(id).textContent=s
+const pct=x=>(x*100).toFixed(1)+'%'
+const pp=x=>(100*x).toFixed(1)
+const name=c=>c.method+' · width '+c.width
+const demo=r.source==='synthetic'
+put('group',r.groups+(demo?' synthetic worlds':' supplied groups'))
+put('setup',demo?'A directory changed six of its 24 entries. A small model has to learn the new answers without forgetting the other 18. Would doubling its training help?':'You have four training budgets. Use the first three to predict whether a fourth helped on the combined task.')
+put('explain',demo?'Each question needs two correct lookups. The revised answer tells us which unchanged entry to read. Edits trains only on changed entries. Replay spends half the same updates practicing unchanged ones.':'Scores give every group equal weight. The fourth measurement stays out of the forecast.')
+for(const [i,c] of r.curves.entries()) el('run').add(new Option(name(c),i))
+for(const g of new Set(examples.map(e=>e.group))) el('world').add(new Option(g,g))
+function inspect(c,chosen){
+ const ex=examples.find(x=>x.method===c.method&&x.width===c.width&&x.steps===r.steps[3]&&x.group===el('world').value)
+ const other=examples.find(x=>x.method!==c.method&&x.width===c.width&&x.steps===r.steps[3]&&x.group===ex.group)
+ const index=chosen??ex.lost[0]??0
+ el('grid').replaceChildren()
+ ex.after.forEach((v,i)=>{
+ const b=document.createElement('button'),bad=v!==ex.target[i]
+ b.textContent=i+(bad?' ×':' ✓');b.className=bad?'bad':''
+ b.setAttribute('aria-pressed',String(index===i))
+ b.onclick=()=>{inspect(c,i);el('grid').children[i].focus()}
+ el('grid').append(b)
+ })
+ const i=index
+ put('trace','Entry '+i+(i<6?' changed from '+ex.original[i]+' to ':' stayed at ')+ex.target[i]+'. Before training the update, the model answered '+ex.before[i]+'. After 192 updates, '+ex.method+' answers '+ex.after[i]+' and '+other.method+' answers '+other.after[i]+'.')
+}
+function draw(guess){
+ const c=r.curves[Number(el('run').value)], shown=Boolean(guess)
+ el('scores').replaceChildren()
+ c.scores.forEach((s,i)=>{
+ const row=el('scores').insertRow()
+ const head=document.createElement('th');head.textContent=r.steps[i];row.append(head)
+ for(const key of ['edited','stable','joint']){
+ const cell=row.insertCell(), visible=i<3||shown
+ cell.textContent=visible?pct(s[key]):'?'
+ cell.style.setProperty('--v',visible?pct(s[key]):'0%')
+ }
+ })
+ put('ask','At '+r.steps[3]+' updates, will the average for both answers rise, fall or stay level?')
+ el('choices').replaceChildren()
+ for(const choice of ['Rise','Fall','Stay level']){
+ const b=document.createElement('button');b.textContent=choice;b.onclick=()=>draw(choice);el('choices').append(b)
+ }
+ el('detail').hidden=el('result').hidden=!shown
+ if(!shown)return
+ const delta=c.last_change.joint.delta, answer=Math.abs(delta)<1e-10?'Stay level':delta>0?'Rise':'Fall'
+ put('result',(guess===answer?'Correct. ':'You chose '+guess.toLowerCase()+'. ')+answer+' ('+pp(delta)+' points). '+c.last_change.joint.worse+' groups got worse.')
+ put('forecast','Continuing the average gain per doubling predicted '+pct(c.forecast)+'. Actual '+pct(c.scores[3].joint)+'. Mean absolute error across groups was '+pp(c.mae)+' points. Repeating the previous score missed by '+pp(c.flat_mae)+'.')
+ put('decision','Next step: '+c.decision+'.')
+ el('reasons').replaceChildren()
+ for(const reason of c.holds){const li=document.createElement('li');li.textContent=reason;el('reasons').append(li)}
+ el('cases').hidden=!demo
+ if(demo){
+ const b=r.controls.find(x=>x.width===c.width)
+ put('control','Before editing, the model answered '+pct(b.original)+' correctly on old questions. Frozen on revised questions: '+pct(b.frozen)+'. Updating the six entries directly and reading twice: '+pct(b.lookup)+'. Training only on the same 96 corrections seen by replay at 192 updates: '+pct(b.equal_edit_exposures)+'.')
+ }
+ if(demo){inspect(c);el('world').onchange=()=>inspect(c)}
+ el('pairs').replaceChildren()
+ for(const pair of r.comparisons){
+ const side=[pair.left,pair.right].findIndex(([m,w])=>m===c.method&&w===c.width)
+ if(side<0)continue
+ const [m,w]=side?pair.left:pair.right, f=side?-1:1, a=pair.changes.joint
+ const p=document.createElement('p')
+ p.textContent='Switch to '+name({method:m,width:w})+': '+pp(f*a.delta)+' points on both answers (range '+pp(side?-a.high:a.low)+' to '+pp(side?-a.low:a.high)+').'
+ el('pairs').append(p)
+ }
+}
+if(study){
+ const {audit:a,intervention:v}=study, step=v.omitted
+ el('loss').hidden=false
+ put('tie','At updates 48 and 96 the model answered '+a.correct_before+' of '+a.total+' unchanged entries correctly. Can we promise that every answer it got right stayed right?')
+ el('show').onclick=()=>{
+ el('difference').hidden=false
+ put('swap','No. Entry '+a.recovered.join(', ')+' recovered. Entry '+a.lost.join(', ')+' broke. Those two changes cancel in the total.')
+ put('why','The model picks the answer with the highest score. Update '+step.step+' taught entry '+step.trained+' to return '+step.label+'. The same weights also score entry 13. Watch its correct answer, 1, lose its lead.')
+ el('logits').replaceChildren()
+ for(const k of ['before','after']){
+ const row=el('logits').insertRow()
+ for(const label of [k,step[k][1].toFixed(3),step[k][3].toFixed(3)])row.insertCell().textContent=label
+ }
+ }
+ Array.from(el('predict').children).forEach((button,i)=>button.onclick=()=>{
+ const right=v.alternative_answer===study.expected
+ put('outcome',((i===0)===right?'Correct. ':'Check the later updates. ')+'Without step '+step.step+', the final answer is '+v.alternative_answer+'. In the original run the answer changed at '+v.switches.map(([t,y])=>t+' → '+y).join(', ')+'. The first flip was real. Removing it alone did not repair the final answer.')
+ })
+}
+el('run').onchange=()=>draw()
+draw()
+</script></html>

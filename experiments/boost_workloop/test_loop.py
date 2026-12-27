@@ -89,7 +89,7 @@ def test_local_known_usage_failure_gets_one_retry(monkeypatch,tmp_path):
     ])
     monkeypatch.setattr(agent.models,'complete',lambda *a,**kw:next(responses))
     monkeypatch.setattr(agent,'execute',lambda *a,**kw:{'error':None,'returncode':0,'stdout':'','stderr':''})
-    result=agent.run({'files':{'app.py':'pass'},'goal':'test','test_command':'python app.py'},'qwen2.5:7b',tmp_path/'run',max_calls=2)
+    result=agent.run({'files':{'app.py':'pass'},'goal':'test','test_command':'python app.py'},'granite4.2:3b',tmp_path/'run',max_calls=2)
     assert result['finished'] and len(result['calls'])==2
 
 

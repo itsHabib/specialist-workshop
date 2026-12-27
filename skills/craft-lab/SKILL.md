@@ -45,7 +45,17 @@ Use the host project's UI or a standalone page. With a repeatable choice and mea
 python -m decision_workshop lab demo --out lab-demo
 python -m decision_workshop lab render evidence.json --out lab.html
 python3 -m workshop studio --out studio.html
+python3 -m workshop lab-ui demo --out tactile-lab.html
+python3 -m workshop lab-ui render spec.json --eval-js custom_kernel.js --out tactile-lab.html
+python3 -m workshop lab-ui verify --input tactile-lab.html
+python3 -m workshop posttrain-xray candidates.jsonl --k-values 1,2,4,8 --shifted-slice shifted
 ```
+
+For spatial, temporal, multi-hypothesis, or post-training experiments, prefer `workshop.lab_ui` (`compile_tactile_lab` / `export_tactile_lab`) paired with `workshop.posttrain_xray` (`audit_capability_vs_selection`, `compute_retention_matrix`, `fit_scaling_frontier`). It compiles a zero-server `#FAF8F4` HTML5 Canvas instrument with Predict-First blind lock, live 60fps direct-manipulation counterfactual handles, Pass@K vs Top-1 selection decomposition, interactive checkpoint retention/forgetting witness filtering, and programmatic offline/touch/theme contract verification (`verify_tactile_lab_html`).
+
+## Test a model decision
+
+For post-training or answer selection, use the [answer picker exercise and browser checks](references/choice.md). Generate a real local run, keep the sample pool fixed, expose both rescues and losses, and prove the two rules agree with a single attempt. The viewer accepts other four-option studies with the same evidence format.
 
 ## Check the experience
 

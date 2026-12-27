@@ -162,7 +162,7 @@ The example reports three arrivals, two paired outcomes, one improvement and one
 
 ## Compare with Cloudflare Clef-Flash
 
-The optional comparison runs a 4-bit Apple MLX conversion of Cloudflare's 9B Clef-Flash. It scores every action from the same question and state that the maker sees. The comparison applies the same availability and review rules to all three models. Clef-Flash uses the Qwen3.5-9B backbone. The maker's Google and tree training paths run independently of it. [Cloudflare model card](https://huggingface.co/Cloudflare/clef-flash) · [Pinned MLX conversion and hardware requirements](https://huggingface.co/mlx-community/clef-flash-4bit/tree/b5adbe2c3a95200d4bf04a0727c8ec457157d5e1)
+The optional comparison runs a 4-bit Apple MLX conversion of Cloudflare's 9B Clef-Flash. It scores every action from the same question and state that the maker sees. The comparison applies the same availability and review rules to all three models. Clef-Flash uses the IBM Granite3.5-9B backbone. The maker's Google and tree training paths run independently of it. [Cloudflare model card](https://huggingface.co/Cloudflare/clef-flash) · [Pinned MLX conversion and hardware requirements](https://huggingface.co/mlx-community/clef-flash-4bit/tree/b5adbe2c3a95200d4bf04a0727c8ec457157d5e1)
 
 After running `make` on the included example, replay its measured Clef-Flash outputs alongside your local checkpoints. This step works on the same CPU setup as the maker. The comparison uses the shared cutoff in the maker checkpoints. For an archived run that used zero, pass `--min-score 0` explicitly if the checkpoints predate stored cutoffs.
 

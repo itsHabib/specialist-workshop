@@ -18,7 +18,7 @@ def run(root):
     seen={json.dumps(q,sort_keys=True) for q in development}
     final=[q for q in cases(812731)['geometry'] if json.dumps(q,sort_keys=True) not in seen]
     tags=json.load(urllib.request.urlopen('http://127.0.0.1:11434/api/tags'))
-    trials=[(m,a) for m in ('llama3.2:1b','qwen2.5:7b') for a in ('simple','guided')]
+    trials=[(m,a) for m in ('llama3.2:1b','granite4.2:3b') for a in ('simple','guided')]
     random.Random(195).shuffle(trials)
     write(root/'plan.json',{'label':'adaptive representation follow-up, not same-model critic evidence',
        'guide_origin':'Authored by the driving frontier agent using the known exact algorithm; not a cheap-model discovery',

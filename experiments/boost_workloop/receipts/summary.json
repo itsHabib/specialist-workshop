@@ -30,7 +30,7 @@
     "status": "self_reported_complete"
   },
   {
-    "run": "workloop-qwen-v0/feedback",
+    "run": "workloop-local-v0/feedback",
     "calls": 12,
     "elapsed_seconds": 458.3369277920574,
     "known_model_cost_usd": 0,
@@ -40,7 +40,7 @@
     "status": "call_budget"
   },
   {
-    "run": "workloop-qwen-v0/solo",
+    "run": "workloop-local-v0/solo",
     "calls": 12,
     "elapsed_seconds": 291.0143942499999,
     "known_model_cost_usd": 0,
@@ -50,7 +50,7 @@
     "status": "call_budget"
   },
   {
-    "run": "workloop-qwen-v1/learned",
+    "run": "workloop-local-v1/learned",
     "calls": 6,
     "elapsed_seconds": 269.71387479198165,
     "known_model_cost_usd": 0,

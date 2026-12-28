@@ -12,10 +12,11 @@ from __future__ import annotations
 import ast
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import math
 import re
+import shlex
 from typing import Any
 
 from workshop.posttrain_foundry import verify_zero_group_leakage
@@ -138,6 +139,15 @@ _ROLLOUT_CANDIDATES: tuple[str, ...] = (
     "rollout_scores",
     "candidate_scores",
 )
+
+_MENU_KEYS = ("candidates", "candidate_menu", "menu")
+_SELECTION_KEYS = ("selected_id", "selected_candidate_id", "picked_id", "chosen_id")
+_DISCRETE_BASELINE_KEYS = (
+    "baseline_pick", "baseline_pred", "baseline_decision", "baseline_action",
+    "rule_pick", "rule_decision", "tier0_pick", "tier0_decision",
+    "baseline_candidate_id", "tier0_candidate_id", "baseline_approved", "rule_approved",
+)
+
 
 _CHECK_PAIR_CANDIDATES: tuple[tuple[str, str], ...] = (
     ("c1", "c2"),
@@ -313,7 +323,7 @@ def _try_numeric_sequence(val: Any) -> list[float] | None:
             return None
     if isinstance(raw_seq, (str, bytes, Mapping)) or not isinstance(raw_seq, Sequence):
         return None
-    if len(raw_seq) < 2:
+    if not raw_seq:
         return None
     out: list[float] = []
     for item in raw_seq:
@@ -370,6 +380,8 @@ class InferredSchemaMapping:
     split_field: str | None
     coordinate_fields: dict[str, str]
     timing_fields: dict[str, str]
+    synthesized_deterministic_baseline: bool = False
+    baseline_indicator_field: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -384,6 +396,8 @@ class InferredSchemaMapping:
             "split_field": self.split_field,
             "coordinate_fields": dict(self.coordinate_fields),
             "timing_fields": dict(self.timing_fields),
+            "synthesized_deterministic_baseline": self.synthesized_deterministic_baseline,
+            "baseline_indicator_field": self.baseline_indicator_field,
         }
 
 
@@ -400,6 +414,8 @@ class GroupLeakageRiskReport:
     active_split_leakage: bool
     leaking_group_ids: tuple[str, ...]
     warning: str
+    sample_too_small_for_group_audit: bool = False
+    flags: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -412,6 +428,8 @@ class GroupLeakageRiskReport:
             "active_split_leakage": self.active_split_leakage,
             "leaking_group_ids": list(self.leaking_group_ids),
             "warning": self.warning,
+            "sample_too_small_for_group_audit": self.sample_too_small_for_group_audit,
+            "flags": list(self.flags),
         }
 
 
@@ -436,6 +454,7 @@ class GeneralizedProblemReport:
     recommended_next_tool: str
     adapter_python_snippet: str
     normalized_records: tuple[dict[str, Any], ...]
+    companion_cli_command: str | None = None
 
     def to_dict(self, *, include_records: bool = True) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -454,6 +473,7 @@ class GeneralizedProblemReport:
             "missing_baselines": list(self.missing_baselines),
             "recommended_workshop_engine": self.recommended_workshop_engine,
             "recommended_next_tool": self.recommended_next_tool,
+            "companion_cli_command": self.companion_cli_command,
             "adapter_python_snippet": self.adapter_python_snippet,
         }
         if include_records:
@@ -485,10 +505,13 @@ class GeneralizedProblemReport:
                 "active_split_leakage": self.group_leakage.active_split_leakage,
                 "leaking_group_ids": list(self.group_leakage.leaking_group_ids[:5]),
                 "warning": self.group_leakage.warning,
+                "sample_too_small_for_group_audit": self.group_leakage.sample_too_small_for_group_audit,
+                "flags": list(self.group_leakage.flags),
             },
             "missing_baselines": list(self.missing_baselines),
             "recommended_workshop_engine": self.recommended_workshop_engine,
             "recommended_next_tool": self.recommended_next_tool,
+            "companion_cli_command": self.companion_cli_command,
             "adapter_python_snippet": self.adapter_python_snippet,
             "normalized_preview": [dict(r) for r in self.normalized_records[:2]],
         }
@@ -535,9 +558,11 @@ def _audit_candidate_group_column(
 ) -> tuple[Counter[str], tuple[str, ...], bool]:
     counts: Counter[str] = Counter()
     split_buckets: dict[str, list[str]] = {"train": [], "val": [], "holdout": []}
-    for idx, row in enumerate(rows):
+    for row in rows:
         raw_g = row.get(col)
-        gid = str(raw_g).strip() if raw_g is not None and str(raw_g).strip() else f"missing_group_{idx}"
+        if raw_g is None or not str(raw_g).strip():
+            continue  # A missing ID cannot contribute an observed independent group.
+        gid = str(raw_g).strip()
         counts[gid] += 1
         if split_field is not None and row.get(split_field) is not None:
             sp = str(row[split_field]).strip().lower()
@@ -633,44 +658,41 @@ def _infer_group_and_leakage(
             if rejected
             else "No group_id column detected; verify rows are truly independent before random splitting."
         )
-        return (
-            None,
-            tuple(rejected),
-            GroupLeakageRiskReport(
-                status=status,
-                group_field=None,
-                total_rows=total_rows,
-                unique_groups=0,
-                max_rows_per_group=0,
-                repeated_group_fraction=0.0,
-                active_split_leakage=False,
-                leaking_group_ids=(),
-                warning=warn,
-            ),
-        )
-
-    counts, leaking_ids, active_leak = _audit_candidate_group_column(rows, chosen_group, split_field)
-    unique_groups = len(counts)
-    max_per_group = max(counts.values()) if counts else 0
-    rows_in_repeated = sum(v for v in counts.values() if v > 1)
-    repeated_frac = rows_in_repeated / max(1, total_rows)
-
-    if active_leak:
-        status = "ACTIVE_CROSS_SPLIT_LEAKAGE"
-        preview = ", ".join(s[:32] for s in leaking_ids[:5])
-        warn = (
-            f"CRITICAL LEAKAGE: {len(leaking_ids)} {chosen_group!r} group(s) ({preview}) cross split boundaries. "
-            "Invalidate current validation metrics and re-split strictly by group_id."
-        )
-    elif max_per_group > 1:
-        status = "HIGH_REPEAT_GROUP_RISK"
-        warn = (
-            f"Column {chosen_group!r} repeats across rows ({total_rows} rows across {unique_groups} groups, "
-            f"up to {max_per_group} rows/group). NEVER use random row-level train/val splits."
-        )
+        counts, leaking_ids, active_leak = {}, (), False
+        max_per_group, repeated_frac = 0, 0.0
     else:
-        status = "CLEAN_GROUP_DISJOINT"
-        warn = f"Group column {chosen_group!r} is disjoint across current sample rows ({unique_groups} unique groups)."
+        counts, leaking_ids, active_leak = _audit_candidate_group_column(rows, chosen_group, split_field)
+        max_per_group = max(counts.values()) if counts else 0
+        rows_in_repeated = sum(v for v in counts.values() if v > 1)
+        repeated_frac = rows_in_repeated / max(1, total_rows)
+
+        if active_leak:
+            status = "ACTIVE_CROSS_SPLIT_LEAKAGE"
+            preview = ", ".join(s[:32] for s in leaking_ids[:5])
+            warn = (
+                f"CRITICAL LEAKAGE: {len(leaking_ids)} {chosen_group!r} group(s) ({preview}) cross split boundaries. "
+                "Invalidate current validation metrics and re-split strictly by group_id."
+            )
+        elif sum(counts.values()) < total_rows:
+            status = "MISSING_GROUP_IDENTIFIER"
+            warn = f"Column {chosen_group!r} is missing on {total_rows - sum(counts.values())} rows. Repair IDs before splitting."
+        elif max_per_group > 1:
+            status = "HIGH_REPEAT_GROUP_RISK"
+            warn = (
+                f"Column {chosen_group!r} repeats across rows ({total_rows} rows across {len(counts)} groups, "
+                f"up to {max_per_group} rows/group). NEVER use random row-level train/val splits."
+            )
+        else:
+            status = "CLEAN_GROUP_DISJOINT"
+            warn = f"Group column {chosen_group!r} is disjoint across current sample rows ({len(counts)} unique groups)."
+
+    unique_groups = len(counts)
+    small_sample = total_rows > 0 and unique_groups < 30
+    if small_sample:
+        warn += (
+            " SAMPLE_TOO_SMALL_FOR_GROUP_AUDIT. Leakage and split checks require the full group pool "
+            f"(G >= 30, observed G = {unique_groups})."
+        )
 
     return (
         chosen_group,
@@ -685,6 +707,8 @@ def _infer_group_and_leakage(
             active_split_leakage=active_leak,
             leaking_group_ids=leaking_ids,
             warning=warn,
+            sample_too_small_for_group_audit=small_sample,
+            flags=("SAMPLE_TOO_SMALL_FOR_GROUP_AUDIT",) if small_sample else (),
         ),
     )
 
@@ -767,6 +791,45 @@ def _detect_timing_fields(
     return out
 
 
+def _infer_common_schema(
+    rows: Sequence[Mapping[str, Any]], columns: Sequence[str],
+    id_field: str | None, group_hint: str | None, slice_field: str | None,
+) -> tuple[InferredSchemaMapping, GroupLeakageRiskReport]:
+    """Infer row identity and split metadata independently of the decision task."""
+    col_lower = {c.lower(): c for c in columns}
+
+    def match(hint: str | None, names: Sequence[str]) -> str | None:
+        if hint and hint.lower() in col_lower:
+            return col_lower[hint.lower()]
+        return next((col_lower[k] for k in names if k in col_lower), None)
+
+    inferred_id = match(id_field, _ID_CANDIDATES)
+    split = match(None, _SPLIT_CANDIDATES)
+    group, rejected, leakage = _infer_group_and_leakage(
+        rows, columns, group_hint=group_hint, id_field=inferred_id, split_field=split,
+    )
+    return InferredSchemaMapping(
+        id_field=inferred_id,
+        group_field=group,
+        rejected_trivial_group_fields=rejected,
+        outcome_field=None,
+        candidate_field=None,
+        baseline_field=None,
+        secondary_check_field=None,
+        slice_field=match(slice_field, _SLICE_CANDIDATES),
+        split_field=split,
+        coordinate_fields={},
+        timing_fields={},
+    ), leakage
+
+
+def _rollout_baseline(col_lower: Mapping[str, str], hint: str | None) -> str | None:
+    if hint and hint.lower() in col_lower:
+        return col_lower[hint.lower()]
+    keys = ("baseline_loss", *_DISCRETE_BASELINE_KEYS)
+    return next((col_lower[k] for k in keys if k in col_lower), None)
+
+
 def _detect_rollout_field(
     rows: Sequence[Mapping[str, Any]],
     columns: Sequence[str],
@@ -782,7 +845,7 @@ def _detect_rollout_field(
             search_order.append(candidate_field)
         elif candidate_field.lower() in col_lower:
             search_order.append(col_lower[candidate_field.lower()])
-    for cand in _ROLLOUT_CANDIDATES:
+    for cand in (*_ROLLOUT_CANDIDATES, *_MENU_KEYS):
         if cand in col_lower and col_lower[cand] not in search_order:
             search_order.append(col_lower[cand])
     for col in columns:
@@ -807,13 +870,23 @@ def _detect_rollout_field(
         "learned_point",
     }
     for col in search_order:
-        if col.lower() in coord_names or col.lower() in _SLICE_CANDIDATES:
+        low = col.lower()
+        if low in coord_names or low in _SLICE_CANDIDATES or low in (
+            "candidate_ids", "candidate_outcomes", "candidate_validity", "candidate_valid",
+        ):
             continue
+        if low == "candidate_losses":
+            return col, False  # Validate every row, including a malformed first row.
+        if low in _MENU_KEYS or col == candidate_field:
+            menu = rows[0].get(col)
+            if isinstance(menu, (list, tuple)) and menu and isinstance(menu[0], Mapping):
+                return col, False
         parsed = [_try_numeric_sequence(r.get(col)) for r in rows[:8] if r.get(col) is not None]
         if not parsed or any(p is None for p in parsed):
             continue
         lengths = {len(p) for p in parsed if p is not None}
-        low = col.lower()
+        if 1 in lengths and low not in _ROLLOUT_CANDIDATES and col != candidate_field:
+            continue
         is_named_rollout = any(tok in low for tok in ("cand", "rollout", "loss", "reward", "score", "pass"))
         if lengths == {2} and not is_named_rollout and col != candidate_field:
             continue
@@ -899,8 +972,9 @@ def _detect_binary_and_probs(
     if not rows:
         return outcome_field, candidate_field, baseline_field
     col_lower = {c.lower(): c for c in columns}
-    skip_lower = _TRIVIAL_ROW_KEYS | frozenset(k.lower() for k in _ID_CANDIDATES) | frozenset(
-        k.lower() for k in excluded_fields
+    skip_lower = _TRIVIAL_ROW_KEYS.union(
+        _ID_CANDIDATES, _SELECTION_KEYS, ("candidate_id", "selected_index"),
+        (k.lower() for k in excluded_fields),
     )
 
     y_col: str | None = None
@@ -915,7 +989,7 @@ def _detect_binary_and_probs(
                     break
     if y_col is None:
         for col in columns:
-            if col.lower() in skip_lower:
+            if col.lower() in skip_lower or col.lower() in _DISCRETE_BASELINE_KEYS:
                 continue
             vals = [_try_binary_int(r.get(col)) for r in rows[:10]]
             if all(v is not None for v in vals) and any(
@@ -941,6 +1015,16 @@ def _detect_binary_and_probs(
                     base_col = col
                     break
 
+    if base_col is None:
+        base_col = next(
+            (
+                col_lower[k] for k in _DISCRETE_BASELINE_KEYS
+                if k in col_lower and col_lower[k] != y_col and k not in skip_lower
+                and any(r.get(col_lower[k]) is not None for r in rows)
+            ),
+            None,
+        )
+
     if cand_col is None:
         for cand in _PROB_CANDIDATE_KEYS:
             if cand in col_lower and col_lower[cand] not in (y_col, base_col) and col_lower[cand].lower() not in skip_lower:
@@ -951,7 +1035,7 @@ def _detect_binary_and_probs(
 
     if cand_col is None:
         for col in columns:
-            if col in (y_col, base_col) or col.lower() in skip_lower:
+            if col in (y_col, base_col) or col.lower() in skip_lower or col.lower() in _DISCRETE_BASELINE_KEYS:
                 continue
             if all(_try_unit_interval_float(r.get(col), allow_bool=False) is not None for r in rows[:10]):
                 cand_col = col
@@ -981,7 +1065,6 @@ def _build_adapter_snippet(
     *,
     fp_cost: float,
     fn_cost: float,
-    rollout_higher_better: bool,
     ret_nested_spec: tuple[str, str, str] | None,
     coord_error_default: float,
 ) -> str:
@@ -1004,6 +1087,13 @@ def _build_adapter_snippet(
             if mapping.baseline_field
             else "0.5"
         )
+        if mapping.baseline_indicator_field:
+            b_expr = (
+                f"float(str(r[{mapping.baseline_field!r}]).strip() == "
+                f"str(r[{mapping.baseline_indicator_field!r}]).strip())"
+            )
+        elif mapping.synthesized_deterministic_baseline:
+            b_expr = f"float(_to_bin(r[{mapping.baseline_field!r}]))"
         threshold = round(fp_cost / (fp_cost + fn_cost), 6)
         code = (
             "from workshop import decision_cost\n\n"
@@ -1031,43 +1121,15 @@ def _build_adapter_snippet(
             + f"# evaluate_second_check(adapt_records(raw_rows), fp_fn_ratio={ratio})\n"
         )
     elif archetype == ARCHETYPE_K_ROLLOUT_POSTTRAINING:
-        rk = mapping.candidate_field or "candidate_losses"
-        slice_expr = f"_to_slices(r.get({mapping.slice_field!r}))" if mapping.slice_field else "[]"
-        seq_fn = (
-            "import json\n"
-            "from workshop.posttrain_foundry import diagnose_posttrain_bottleneck\n\n"
-            "def _to_slices(v):\n"
-            "    if v is None:\n"
-            "        return []\n"
-            "    if isinstance(v, str):\n"
-            "        return [p.strip() for p in v.split(',') if p.strip()]\n"
-            "    return [str(x).strip() for x in v if str(x).strip()]\n\n"
-            "def _to_losses(raw):\n"
-            "    seq = json.loads(raw) if isinstance(raw, str) else list(raw)\n"
-            "    vals = [float(x) for x in seq]\n"
-        )
-        if rollout_higher_better:
-            seq_fn += (
-                "    if all(0.0 <= v <= 1.0 for v in vals):\n"
-                "        return [round(1.0 - v, 8) for v in vals]\n"
-                "    hi = max(vals)\n"
-                "    return [round(hi - v, 8) for v in vals]\n\n"
-            )
-        else:
-            seq_fn += "    return vals\n\n"
         code = (
-            seq_fn
-            + "def adapt_records(raw_rows):\n"
-            + "    return [\n"
-            + "        {\n"
-            + f"            'case_id': {id_expr},\n"
-            + f"            'group_id': {grp_expr},\n"
-            + f"            'candidate_losses': _to_losses(r[{rk!r}]),\n"
-            + f"            'slices': {slice_expr},\n"
-            + "        }\n"
-            + "        for i, r in enumerate(raw_rows)\n"
-            + "    ]\n\n"
-            + "# diagnose_posttrain_bottleneck(adapt_records(raw_rows))\n"
+            "from workshop.problem_generalizer import project_rollout_records\n"
+            "from workshop.posttrain_foundry import diagnose_posttrain_bottleneck\n\n"
+            "def adapt_records(raw_rows):\n"
+            "    return project_rollout_records(\n"
+            f"        raw_rows, candidate_field={mapping.candidate_field!r}, baseline_field={mapping.baseline_field!r},\n"
+            f"        id_field={mapping.id_field!r}, group_hint={mapping.group_field!r}, slice_field={mapping.slice_field!r},\n"
+            "    )\n\n"
+            "# diagnose_posttrain_bottleneck(adapt_records(raw_rows))\n"
         )
     elif archetype == ARCHETYPE_REGIME_SHIFT_RETENTION:
         if ret_nested_spec is not None:
@@ -1148,6 +1210,7 @@ def generalize_problem(
     intake: Mapping[str, Any] | None = None,
     *,
     goal_summary: str = "",
+    input_path: str | None = None,
     sample_records: Sequence[Mapping[str, Any]] = (),
     outcome_field: str | None = None,
     candidate_field: str | None = None,
@@ -1165,6 +1228,7 @@ def generalize_problem(
     weights_spec: Mapping[str, Any] | None = None,
 ) -> GeneralizedProblemReport:
     """Classify a messy real-world problem into one of 7 canonical Workshop archetypes."""
+    explicit_group_hint = group_hint
     if intake is not None:
         if not isinstance(intake, Mapping):
             raise ValueError("intake must be a dict/mapping when provided")
@@ -1245,34 +1309,7 @@ def generalize_problem(
     columns = _collect_columns(rows)
     col_lower = {c.lower(): c for c in columns}
 
-    inferred_id = id_field if (id_field and id_field in columns) else None
-    if inferred_id is None:
-        for cand in _ID_CANDIDATES:
-            if cand in col_lower:
-                inferred_id = col_lower[cand]
-                break
-
-    inferred_split: str | None = None
-    for cand in _SPLIT_CANDIDATES:
-        if cand in col_lower:
-            inferred_split = col_lower[cand]
-            break
-
-    inferred_slice = slice_field if (slice_field and slice_field in columns) else None
-    if inferred_slice is None:
-        for cand in _SLICE_CANDIDATES:
-            if cand in col_lower:
-                inferred_slice = col_lower[cand]
-                break
-
-    inferred_group, rejected_trivial, leakage_report = _infer_group_and_leakage(
-        rows,
-        columns,
-        group_hint=group_hint,
-        id_field=inferred_id,
-        split_field=inferred_split,
-    )
-
+    common, leakage_report = _infer_common_schema(rows, columns, id_field, group_hint, slice_field)
     coord_fields = _detect_coordinate_fields(rows, columns)
     timing_fields = _detect_timing_fields(rows, columns)
     rollout_col, rollout_higher_better = _detect_rollout_field(rows, columns, candidate_field)
@@ -1281,7 +1318,7 @@ def generalize_problem(
     )
     ret_before, ret_after, ret_nested_spec = _detect_retention_pair(rows, columns)
     non_target_fields = frozenset(
-        f for f in (inferred_id, inferred_group, inferred_split, inferred_slice) if f is not None
+        f for f in (common.id_field, common.group_field, common.split_field, common.slice_field) if f is not None
     )
     bin_y, bin_cand, bin_base = _detect_binary_and_probs(
         rows,
@@ -1314,6 +1351,7 @@ def generalize_problem(
 
     reasons: list[str] = []
     missing_baselines: list[str] = []
+    companion_cli_command = None
 
     if sub_ms_cue:
         archetype = ARCHETYPE_SUB_MILLISECOND_EDGE_KERNEL
@@ -1359,25 +1397,34 @@ def generalize_problem(
         final_y, final_cand, final_base, final_c2 = bin_y, check_c1, None, check_c2
     elif rollout_col is not None:
         archetype = ARCHETYPE_K_ROLLOUT_POSTTRAINING
-        reasons.append(
-            f"Detected multi-candidate K-rollout sequence column {rollout_col!r} "
-            f"({'higher-is-better score converted to loss' if rollout_higher_better else 'loss ordered'})."
-        )
-        if baseline_field is None and "baseline_loss" not in col_lower:
+        if rollout_col.lower() in _MENU_KEYS:
+            reasons.append(
+                f"Detected candidate menu {rollout_col!r}. Loss or cost is used directly, scores become losses. "
+                "Check validity separately from cost."
+            )
+        else:
+            reasons.append(
+                f"Detected multi-candidate K-rollout sequence column {rollout_col!r} "
+                f"({'higher-is-better score converted to loss' if rollout_higher_better else 'loss ordered'})."
+            )
+        final_base = _rollout_baseline(col_lower, baseline_field)
+        if final_base is None:
             missing_baselines.append("MISSING_EXPLICIT_BASELINE_LOSS_USING_GENERATOR_TOP1")
         engine = "workshop.posttrain_foundry"
         next_tool = "workshop_diagnose_and_next_step"
-        final_y, final_cand, final_base, final_c2 = (
-            outcome_field,
-            rollout_col,
-            col_lower.get("baseline_loss"),
-            None,
-        )
+        final_y, final_cand, final_c2 = outcome_field, rollout_col, None
+        path = shlex.quote(str(input_path)) if input_path else "<records.jsonl>"
+        if path.startswith("-"):
+            path = "-- " + path
+        command = "python3 -m workshop posttrain diagnose"
+        if input_path and explicit_group_hint:
+            command += f" --group-hint={shlex.quote(explicit_group_hint)}"
+        companion_cli_command = f"{command} {path}"
     elif ret_before is not None and ret_after is not None:
         archetype = ARCHETYPE_REGIME_SHIFT_RETENTION
         reasons.append(
             f"Detected paired before/after checkpoint outcomes ({ret_before!r} -> {ret_after!r})"
-            + (f" across slice column {inferred_slice!r}." if inferred_slice else ".")
+            + (f" across slice column {common.slice_field!r}." if common.slice_field else ".")
         )
         engine = "workshop.posttrain_foundry"
         next_tool = "workshop_diagnose_and_next_step"
@@ -1404,18 +1451,30 @@ def generalize_problem(
     if leakage_report.group_field is None and rows:
         missing_baselines.append("MISSING_GROUP_SPLIT_IDENTIFIER")
 
-    schema = InferredSchemaMapping(
-        id_field=inferred_id,
-        group_field=inferred_group,
-        rejected_trivial_group_fields=rejected_trivial,
+    synthesized = final_base is not None and final_base.lower() in _DISCRETE_BASELINE_KEYS
+    indicator_field = None
+    if synthesized:
+        if archetype == ARCHETYPE_ASYMMETRIC_BINARY_DECISION and (
+            final_base.lower().endswith("_id") or any(_try_binary_int(r.get(final_base)) is None for r in rows)
+        ):
+            # Compare the rule pick with the candidate being scored, never with its binary label.
+            indicator_field = next(
+                (col_lower[k] for k in ("candidate_id", "target") if k in col_lower and col_lower[k] != final_y),
+                None,
+            )
+        source = f"{final_base!r} == {indicator_field!r}" if indicator_field else repr(final_base)
+        reasons.append(f"Synthesized deterministic baseline from {source}.")
+
+    schema = replace(
+        common,
         outcome_field=final_y,
         candidate_field=final_cand,
         baseline_field=final_base,
         secondary_check_field=final_c2,
-        slice_field=inferred_slice,
-        split_field=inferred_split,
         coordinate_fields=coord_fields,
         timing_fields=timing_fields,
+        synthesized_deterministic_baseline=synthesized,
+        baseline_indicator_field=indicator_field,
     )
 
     err_default = coordinate_error_bound if coordinate_error_bound is not None else 0.25
@@ -1424,7 +1483,6 @@ def generalize_problem(
         schema,
         fp_cost=fp_cost,
         fn_cost=fn_cost,
-        rollout_higher_better=rollout_higher_better,
         ret_nested_spec=ret_nested_spec,
         coord_error_default=err_default,
     )
@@ -1456,7 +1514,205 @@ def generalize_problem(
         recommended_next_tool=next_tool,
         adapter_python_snippet=snippet,
         normalized_records=tuple(normalized),
+        companion_cli_command=companion_cli_command,
     )
+
+
+def project_rollout_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    candidate_field: str | None = None,
+    baseline_field: str | None = None,
+    id_field: str | None = None,
+    group_hint: str | None = None,
+    slice_field: str | None = None,
+) -> list[dict[str, Any]]:
+    """Project menus for posttrain diagnosis, preserving additional input fields."""
+    rows = list(records)
+    columns = _collect_columns(rows)
+    field, higher = _detect_rollout_field(rows, columns, candidate_field)
+    if field is None:
+        raise ValueError("provide candidate_losses or a candidate menu for posttrain diagnosis")
+    common, _ = _infer_common_schema(rows, columns, id_field, group_hint, slice_field)
+    base = _rollout_baseline({c.lower(): c for c in columns}, baseline_field)
+    schema = replace(
+        common,
+        candidate_field=field,
+        baseline_field=base,
+        synthesized_deterministic_baseline=base is not None and base.lower() in _DISCRETE_BASELINE_KEYS,
+    )
+    projected = _normalize_records(
+        rows, archetype=ARCHETYPE_K_ROLLOUT_POSTTRAINING, schema=schema, rollout_higher_better=higher,
+    )
+    return [{**row, **projection} for row, projection in zip(rows, projected)]
+
+
+def _menu_outcome(candidate: Mapping[str, Any]) -> Any:
+    for name in ("valid", "is_valid", "outcome", "passed", "solved", "success", "label"):
+        if candidate.get(name) is not None:
+            return candidate[name]
+    return None
+
+
+def _menu_values(
+    menu: Sequence[Mapping[str, Any]], idx: int, target: Any,
+) -> tuple[list[float], bool]:
+    """Use one metric across the menu. Cost and feasibility remain distinct."""
+    for key in ("loss", "cost", "score", "reward"):
+        if all(item.get(key) is not None for item in menu):
+            values = [_coerce_finite_float(item[key], f"row {idx} candidate {key}") for item in menu]
+            return values, key in ("score", "reward")
+    outcomes = [_try_binary_int(_menu_outcome(item)) for item in menu]
+    if None not in outcomes:
+        return [0.0 if outcome else 1.0 for outcome in outcomes], False
+    ids = [item.get("id", item.get("candidate_id")) for item in menu]
+    if target is not None and None not in ids:
+        matches = [str(value).strip() == str(target).strip() for value in ids]
+        if any(matches):
+            return [0.0 if match else 1.0 for match in matches], False
+    raise ValueError(f"row {idx} needs one common candidate metric (loss, cost, score, reward or binary outcome)")
+
+
+def _selected_outcome(
+    row: Mapping[str, Any], idx: int, candidate: Mapping[str, Any],
+    selected: int, count: int, by_id: Mapping[str, int],
+) -> Any:
+    outcome = _menu_outcome(candidate)
+    if outcome is not None:
+        return outcome
+    for key in ("candidate_outcomes", "candidate_validity", "candidate_valid"):
+        values = row.get(key)
+        if isinstance(values, (list, tuple)):
+            if len(values) != count:
+                raise ValueError(f"row {idx} {key} must match candidate_losses length")
+            return values[selected]
+    for key in ("projected_selected_outcome", "selected_outcome", "selected_valid", "outcome", "valid"):
+        if row.get(key) is not None:
+            return row[key]
+    if row.get("target") is not None:
+        target = str(row["target"]).strip()
+        if target in by_id:
+            return by_id[target] == selected
+    return None
+
+
+def _project_rollout(
+    row: Mapping[str, Any], idx: int, schema: InferredSchemaMapping, higher_better: bool,
+) -> dict[str, Any]:
+    field = schema.candidate_field or "candidate_losses"
+    raw = row.get(field)
+    menu = next((row[k] for k in _MENU_KEYS if row.get(k) is not None), None)
+    if isinstance(raw, (list, tuple)) and raw and isinstance(raw[0], Mapping):
+        menu = raw
+    if menu is not None and (not isinstance(menu, (list, tuple)) or not menu):
+        raise ValueError(f"row {idx} needs a non-empty candidate menu")
+    items = menu if menu and isinstance(menu[0], Mapping) else []
+    if any(not isinstance(item, Mapping) for item in items):
+        raise ValueError(f"row {idx} mixes candidate objects and scalar IDs")
+    if items and (raw is menu or raw is None):
+        seq, higher_better = _menu_values(items, idx, row.get("target"))
+    else:
+        seq = _try_numeric_sequence(raw)
+        if seq is None:
+            raise ValueError(f"row {idx} missing numeric K-rollout sequence in {field!r}")
+    if menu and len(menu) != len(seq):
+        raise ValueError(f"row {idx} candidate menu and losses have different lengths")
+
+    if higher_better:
+        ceiling = 1.0 if all(0.0 <= v <= 1.0 for v in seq) else max(seq)
+        losses = [round(ceiling - v, 8) for v in seq]
+        if any(not math.isfinite(v) for v in losses):
+            raise ValueError(f"row {idx} score range overflows finite losses")
+        rewards = seq
+    else:
+        losses = seq
+        rewards = [-v for v in seq]
+
+    ids = row.get("candidate_ids", [None] * len(losses))
+    if not isinstance(ids, (tuple, list)) or len(ids) != len(losses):
+        raise ValueError(f"row {idx} candidate_ids must match candidate_losses length")
+    ids = list(ids)
+    # Never join a cost or validity bit to an ID from another menu position.
+    if menu and (items or menu is not raw):
+        for j, item in enumerate(menu):
+            labels = (item.get("id"), item.get("candidate_id")) if items else (item,)
+            for label in labels:
+                if label is None:
+                    continue
+                if ids[j] is not None and str(ids[j]).strip() != str(label).strip():
+                    raise ValueError(f"row {idx} conflicting candidate IDs at position {j}")
+                ids[j] = label
+    by_id: dict[str, int] = {}
+    for j, value in enumerate(ids):
+        if value is None:
+            continue
+        if isinstance(value, bool) or not isinstance(value, (str, int)):
+            raise ValueError(f"row {idx} candidate IDs must be strings or integers")
+        key = str(value).strip()
+        if not key or key in by_id:
+            raise ValueError(f"row {idx} blank or duplicate candidate ID {key!r}")
+        by_id[key] = j
+
+    def resolve_pick(name: str) -> int:
+        value = row.get(name)
+        key = str(value).strip()
+        if name != "selected_index" and key in by_id:
+            return by_id[key]
+        if name == "selected_index":
+            if isinstance(value, bool) or not isinstance(value, int):
+                raise ValueError(f"row {idx} selected_index must be an int, got {value!r}")
+        elif by_id and name.lower().endswith("_id"):
+            raise ValueError(f"row {idx} unknown {name} {value!r}")
+        elif isinstance(value, bool) and name.lower() in _DISCRETE_BASELINE_KEYS:
+            value = int(value)
+        elif key.isdecimal():
+            value = int(key)
+        else:
+            raise ValueError(f"row {idx} cannot resolve {name} {value!r}. Supply matching candidate_ids.")
+        if not (0 <= value < len(losses)):
+            raise ValueError(f"row {idx} {name} {value} out of range [0, {len(losses)})")
+        return value
+
+    picks = {resolve_pick(k) for k in ("selected_index", *_SELECTION_KEYS) if row.get(k) is not None}
+    if len(picks) > 1:
+        raise ValueError(f"row {idx} selected_index and candidate ID disagree")
+    selected = next(iter(picks), 0)
+    selected_loss = losses[selected]
+    if row.get("selected_loss") is not None:
+        selected_loss = _coerce_finite_float(row["selected_loss"], "selected_loss")
+        if picks and not math.isclose(selected_loss, losses[selected], rel_tol=1e-12, abs_tol=1e-12):
+            raise ValueError(f"row {idx} selected_loss disagrees with the explicit pick")
+        if not picks:
+            matches = [j for j, loss in enumerate(losses) if math.isclose(loss, selected_loss, rel_tol=1e-12, abs_tol=1e-12)]
+            selected = matches[0] if len(matches) == 1 else None
+    base = schema.baseline_field
+    baseline_loss = losses[0]
+    if base and schema.synthesized_deterministic_baseline:
+        baseline_loss = losses[resolve_pick(base)]
+    elif base and row.get(base) is not None:
+        baseline_loss = _coerce_finite_float(row[base], "baseline_loss")
+
+    result = {
+        "candidate_losses": losses,
+        "candidate_rewards": rewards,
+        "selected_loss": selected_loss,
+        "baseline_loss": baseline_loss,
+    }
+    if by_id:
+        result["candidate_ids"] = list(ids)
+    if selected is None:
+        return result  # A reported loss alone need not identify a particular candidate.
+    result["selected_index"] = selected
+    selected_id = ids[selected] if by_id else next(
+        (row[k] for k in _SELECTION_KEYS if row.get(k) is not None), None
+    )
+    if selected_id is not None:
+        result["selected_candidate_id"] = selected_id
+    candidate = items[selected] if items else {}
+    outcome = _selected_outcome(row, idx, candidate, selected, len(losses), by_id)
+    if outcome is not None:
+        result["projected_selected_outcome"] = outcome
+    return result
 
 
 def _normalize_records(
@@ -1465,8 +1721,8 @@ def _normalize_records(
     archetype: str,
     schema: InferredSchemaMapping,
     rollout_higher_better: bool,
-    ret_nested_spec: tuple[str, str, str] | None,
-    coord_error_default: float,
+    ret_nested_spec: tuple[str, str, str] | None = None,
+    coord_error_default: float = 0.25,
 ) -> list[dict[str, Any]]:
     normalized: list[dict[str, Any]] = []
     for idx, row in enumerate(rows):
@@ -1492,11 +1748,22 @@ def _normalize_records(
             c_prob = _try_unit_interval_float(row.get(schema.candidate_field or "prob"), allow_bool=False)
             if c_prob is None:
                 raise ValueError(f"row {idx} has invalid probability in {schema.candidate_field!r}")
-            b_prob = (
-                _try_unit_interval_float(row.get(schema.baseline_field), allow_bool=False)
-                if schema.baseline_field and row.get(schema.baseline_field) is not None
-                else 0.5
-            )
+            b_prob = 0.5
+            if schema.baseline_field:
+                raw_base = row.get(schema.baseline_field)
+                if schema.baseline_indicator_field:
+                    target = row.get(schema.baseline_indicator_field)
+                    if any(isinstance(v, bool) or not isinstance(v, (str, int)) or not str(v).strip()
+                           for v in (raw_base, target)):
+                        raise ValueError(f"row {idx} requires candidate IDs for {schema.baseline_field!r}")
+                    b_prob = float(str(raw_base).strip() == str(target).strip())
+                elif schema.synthesized_deterministic_baseline:
+                    pick = _try_binary_int(raw_base)
+                    if pick is None:
+                        raise ValueError(f"row {idx} has invalid binary decision in {schema.baseline_field!r}")
+                    b_prob = float(pick)
+                elif raw_base is not None:
+                    b_prob = _try_unit_interval_float(raw_base)
             if b_prob is None:
                 raise ValueError(f"row {idx} has invalid baseline probability in {schema.baseline_field!r}")
             rec: dict[str, Any] = {
@@ -1522,46 +1789,11 @@ def _normalize_records(
                 "slices": slices,
             }
         elif archetype == ARCHETYPE_K_ROLLOUT_POSTTRAINING:
-            seq = _try_numeric_sequence(row.get(schema.candidate_field or "candidate_losses"))
-            if seq is None:
-                raise ValueError(f"row {idx} missing numeric K-rollout sequence in {schema.candidate_field!r}")
-            if rollout_higher_better:
-                if all(0.0 <= v <= 1.0 for v in seq):
-                    cands = [round(1.0 - v, 8) for v in seq]
-                else:
-                    hi = max(seq)
-                    cands = [round(hi - v, 8) for v in seq]
-                rewards = list(seq)
-            else:
-                cands = list(seq)
-                rewards = [-v for v in seq]
-            raw_sel_idx = row.get("selected_index")
-            if raw_sel_idx is None:
-                sel_idx = 0
-            elif isinstance(raw_sel_idx, bool) or not isinstance(raw_sel_idx, int):
-                raise ValueError(f"row {idx} selected_index must be an int, got {raw_sel_idx!r}")
-            elif not (0 <= raw_sel_idx < len(cands)):
-                raise ValueError(f"row {idx} selected_index {raw_sel_idx} out of range [0, {len(cands)})")
-            else:
-                sel_idx = raw_sel_idx
-            sel_loss = (
-                _coerce_finite_float(row["selected_loss"], "selected_loss")
-                if row.get("selected_loss") is not None
-                else cands[sel_idx]
-            )
-            base_loss = (
-                _coerce_finite_float(row[schema.baseline_field], "baseline_loss")
-                if schema.baseline_field and row.get(schema.baseline_field) is not None
-                else cands[0]
-            )
             rec = {
                 "case_id": cid,
                 "group_id": gid,
-                "candidate_losses": cands,
-                "candidate_rewards": rewards,
-                "selected_loss": sel_loss,
-                "baseline_loss": base_loss,
                 "slices": slices,
+                **_project_rollout(row, idx, schema, rollout_higher_better),
             }
             if "in_conformal_set" in row and row["in_conformal_set"] is not None:
                 rec["in_conformal_set"] = bool(row["in_conformal_set"])
@@ -1695,4 +1927,5 @@ __all__ = [
     "build_demo_problem_intake",
     "generalize_problem",
     "normalize_slice_tags",
+    "project_rollout_records",
 ]

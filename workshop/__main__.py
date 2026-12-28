@@ -238,6 +238,85 @@ def _read_jsonl(path_str: str) -> list[dict[str, Any]]:
     return [json.loads(ln) for ln in in_path.read_text(encoding="utf-8").splitlines() if ln.strip()]
 
 
+def _emit_report(payload: dict[str, Any], out: str | None) -> None:
+    text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False)
+    if out:
+        dest = Path(out)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        dest.write_text(text + "\n", encoding="utf-8")
+    print(text)
+
+
+def _load_rows(path: str) -> list[dict[str, Any]]:
+    from workshop.mcp_server import _record_rows, load_records_or_json_path
+
+    return _record_rows(load_records_or_json_path(path))
+
+
+def _cmd_power(args: argparse.Namespace) -> int:
+    from workshop.conformal import conformal_group_power_audit
+    from workshop.mcp_server import _group_ids
+
+    count = args.n_groups
+    if args.input:
+        count = len(_group_ids(_load_rows(args.input)))
+    elif args.demo:
+        count = 35
+    alpha = args.alpha if args.alpha is not None else (0.035 if args.demo else 0.05)
+    audit = conformal_group_power_audit(count, alpha, args.target_rel_se)
+    _emit_report(audit.to_dict(), args.out)
+    return 0
+
+
+def _cmd_mix(args: argparse.Namespace) -> int:
+    from workshop.posttrain_mix import (
+        audit_prompt_representation,
+        build_demo_dilution_dataset,
+        diagnose_and_balance_sft_mix,
+    )
+
+    rows = build_demo_dilution_dataset() if args.demo else _load_rows(args.records)
+    if args.posttrain_cmd == "numeric-format-audit":
+        _emit_report(audit_prompt_representation(rows).to_dict(), args.out)
+        return 0
+    report = diagnose_and_balance_sft_mix(
+        rows, tier0_dilution_threshold=args.dilution_threshold,
+        total_samples=args.total_samples, seed=args.seed,
+    )
+    summary = report.summary_dict()
+    if args.out_dir:
+        dest = Path(args.out_dir)
+        dest.mkdir(parents=True, exist_ok=True)
+        with (dest / "balanced_sft_mix.jsonl").open("w", encoding="utf-8") as stream:
+            for row in report.balanced_records:
+                stream.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
+        (dest / "mix_summary.json").write_text(
+            json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
+        )
+    _emit_report(summary, args.out)
+    return 0
+
+
+def _cmd_guard(args: argparse.Namespace) -> int:
+    if args.advise_cmd == "verifier-gap":
+        from workshop.verifier_alignment import audit_verifier_alignment, build_demo_verifier_alignment_records
+
+        rows = build_demo_verifier_alignment_records() if args.demo else _load_rows(args.input)
+        _emit_report(audit_verifier_alignment(rows).to_dict(), args.out)
+        return 0
+
+    from workshop.lexicographic_gate import build_demo_utility_gate_records, evaluate_lexicographic_utility_gate
+
+    rows = build_demo_utility_gate_records() if args.demo else _load_rows(args.input)
+    report = evaluate_lexicographic_utility_gate(
+        rows, alpha_max=args.alpha_max, verifier_call_budget=args.verifier_budget,
+        max_verified_pass_drop=args.max_verified_pass_drop, max_regret=args.max_regret,
+        min_cost_saving=args.min_cost_saving, bootstrap_rounds=args.bootstrap_rounds, seed=args.seed,
+    )
+    _emit_report(report.to_dict(), args.out)
+    return 2 if report.verdict == "SAFETY_FLOOR_VIOLATED" else 0
+
+
 def _cmd_posttrain(args: argparse.Namespace) -> int:
     from workshop.posttrain_foundry import (
         build_demo_foundry_spec,
@@ -251,7 +330,18 @@ def _cmd_posttrain(args: argparse.Namespace) -> int:
 
     action = args.posttrain_cmd
     if action == "diagnose":
-        rows = _read_jsonl(args.records)
+        from workshop.mcp_server import _record_rows, load_records_or_json_path
+        from workshop.problem_generalizer import project_rollout_records
+
+        data = load_records_or_json_path(args.records)
+        hints = {}
+        if isinstance(data, dict) and ("records" in data or "sample_records" in data):
+            for field in ("candidate_field", "baseline_field", "id_field", "group_hint", "slice_field"):
+                if data.get(field) is not None:
+                    hints[field] = data[field]
+        if args.group_hint:
+            hints["group_hint"] = args.group_hint
+        rows = project_rollout_records(_record_rows(data), **hints)
         ks = tuple(int(x.strip()) for x in args.k_values.split(",") if x.strip())
         diag = diagnose_posttrain_bottleneck(
             rows,
@@ -573,7 +663,7 @@ def _cmd_mcp(args: argparse.Namespace) -> int:
 
 
 def _cmd_advise(args: argparse.Namespace) -> int:
-    from workshop.mcp_server import load_records_or_json_path
+    from workshop.mcp_server import _load_problem_input, load_records_or_json_path
     from workshop.next_step_advisor import (
         check_second_verifier,
         compile_advisor_edge_bundle,
@@ -587,8 +677,7 @@ def _cmd_advise(args: argparse.Namespace) -> int:
         if args.demo:
             raw = build_demo_problem_intake()
         elif args.input:
-            loaded = load_records_or_json_path(args.input)
-            raw = dict(loaded) if isinstance(loaded, dict) else {"sample_records": loaded}
+            raw = _load_problem_input(args.input)
         else:
             raise ValueError("advise generalize requires --input <file.json|jsonl> or --demo")
         if args.fp_cost is not None or args.fn_cost is not None:
@@ -598,11 +687,11 @@ def _cmd_advise(args: argparse.Namespace) -> int:
             if args.fn_cost is not None:
                 costs["fn_cost"] = args.fn_cost
             raw["mistake_costs"] = costs
-        if args.group_hint:
-            raw["group_hint"] = args.group_hint
         if args.latency_budget_ms is not None:
             raw["latency_budget_ms"] = args.latency_budget_ms
-        rep = generalize_problem(raw)
+        rep = generalize_problem(
+            raw, input_path=args.input if not args.demo else None, group_hint=args.group_hint or None,
+        )
         payload = rep.to_dict(include_records=args.full) if args.full else rep.compact_dict()
         if args.out:
             out_p = Path(args.out).resolve()
@@ -618,8 +707,7 @@ def _cmd_advise(args: argparse.Namespace) -> int:
         if args.demo:
             raw = build_demo_problem_intake()
         elif args.input:
-            loaded = load_records_or_json_path(args.input)
-            raw = dict(loaded) if isinstance(loaded, dict) else {"sample_records": loaded}
+            raw = _load_problem_input(args.input)
         else:
             raise ValueError("advise next-step requires --input <file.json|jsonl> or --demo")
         rx = prescribe_next_step(
@@ -775,7 +863,8 @@ def build_parser() -> argparse.ArgumentParser:
     sub_pt = p_pt.add_subparsers(dest="posttrain_cmd", required=True)
 
     p_pt_diag = sub_pt.add_parser("diagnose", help="Classify K-rollout records into 5 exact post-training regimes")
-    p_pt_diag.add_argument("records", help="JSONL file with candidate_losses, selected_loss/index, group_id, slices")
+    p_pt_diag.add_argument("records", help="JSON or JSONL rows with candidate losses or menus and selected picks")
+    p_pt_diag.add_argument("--group-hint", help="Group column used during generalization")
     p_pt_diag.add_argument("--k-values", default="1,2,4,8", help="Comma-separated K values")
     p_pt_diag.add_argument("--solve-threshold", type=float, default=None, help="Optional solve threshold")
     p_pt_diag.add_argument("--hard-slice", default="", help="Optional disguised/shifted slice tag to audit degradation")
@@ -888,7 +977,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
     )
-    p_mcp.add_argument("--self-test", action="store_true", help="Run full 5-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 9-tool JSON-RPC 2.0 stdio loopback self-test")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_adv = sub.add_parser(
@@ -950,6 +1039,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_adv_cb.add_argument("--ratchet", default="", help="Optional .workshop_ratchet.json path")
     p_adv_cb.add_argument("--require-ratcheted", action="store_true", help="Block compile unless ratchet has >=1 accepted step")
     p_adv_cb.add_argument("--backend", choices=("auto", "accelerate_c11", "portable_c99"), default="auto")
+
+    p_power = sub.add_parser("conformal-power", help="Estimate calibration group requirements for a tail probability")
+    power_source = p_power.add_mutually_exclusive_group(required=True)
+    power_source.add_argument("--n-groups", type=int)
+    power_source.add_argument("--input", help="JSON or JSONL calibration rows with group_id")
+    power_source.add_argument("--demo", action="store_true", help="Use 35 groups at alpha 0.035")
+    p_power.add_argument("--alpha", type=float, help="Target miscoverage (default 0.05)")
+    p_power.add_argument("--target-rel-se", type=float, default=0.25)
+    p_power.add_argument("--out")
+    p_power.set_defaults(func=_cmd_power)
+
+    p_balance = sub_pt.add_parser("balance-mix", help="Diagnose dilution and sample a training-only SFT mix")
+    p_format = sub_pt.add_parser("numeric-format-audit", help="Check numeric prompts and closed-menu target formats")
+    for command in (p_balance, p_format):
+        source = command.add_mutually_exclusive_group(required=True)
+        source.add_argument("records", nargs="?", help="JSON or JSONL training records")
+        source.add_argument("--demo", action="store_true")
+        command.add_argument("--out", help="Save report JSON")
+        command.set_defaults(func=_cmd_mix)
+    p_balance.add_argument("--dilution-threshold", type=float, default=0.90)
+    p_balance.add_argument("--total-samples", type=int)
+    p_balance.add_argument("--seed", type=int, default=17)
+    p_balance.add_argument("--out-dir", help="Write balanced_sft_mix.jsonl and mix_summary.json")
+
+    p_utility = sub_adv.add_parser("utility-gate", help="Compare paired costs after safety checks (exit 2 on violation)")
+    p_gap = sub_adv.add_parser("verifier-gap", help="Find disagreements between fast, benchmark and reference checks")
+    for command in (p_utility, p_gap):
+        source = command.add_mutually_exclusive_group(required=True)
+        source.add_argument("--input", help="JSON or JSONL observations")
+        source.add_argument("--demo", action="store_true")
+        command.add_argument("--out", help="Save report JSON")
+        command.set_defaults(func=_cmd_guard)
+    p_utility.add_argument("--alpha-max", type=float, default=0.05)
+    p_utility.add_argument("--verifier-budget", type=float)
+    p_utility.add_argument("--max-verified-pass-drop", type=float, default=0.0)
+    p_utility.add_argument("--max-regret", type=float, help="Bound the observed group-equal mean regret")
+    p_utility.add_argument("--min-cost-saving", type=float, default=0.0)
+    p_utility.add_argument("--bootstrap-rounds", type=int, default=2000)
+    p_utility.add_argument("--seed", type=int, default=17)
 
     return parser
 

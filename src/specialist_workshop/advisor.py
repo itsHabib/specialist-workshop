@@ -9,7 +9,43 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from workshop.abstain_sink import (
+    AbstainSinkCalibrator,
+    AbstainSinkEvalReport,
+    AbstainSinkPrediction,
+    EnvelopeVetoCertificate,
+    NecessaryEnvelopeVeto,
+    build_demo_abstain_sink_dataset,
+)
+from workshop.conformal import (
+    ConformalPowerAudit,
+    GroupSplitConformalSet,
+    conformal_group_power_audit,
+)
+from workshop.lexicographic_gate import (
+    LexicographicGateReport,
+    SafetyFloorAudit,
+    UtilityBootstrapAudit,
+    build_demo_utility_gate_records,
+    evaluate_lexicographic_utility_gate,
+)
+from workshop.posttrain_mix import (
+    BalancedMixReport,
+    PromptRepresentationAudit,
+    audit_prompt_representation,
+    build_demo_dilution_dataset,
+    diagnose_and_balance_sft_mix,
+)
+from workshop.verifier_alignment import (
+    VerifierAlignmentReport,
+    audit_verifier_alignment,
+    build_demo_verifier_alignment_records,
+)
 from workshop.mcp_server import (
+    TOOL_BALANCE_SFT_MIX,
+    TOOL_CONFORMAL_POWER_AND_ABSTAIN,
+    TOOL_UTILITY_GATE,
+    TOOL_VERIFIER_GAP,
     ALL_MCP_TOOL_NAMES,
     MCP_PROTOCOL_DEFAULT,
     MCP_TOOLS_SPEC,
@@ -38,6 +74,7 @@ from workshop.next_step_advisor import (
     ratchet_evaluate,
 )
 from workshop.problem_generalizer import (
+    project_rollout_records,
     ALL_DECISION_ARCHETYPES,
     ARCHETYPE_ASYMMETRIC_BINARY_DECISION,
     ARCHETYPE_CORRELATED_VERIFIER_CASCADE,
@@ -54,6 +91,33 @@ from workshop.problem_generalizer import (
 )
 
 __all__ = [
+    "AbstainSinkCalibrator",
+    "AbstainSinkEvalReport",
+    "AbstainSinkPrediction",
+    "EnvelopeVetoCertificate",
+    "NecessaryEnvelopeVeto",
+    "build_demo_abstain_sink_dataset",
+    "ConformalPowerAudit",
+    "GroupSplitConformalSet",
+    "conformal_group_power_audit",
+    "LexicographicGateReport",
+    "SafetyFloorAudit",
+    "UtilityBootstrapAudit",
+    "build_demo_utility_gate_records",
+    "evaluate_lexicographic_utility_gate",
+    "BalancedMixReport",
+    "PromptRepresentationAudit",
+    "audit_prompt_representation",
+    "build_demo_dilution_dataset",
+    "diagnose_and_balance_sft_mix",
+    "VerifierAlignmentReport",
+    "audit_verifier_alignment",
+    "build_demo_verifier_alignment_records",
+    "project_rollout_records",
+    "TOOL_BALANCE_SFT_MIX",
+    "TOOL_CONFORMAL_POWER_AND_ABSTAIN",
+    "TOOL_UTILITY_GATE",
+    "TOOL_VERIFIER_GAP",
     "ALL_DECISION_ARCHETYPES",
     "ALL_MCP_TOOL_NAMES",
     "ARCHETYPE_ASYMMETRIC_BINARY_DECISION",

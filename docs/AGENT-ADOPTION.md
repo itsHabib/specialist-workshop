@@ -4,6 +4,64 @@ Start with one decision, a fixed example and a way to tell whether the answer is
 
 For smaller models (`3B–8B` open models or lightweight coding agents), mount the zero-dependency stdio MCP server via [`.mcp.json`](../.mcp.json) (`python3 -B -m workshop mcp`) and point the model at [`skills/ask-workshop/SKILL.md`](../skills/ask-workshop/SKILL.md). Instead of reading all skills at once, the model executes three compact calls (`workshop_generalize_problem -> workshop_diagnose_and_next_step -> workshop_ratchet_compare`), receiving `< 400`-token prescriptions and automatic `.workshop_ratchet.json` regression protection ([8-trap benchmark](../experiments/advisor_lab/README.md)).
 
+## Compare plans and audit training data
+
+When two plans both pass verification, ask whether the cheaper choice remains reliable across independent groups. Use synthetic inputs first. Run `python3 -B -S -m workshop mcp --self-test` to exercise all nine tools. Each new tool accepts `{"demo": true}` or your own `records` array or `records_path` in JSON or JSONL.
+
+| CLI demo after `python3 -m workshop` | MCP tool | Decision |
+|---|---|---|
+| `advise utility-gate --demo` | `workshop_utility_gate` | Reject unsafe picks before comparing cost. |
+| `conformal-power --demo` | `workshop_conformal_power_and_abstain` | Check calibration support. The MCP demo also measures abstention on separate groups. |
+| `posttrain balance-mix --demo` | `workshop_balance_sft_mix` | Inspect stratum counts, duplication and prompt format before training. |
+| `advise verifier-gap --demo` | `workshop_verifier_gap` | Review cases where the benchmark disagrees with the execution check. |
+
+**Check the input mapping.** Run `python3 -m workshop advise generalize --input records.jsonl --full`. Supply `candidate_losses` and a zero-based `selected_index`, or a `candidates`, `candidate_menu` or `menu` array with IDs and loss, cost or score. String picks need matching IDs in the menu or `candidate_ids`. A menu `baseline_pick` yields that candidate’s loss. For binary tasks, a rule’s yes/no decision becomes 1/0. When comparing candidate IDs, 1 means the rule picked the ID being scored. Inspect `projected_selected_outcome` separately since a low cost can still describe an invalid plan. Follow the printed `posttrain diagnose` command. With fewer than 30 observed groups, repeat the split audit on the full pool.
+
+For example, this row yields losses `[0.2, 0.4]` because the adapter subtracts each unit-interval score from one. It uses the menu maximum for scores outside that interval. The selected loss is 0.2, the rule’s loss is 0.4 and the selected choice fails verification.
+
+```json
+{"group_id":"q1","candidates":[{"id":"a","score":0.8,"valid":false},{"id":"b","score":0.6,"valid":true}],"selected_id":"a","baseline_pick":"b"}
+```
+
+**Compare paired costs.** Replace `--demo` with `--input picks.jsonl`. Each row needs `group_id`, `solvable` and `candidate_abstained`. For a released pick, set `candidate_verified` when the check ran and `candidate_pass` when it succeeded. Send both flags together. If only `candidate_verified` is present, true asserts success. A combined `candidate_verified_pass` also works. Include `tier0_pass` on all solvable rows to check pass-rate loss and `verifier_calls` for `--verifier-budget`. An unchecked or failed release violates the safety floor. Abstaining on a solvable row counts toward the false-abstention rate. A safety failure exits 2.
+
+These three rows illustrate a verified pair, a failed release and an abstention on an unsolvable request. The second row blocks promotion before costs are compared.
+
+```jsonl
+{"group_id":"a","solvable":true,"candidate_abstained":false,"candidate_verified":true,"candidate_pass":true,"tier0_cost":15,"candidate_cost":10,"cheapest_valid_cost":9}
+{"group_id":"b","solvable":true,"candidate_abstained":false,"candidate_verified":true,"candidate_pass":false}
+{"group_id":"c","solvable":false,"candidate_abstained":true}
+```
+
+On verified pairs supply nonnegative `candidate_cost`, positive `tier0_cost` and positive `cheapest_valid_cost`. Promotion needs at least two paired groups and a positive lower 95% bootstrap bound on savings. Average Tier‑0 cost minus candidate cost within each group, omitting abstentions. Each group weighs equally. `--max-regret` caps the observed mean of candidate cost divided by cheapest valid cost minus one. To break score ties in the [four-tier comparison](../skills/invariant-cascade-bakeoff/SKILL.md), use `python3 skills/invariant-cascade-bakeoff/scripts/bakeoff_gate.py bakeoff.jsonl --cost-col latency_ms --max-regret 0.1`. Supply `cheapest_valid_cost` per row or the script uses the lowest cost among tiers meeting that row’s constraints.
+
+**Separate the two reasons to abstain.** For power alone send `{"n_groups":35,"alpha":0.035}` or run `conformal-power --input calibration.jsonl --alpha 0.035`. When `degenerate_full_set` is true, there are too few groups to abstain statistically.
+
+The abstention tool compares the best score with a calibrated threshold called the sink. Use `margin_gap` to compare the top two scores when all scores can shift together. Use `raw_max` for absolute scores. Auto chooses the gap for centered scores or probabilities summing to one, otherwise the maximum.
+
+Try these arguments with `workshop_conformal_power_and_abstain`. The high error allowance makes the threshold visible with just two calibration groups.
+
+```json
+{
+  "alpha_max": 0.5, "score_mode": "margin_gap",
+  "calibration_records": [
+    {"group_id":"a","scores":[0.8,0.2],"solvable":true},
+    {"group_id":"b","scores":[0.7,0.3],"solvable":true}
+  ],
+  "eval_records": [
+    {"group_id":"c","scores":[0.9,0.1],"margins":[-1,-2],"solvable":false},
+    {"group_id":"d","scores":[0.51,0.49],"solvable":false},
+    {"group_id":"e","scores":[0.8,0.2],"solvable":true}
+  ]
+}
+```
+
+Each negative margin rules out one candidate under a required constraint. Group c has no legal solution, so the structural veto applies regardless of score. This proof needs sound margins covering every legal candidate. Group d’s gap of 0.02 falls below the fitted 0.4 threshold. Group e’s 0.6 gap clears it. Each reason accounts for one of two unsolvable rows, giving 0.5 recall each. The structural veto takes precedence. Ties with the statistical threshold select a candidate. This tiny example is underpowered. The sink targets a false-abstention rate of at most `alpha_max` on solvable menus, using the same tail calculation as `alpha` in the power audit. Each group contributes its fraction of solvable rows rejected. Rejecting one of four in group a and none of one in b gives a group average of 12.5% and a row rate of 20%. Statistical calibration assumes exchangeable groups. Check both group and row error rates on fresh data.
+
+**Prepare training rows.** Use `posttrain balance-mix train.jsonl --out-dir trial` with `tier0_solved`, `verifier_failed`, `steps` and `solvable` or an explicit `stratum`. The default mix requests 20% anchors, 35% repairs, 25% multi-step examples and 20% abstentions. Explicit tags take precedence. Otherwise classify unsolvable cases first, then multi-step cases. Remaining failed checks or Tier‑0 misses are repairs. Easy successes are anchors. Missing strata trigger warnings and redistribute weight proportionally. When split labels are present, only training rows enter `balanced_sft_mix.jsonl` and a group crossing splits stops the export. Inspect `mix_summary.json` for missing strata and repeat factors. Run `posttrain numeric-format-audit train.jsonl` alone to flag dense decimal text and short menu answers. These text heuristics estimate risk without running a tokenizer.
+
+**Trace verifier disagreements.** Supply `case_id`, `group_id` and boolean `fast_guard`, `simulator_oracle`, `physical_reality_guard` in that bit order. A `110` case appears in both unsafe-pass buckets. Count it once in the truth table and inspect its witness. The report recommends a separate `sim_compat_guard` for historical comparisons only. Use `physical_reality_guard` to gate execution.
+
 ## A first assignment
 
 > Read skills/transfer-coach/SKILL.md. Run `python3 -m experiments.transfer_lab try interval-start`. Predict both answers and quote the visible input that determined each. Run the same command with `--reveal`. Show which prediction failed, if any. Stop before changing code.

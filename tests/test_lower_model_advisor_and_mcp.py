@@ -588,7 +588,7 @@ def test_real_subprocess_stdio_mcp_newline_and_content_length_round_trips(tmp_pa
         payload_bytes = proc_cl.stdout.read(resp_len)
         cl_resp = json.loads(payload_bytes.decode("utf-8"))
         assert cl_resp["id"] == 99
-        assert len(cl_resp["result"]["tools"]) == 5
+        assert tuple(t["name"] for t in cl_resp["result"]["tools"]) == ALL_MCP_TOOL_NAMES
     finally:
         proc_cl.stdin.close()
         proc_cl.wait(timeout=10)

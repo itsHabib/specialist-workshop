@@ -21,6 +21,13 @@ from workshop.lab_ui import (
     export_tactile_lab,
     validate_lab_spec,
 )
+from workshop.posttrain_mix import (
+    BalancedMixReport,
+    PromptRepresentationAudit,
+    audit_prompt_representation,
+    build_demo_dilution_dataset,
+    diagnose_and_balance_sft_mix,
+)
 from workshop.posttrain_xray import (
     CapabilitySelectionReport,
     RetentionMatrixReport,

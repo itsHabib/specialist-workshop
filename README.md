@@ -29,6 +29,25 @@ python3 -B -S -m experiments.scaling_lab.inspect_loss
 
 Find `lost` and `recovered` in the output. Entry 13 got worse and entry 9 improved. The [scaling lab](experiments/scaling_lab/README.md) lets you replay the updates and test what happens if the model practices old answers alongside the corrections.
 
+### Compare equally successful choices in v2.4
+
+Two query planners pass the same checks. The current rule (Tier‑0) pays for a slower plan. Run the synthetic comparison to see whether switching saves enough across independent query groups.
+
+```sh
+python3 -B -S -m workshop advise utility-gate --demo
+python3 -B -S -m workshop advise utility-gate --demo --max-regret 0.02
+python3 -B -S -m workshop conformal-power --n-groups 35 --alpha 0.035
+python3 -B -S -m workshop advise verifier-gap --demo
+trial=$(mktemp -d)
+python3 -B -S -m workshop posttrain balance-mix --demo --out-dir "$trial"
+python3 -B -S -m workshop posttrain numeric-format-audit --demo
+python3 -B -S -m workshop mcp --self-test
+```
+
+The first comparison promotes the cheaper planner. The second keeps Tier‑0 because the proposed plans still cost more than 2% above the cheapest valid choices on average. At 3.5% target error, 35 groups leave only one observation in the tail. Look for `order_statistic_k` and `recommended_min_groups` in the power audit.
+
+For your own menus, run `python3 -m workshop advise generalize --input records.jsonl` and inspect the selected losses and group warning before running the next command printed in `companion_cli_command`. The [agent guide](docs/AGENT-ADOPTION.md#compare-plans-and-audit-training-data) describes the row formats, abstention rules and four additional MCP tools. All nine tools run locally with the standard library.
+
 ### Run the full workshop
 
 Use a fresh environment for the [project dependencies](requirements.txt).

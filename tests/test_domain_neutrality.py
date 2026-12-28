@@ -152,6 +152,14 @@ _V6_STRICT_FILES = (
     "experiments/advisor_lab/evaluate_advisor.py",
     "experiments/advisor_lab/README.md",
     "tests/test_lower_model_advisor_and_mcp.py",
+    "workshop/lexicographic_gate.py",
+    "workshop/conformal.py",
+    "workshop/abstain_sink.py",
+    "workshop/posttrain_mix.py",
+    "workshop/verifier_alignment.py",
+    "skills/invariant-cascade-bakeoff/scripts/bakeoff_gate.py",
+    "docs/AGENT-ADOPTION.md",
+    "tests/test_workshop_v24_gates_abstain_mix_alignment.py",
 )
 
 _TEXT_SUFFIXES = {

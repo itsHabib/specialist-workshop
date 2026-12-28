@@ -1,10 +1,6 @@
 """Zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for Specialist Workshop.
 
-Exposes 5 compact, hallucination-proof tools so lower-capacity models (3B-8B open
-models and fast coding agents) can generalize messy domain problems, diagnose the
-single highest-leverage next step, audit correlated second verifiers, enforce
-asymmetric-cost and zero-forgetting ratchets, and compile verified C11/C99 or
-#FAF8F4 pre-commit bundles without reading 16 Markdown skills.
+Exposes compact diagnostic, comparison and compilation tools to local clients.
 """
 
 from __future__ import annotations
@@ -47,6 +43,10 @@ TOOL_DIAGNOSE_NEXT_STEP = "workshop_diagnose_and_next_step"
 TOOL_CHECK_SECOND_VERIFIER = "workshop_check_second_verifier"
 TOOL_RATCHET_COMPARE = "workshop_ratchet_compare"
 TOOL_COMPILE_EDGE_BUNDLE = "workshop_compile_edge_bundle"
+TOOL_UTILITY_GATE = "workshop_utility_gate"
+TOOL_CONFORMAL_POWER_AND_ABSTAIN = "workshop_conformal_power_and_abstain"
+TOOL_BALANCE_SFT_MIX = "workshop_balance_sft_mix"
+TOOL_VERIFIER_GAP = "workshop_verifier_gap"
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_GENERALIZE_PROBLEM,
@@ -54,7 +54,18 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_CHECK_SECOND_VERIFIER,
     TOOL_RATCHET_COMPARE,
     TOOL_COMPILE_EDGE_BUNDLE,
+    TOOL_UTILITY_GATE,
+    TOOL_CONFORMAL_POWER_AND_ABSTAIN,
+    TOOL_BALANCE_SFT_MIX,
+    TOOL_VERIFIER_GAP,
 )
+
+_ROWS = {"type": "array", "items": {"type": "object"}}
+_RECORD_INPUT = {
+    "records": _ROWS,
+    "records_path": {"type": "string", "description": "JSON or JSONL path."},
+    "demo": {"type": "boolean"},
+}
 
 MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
     {
@@ -191,6 +202,62 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": TOOL_UTILITY_GATE,
+        "description": "Check verified picks, abstentions and call budgets before comparing paired costs and regret by group.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT,
+                "alpha_max": {"type": "number"},
+                "verifier_call_budget": {"type": "number"},
+                "max_verified_pass_drop": {"type": "number"},
+                "max_regret": {"type": "number"},
+                "min_cost_saving": {"type": "number"},
+                "bootstrap_rounds": {"type": "integer", "minimum": 1},
+                "seed": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": TOOL_CONFORMAL_POWER_AND_ABSTAIN,
+        "description": "Audit group support or fit an abstention threshold on calibration menus and evaluate on separate groups.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT,
+                "n_groups": {"type": "integer", "minimum": 0},
+                "alpha": {"type": "number"},
+                "alpha_max": {"type": "number"},
+                "target_rel_se": {"type": "number"},
+                "score_mode": {"type": "string", "enum": ["auto", "raw_max", "margin_gap"]},
+                "calibration_records": _ROWS,
+                "eval_records": _ROWS,
+            },
+        },
+    },
+    {
+        "name": TOOL_BALANCE_SFT_MIX,
+        "description": "Report training mix dilution, stratified sample counts, duplication and numeric prompt risks.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT,
+                "tier0_dilution_threshold": {"type": "number"},
+                "target_weights": {"type": "object"},
+                "total_samples": {"type": "integer", "minimum": 1},
+                "seed": {"type": "integer"},
+            },
+        },
+    },
+    {
+        "name": TOOL_VERIFIER_GAP,
+        "description": "Compare fast, simulator and reference checks. Identify unsafe passes and separate benchmark compatibility from execution.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {**_RECORD_INPUT, "max_witnesses": {"type": "integer", "minimum": 0}},
+        },
+    },
 )
 
 
@@ -234,6 +301,83 @@ def load_records_or_json_path(path_str: str) -> Any:
         ]
 
 
+def _record_rows(data: Any) -> list[dict[str, Any]]:
+    if isinstance(data, Mapping):
+        data = data.get("records", data.get("sample_records", [data]))
+    if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
+        raise ValueError("Expected a JSON array or JSONL rows of objects")
+    return data
+
+
+def _load_problem_input(path: str) -> dict[str, Any]:
+    """Accept a problem envelope, a list of observations or a single menu."""
+    data = load_records_or_json_path(path)
+    if isinstance(data, dict):
+        if "records" in data and "sample_records" not in data:
+            data["sample_records"] = data.pop("records")
+        if "sample_records" in data or not any(
+            key in data for key in ("candidate_losses", "candidate_menu", "menu", "candidates")
+        ):
+            return data
+    return {"sample_records": _record_rows(data)}
+
+
+def _tool_rows(args: Mapping[str, Any], demo: Any = None) -> list[dict[str, Any]]:
+    if sum([bool(args.get("demo")), args.get("records") is not None, bool(args.get("records_path"))]) != 1:
+        raise ValueError("Provide exactly one of records, records_path or demo")
+    if args.get("demo"):
+        return demo()
+    if args.get("records_path"):
+        return _record_rows(load_records_or_json_path(args["records_path"]))
+    return _record_rows(args["records"])
+
+
+def _group_ids(records: Sequence[Mapping[str, Any]]) -> set[str]:
+    groups = set()
+    for row in records:
+        key = row.get("group_id")
+        if type(key) not in (str, int) or not str(key).strip():
+            raise ValueError("Each calibration or evaluation row needs a group_id")
+        groups.add(str(key).strip())
+    return groups
+
+
+def _power_and_abstain(args: dict[str, Any]) -> dict[str, Any]:
+    from workshop.abstain_sink import AbstainSinkCalibrator, build_demo_abstain_sink_dataset
+    from workshop.conformal import conformal_group_power_audit
+
+    alpha = args.get("alpha_max", args.get("alpha", 0.05))
+    target = args.get("target_rel_se", 0.25)
+    evaluation = args.get("eval_records")
+    if "n_groups" in args:
+        if any(k in args for k in ("records", "records_path", "calibration_records", "eval_records")) or args.get("demo"):
+            raise ValueError("Use n_groups alone for a power audit or supply calibration records")
+        return conformal_group_power_audit(args["n_groups"], alpha, target).to_dict()
+    if "calibration_records" in args:
+        if "records" in args:
+            raise ValueError("Provide just one calibration pool")
+        args["records"] = args["calibration_records"]
+    if args.get("demo"):
+        if evaluation is not None or "records" in args or args.get("records_path"):
+            raise ValueError("Use demo without external records")
+        calibration, evaluation = build_demo_abstain_sink_dataset()
+    else:
+        calibration = _tool_rows(args)
+    groups = _group_ids(calibration)
+    if evaluation is None and not any("scores" in r for r in calibration):
+        return conformal_group_power_audit(len(groups), alpha, target).to_dict()
+    sink = AbstainSinkCalibrator(
+        alpha_max=alpha, target_rel_se=target, score_mode=args.get("score_mode", "auto")
+    ).fit(calibration)
+    if evaluation is None:
+        return {"power_audit": sink.power_audit.to_dict(), "score_mode": sink.score_mode,
+                "s_abstain": None if sink.power_audit.degenerate_full_set else sink.s_abstain}
+    evaluation = _record_rows(evaluation)
+    if groups & _group_ids(evaluation):
+        raise ValueError("Use disjoint calibration and evaluation groups")
+    return sink.evaluate(evaluation).to_dict()
+
+
 def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[str, Any]:
     err: dict[str, Any] = {"code": code, "message": message}
     if data is not None:
@@ -258,32 +402,21 @@ class WorkshopMCPServer:
 
     def dispatch_tool(self, tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         args = dict(arguments)
+        if tool_name in (TOOL_GENERALIZE_PROBLEM, TOOL_DIAGNOSE_NEXT_STEP):
+            path = args.pop("records_path", None)
+            if "records" in args and not args.get("sample_records"):
+                args["sample_records"] = args.pop("records")
+            if path and not args.get("sample_records"):
+                data = _load_problem_input(str(path))
+                data.update({k: v for k, v in args.items() if v is not None})
+                args = data
+
         if tool_name == TOOL_GENERALIZE_PROBLEM:
-            if "records_path" in args and args["records_path"] and not args.get("sample_records"):
-                loaded = load_records_or_json_path(str(args["records_path"]))
-                if isinstance(loaded, Mapping):
-                    merged = dict(loaded)
-                    merged.update({k: v for k, v in args.items() if k != "records_path" and v is not None})
-                    args = merged
-                elif isinstance(loaded, list):
-                    args["sample_records"] = loaded
             include_full = bool(args.pop("include_full_records", False))
-            args.pop("records_path", None)
             report = generalize_problem(args)
             return report.to_dict(include_records=True) if include_full else report.compact_dict()
 
         if tool_name == TOOL_DIAGNOSE_NEXT_STEP:
-            if "records_path" in args and args["records_path"] and not args.get("sample_records"):
-                loaded = load_records_or_json_path(str(args["records_path"]))
-                if isinstance(loaded, Mapping):
-                    merged = dict(loaded)
-                    merged.update({k: v for k, v in args.items() if k != "records_path" and v is not None})
-                    args = merged
-                elif isinstance(loaded, list):
-                    args["sample_records"] = loaded
-            args.pop("records_path", None)
-            if "records" in args and not args.get("sample_records"):
-                args["sample_records"] = args.pop("records")
             rx = prescribe_next_step(
                 args,
                 fp_cost=_opt_num(args, "fp_cost"),
@@ -369,6 +502,42 @@ class WorkshopMCPServer:
                 backend=str(args.get("backend", "auto")),
                 batch_size=int(args.get("batch_size", 8)),
             )
+
+        if tool_name == TOOL_UTILITY_GATE:
+            from workshop.lexicographic_gate import build_demo_utility_gate_records, evaluate_lexicographic_utility_gate
+
+            return evaluate_lexicographic_utility_gate(
+                _tool_rows(args, build_demo_utility_gate_records),
+                alpha_max=_req_num(args, "alpha_max", 0.05),
+                verifier_call_budget=_opt_num(args, "verifier_call_budget"),
+                max_verified_pass_drop=_req_num(args, "max_verified_pass_drop", 0.0),
+                max_regret=_opt_num(args, "max_regret"),
+                min_cost_saving=_req_num(args, "min_cost_saving", 0.0),
+                bootstrap_rounds=args.get("bootstrap_rounds", 2000),
+                seed=args.get("seed", 17),
+            ).to_dict()
+
+        if tool_name == TOOL_CONFORMAL_POWER_AND_ABSTAIN:
+            return _power_and_abstain(args)
+
+        if tool_name == TOOL_BALANCE_SFT_MIX:
+            from workshop.posttrain_mix import build_demo_dilution_dataset, diagnose_and_balance_sft_mix
+
+            return diagnose_and_balance_sft_mix(
+                _tool_rows(args, build_demo_dilution_dataset),
+                tier0_dilution_threshold=_req_num(args, "tier0_dilution_threshold", 0.90),
+                target_weights=args.get("target_weights"),
+                total_samples=args.get("total_samples"),
+                seed=args.get("seed", 17),
+            ).summary_dict()
+
+        if tool_name == TOOL_VERIFIER_GAP:
+            from workshop.verifier_alignment import audit_verifier_alignment, build_demo_verifier_alignment_records
+
+            return audit_verifier_alignment(
+                _tool_rows(args, build_demo_verifier_alignment_records),
+                max_witnesses=args.get("max_witnesses", 5),
+            ).to_dict()
 
         raise KeyError(f"Unknown tool: {tool_name!r}")
 
@@ -578,7 +747,7 @@ def serve_stdio(
 
 
 def run_mcp_self_test() -> dict[str, Any]:
-    """Execute a complete stdio JSON-RPC 2.0 round-trip across initialize, tools/list, and all 5 tools."""
+    """Execute a complete stdio JSON-RPC 2.0 round-trip across initialize, tools/list, and every tool."""
     demo_intake = build_demo_problem_intake()
     with tempfile.TemporaryDirectory(prefix="workshop-mcp-selftest-") as tmp:
         tmp_dir = Path(tmp)
@@ -699,6 +868,14 @@ def run_mcp_self_test() -> dict[str, Any]:
             },
         ]
 
+        for request_id, tool in enumerate((
+            TOOL_UTILITY_GATE, TOOL_CONFORMAL_POWER_AND_ABSTAIN, TOOL_BALANCE_SFT_MIX, TOOL_VERIFIER_GAP,
+        ), start=9):
+            requests.append({
+                "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
+                "params": {"name": tool, "arguments": {"demo": True}},
+            })
+
         raw_in = b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in requests)
         in_buf = io.BytesIO(raw_in)
         out_buf = io.BytesIO()
@@ -715,8 +892,9 @@ def run_mcp_self_test() -> dict[str, Any]:
         ratchet_accept = by_id[7]["result"]["structuredContent"]
         bundle_res = by_id[8]["result"]["structuredContent"]
 
+        utility, abstain, mix, gap = [by_id[i]["result"]["structuredContent"] for i in range(9, 13)]
         passed = (
-            len(lines) == 8  # notification emitted zero response frames
+            len(lines) == 12  # notification emitted zero response frames
             and tuple(tools_listed) == ALL_MCP_TOOL_NAMES
             and gen_res["archetype"] == "ASYMMETRIC_BINARY_DECISION"
             and diag_res["diagnosed_bottleneck"] == "BRIER_VS_COST_MISMATCH"
@@ -726,6 +904,11 @@ def run_mcp_self_test() -> dict[str, Any]:
             and ratchet_revert["verdict"] == "REVERT_REGRESSION"
             and ratchet_accept["verdict"] == "ACCEPT"
             and bundle_res["passed"] is True
+            and utility.get("verdict") == "PROMOTE_UTILITY_WIN"
+            and abstain.get("unsolvable_recall", 0) > 0
+            and abstain.get("group_equal_false_abstain_rate", 1) <= 0.05
+            and mix.get("diagnosis") == "TIER0_GRADIENT_DILUTION"
+            and gap.get("verdict") == "CRITICAL_PHYSICAL_BLINDSPOT"
         )
         return {
             "passed": passed,
@@ -738,6 +921,10 @@ def run_mcp_self_test() -> dict[str, Any]:
             "ratchet_trap_verdict": ratchet_revert["verdict"],
             "ratchet_fix_verdict": ratchet_accept["verdict"],
             "compiled_bundle_passed": bundle_res["passed"],
+            "utility_verdict": utility.get("verdict"),
+            "unsolvable_recall": abstain.get("unsolvable_recall"),
+            "mix_diagnosis": mix.get("diagnosis"),
+            "verifier_verdict": gap.get("verdict"),
         }
 
 

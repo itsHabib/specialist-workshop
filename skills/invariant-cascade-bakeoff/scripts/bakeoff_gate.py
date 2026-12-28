@@ -206,7 +206,9 @@ def _build_demo_rows() -> list[dict[str, Any]]:
     return rows
 
 
-def _parse_rows(lines: Sequence[str]) -> tuple[list[dict[str, Any]], list[str]]:
+def _parse_rows(
+    lines: Sequence[str], cost_col: Optional[str] = None,
+) -> tuple[list[dict[str, Any]], list[str]]:
     rows: list[dict[str, Any]] = []
     errors: list[str] = []
     for idx, raw in enumerate(lines, start=1):
@@ -261,11 +263,70 @@ def _parse_rows(lines: Sequence[str]) -> tuple[list[dict[str, Any]], list[str]]:
                 "violations": int(violations),
                 "latency_ms": float(latency_ms),
             }
+            if cost_col is not None:
+                row_tiers[tier_name][cost_col] = entry.get(cost_col)
         if not bad_row:
-            rows.append({"group_id": gid.strip(), "tiers": row_tiers})
+            row = {"group_id": gid.strip(), "tiers": row_tiers}
+            if cost_col is not None:
+                for key in ("cheapest_valid_cost", "oracle_cost"):
+                    if key in obj:
+                        row[key] = obj[key]
+            rows.append(row)
     if not rows and not errors:
         errors.append("input contained zero bakeoff rows")
     return rows, errors
+
+
+def _grouped_costs(
+    rows: Sequence[Mapping[str, Any]],
+    sorted_groups: Sequence[str],
+    cost_col: str,
+    max_latency_ms: Optional[float],
+) -> tuple[dict[str, list[Fraction]], dict[str, list[Fraction]]]:
+    """Average row costs and row ratios separately within each group."""
+    if not cost_col.strip() or cost_col == "score_exact":
+        raise ValueError("--cost-col must name an input field")
+    grouped: dict[str, list[tuple[dict[str, Fraction], Fraction]]] = {}
+    for idx, row in enumerate(rows, 1):
+        costs = {}
+        admissible_costs = []
+        for tier in TIER_ORDER:
+            entry = row["tiers"][tier]
+            value = entry.get(cost_col)
+            if not _is_finite_number(value) or value < 0:
+                raise ValueError(f"row {idx} ({tier}): '{cost_col}' must be a non-negative finite number")
+            costs[tier] = Fraction(str(value))
+            if entry["violations"] == 0 and (max_latency_ms is None or entry["latency_ms"] <= max_latency_ms):
+                admissible_costs.append(costs[tier])
+        if "cheapest_valid_cost" in row or "oracle_cost" in row:
+            reference = row.get("cheapest_valid_cost", row.get("oracle_cost"))
+            if not _is_finite_number(reference) or reference <= 0:
+                raise ValueError(f"row {idx}: cheapest_valid_cost or oracle_cost must be finite and positive")
+            oracle = Fraction(str(reference))
+        else:
+            if not admissible_costs or min(admissible_costs) <= 0:
+                raise ValueError(f"row {idx}: need a positive cheapest_valid_cost for multiplicative regret")
+            oracle = min(admissible_costs)
+        grouped.setdefault(str(row["group_id"]), []).append((costs, oracle))
+
+    group_costs = {t: [] for t in TIER_ORDER}
+    group_regrets = {t: [] for t in TIER_ORDER}
+    for gid in sorted_groups:
+        entries = grouped[gid]
+        for tier in TIER_ORDER:
+            group_costs[tier].append(sum(c[tier] for c, _ in entries) / len(entries))
+            group_regrets[tier].append(sum(c[tier] / ref - 1 for c, ref in entries) / len(entries))
+    return group_costs, group_regrets
+
+
+def _cost_interval(values: Sequence[Fraction], rounds: int, seed: int) -> dict[str, float]:
+    mean = _frac_to_finite_float(sum(values) / len(values))
+    if mean is not None and all(value == values[0] for value in values):
+        return {"mean": mean, "ci95_low": mean, "ci95_high": mean}
+    ci = _cluster_bootstrap_ci(values, rounds, seed)
+    if mean is None or ci is None:
+        raise ValueError("NUMERIC_RANGE_OVERFLOW: non-finite cost or regret estimate")
+    return {"mean": mean, "ci95_low": ci[0], "ci95_high": ci[1]}
 
 
 def evaluate_bakeoff(
@@ -276,7 +337,14 @@ def evaluate_bakeoff(
     max_latency_ms: Optional[float],
     bootstrap_rounds: int,
     seed: int,
+    cost_col: Optional[str] = None,
+    max_regret: Optional[float] = None,
 ) -> dict[str, Any]:
+    if max_regret is not None:
+        if cost_col is None:
+            raise ValueError("--max-regret requires --cost-col")
+        if not _is_finite_number(max_regret) or max_regret < 0:
+            raise ValueError("--max-regret must be finite and non-negative")
     by_group: dict[str, list[Mapping[str, Any]]] = {}
     for row in rows:
         gid = str(row["group_id"])
@@ -285,6 +353,10 @@ def evaluate_bakeoff(
     sorted_groups = sorted(by_group.keys())
     group_count = len(sorted_groups)
     row_count = len(rows)
+    cost_settings = {}
+    if cost_col is not None:
+        costs, regrets = _grouped_costs(rows, sorted_groups, cost_col, max_latency_ms)
+        cost_settings = {"cost_col": cost_col, "max_regret": max_regret}
 
     group_means_frac: dict[str, dict[str, Fraction]] = {t: {} for t in TIER_ORDER}
     tier_summaries: dict[str, dict[str, Any]] = {}
@@ -335,13 +407,33 @@ def evaluate_bakeoff(
             "max_latency_ms": round(max_lat, 6),
         }
 
+        if cost_col is not None:
+            tier_seed = seed + TIER_ORDER.index(tier) * 101
+            regret = _cost_interval(regrets[tier], bootstrap_rounds, tier_seed)
+            saved = [base - cost for base, cost in zip(costs["tier0"], costs[tier])]
+            if max_regret is not None and regret["mean"] > max_regret:
+                reasons.append(f"MAX_REGRET_EXCEEDED({regret['mean']:.6g}>{max_regret:.6g})")
+            tier_summaries[tier].update(
+                admissible=not reasons,
+                group_pooled_mean_cost=float(sum(costs[tier]) / group_count),
+                group_pooled_mean_regret=regret["mean"],
+                regret_ci95_low=regret["ci95_low"],
+                regret_ci95_high=regret["ci95_high"],
+                cost_saved_vs_tier0=_cost_interval(saved, bootstrap_rounds, tier_seed),
+            )
+
     admissible_tiers = [t for t in TIER_ORDER if tier_summaries[t]["admissible"]]
     refusal_reasons: list[str] = []
 
     if not admissible_tiers:
-        refusal_reasons.append("NO_ADMISSIBLE_TIER: every tier had violations > 0 or exceeded --max-latency-ms")
+        refusal_reasons.append(
+            "NO_ADMISSIBLE_TIER: every tier failed a hard, latency or regret constraint"
+            if cost_col is not None else
+            "NO_ADMISSIBLE_TIER: every tier had violations > 0 or exceeded --max-latency-ms"
+        )
         return {
             "passed": False,
+            **cost_settings,
             "row_count": row_count,
             "group_count": group_count,
             "occam_winner": None,
@@ -399,10 +491,30 @@ def evaluate_bakeoff(
             "meets_ci_above_zero": meets_ci,
             "clears_occam_step": meets_lift and meets_ci,
         }
+        if cost_col is not None:
+            if simpler == "tier0":
+                savings = tier_summaries[challenger]["cost_saved_vs_tier0"]
+            else:
+                saved = [base - cost for base, cost in zip(costs[simpler], costs[challenger])]
+                savings = _cost_interval(saved, bootstrap_rounds, pair_seed)
+            tied = -1e-9 <= lift_f and not meets_lift and (ci_lo >= -1e-9 or lift_f >= 0)
+            utility_win = tied and group_count >= 2 and savings["ci95_low"] > 0 and savings["mean"] > 0
+            summary = tier_summaries[challenger]
+            res.update(
+                mean_cost_saved=savings["mean"],
+                cost_saved_ci95_low=savings["ci95_low"],
+                cost_saved_ci95_high=savings["ci95_high"],
+                mean_multiplicative_regret=summary["group_pooled_mean_regret"],
+                regret_ci95_low=summary["regret_ci95_low"],
+                regret_ci95_high=summary["regret_ci95_high"],
+                utility_win=utility_win,
+                clears_occam_step=res["clears_occam_step"] or utility_win,
+            )
         pair_cache[key] = res
         return dict(res)
 
     champion = admissible_tiers[0]
+    utility_baselines: dict[str, str] = {}
     comparisons: list[dict[str, Any]] = []
     for idx_c, challenger in enumerate(admissible_tiers[1:], start=1):
         simpler_slice = admissible_tiers[:idx_c]
@@ -410,7 +522,12 @@ def evaluate_bakeoff(
         primary = next((c for c in step_checks if c["baseline"] == champion), step_checks[-1])
         blocking = next((c for c in step_checks if not c["clears_occam_step"]), None)
         comp = dict(blocking if blocking is not None else primary)
-        if blocking is None:
+        if primary.get("utility_win"):
+            # A cost tie-break compares against the current simpler champion.
+            utility_baselines[challenger] = champion
+            comp = dict(primary, decision="promoted_lexicographic_utility")
+            champion = challenger
+        elif blocking is None:
             comp["decision"] = "promoted"
             champion = challenger
         else:
@@ -428,6 +545,8 @@ def evaluate_bakeoff(
             claim_pos = TIER_ORDER.index(claim)
             champ_pos = TIER_ORDER.index(champion)
             simpler_admissible = [t for t in admissible_tiers if TIER_ORDER.index(t) < claim_pos]
+            if claim in utility_baselines:
+                simpler_admissible = [utility_baselines[claim]]
             for simpler in simpler_admissible:
                 chk = _compare_pair(claim, simpler)
                 claim_checks.append(chk)
@@ -454,6 +573,7 @@ def evaluate_bakeoff(
     passed = len(admissible_tiers) > 0 and not overflow_errors and (claim_accepted if claim is not None else True)
     return {
         "passed": passed,
+        **cost_settings,
         "row_count": row_count,
         "group_count": group_count,
         "min_lift": min_lift,
@@ -485,11 +605,23 @@ def _render_text(report: Mapping[str, Any]) -> str:
             f"  {tier}: score={info['group_pooled_mean_score']:.4f} "
             f"violations={info['total_violations']} max_lat={info['max_latency_ms']:.3f}ms [{tag}]"
         )
+        if "cost_saved_vs_tier0" in info:
+            saved = info["cost_saved_vs_tier0"]
+            lines.append(
+                f"    cost={info['group_pooled_mean_cost']:.6g} regret={info['group_pooled_mean_regret']:.6g} "
+                f"saved_vs_tier0={saved['mean']:.6g} ci95=[{saved['ci95_low']:.6g}, {saved['ci95_high']:.6g}]"
+            )
     for comp in report.get("occam_comparisons", ()):
         lines.append(
             f"  {comp['challenger']} vs {comp['baseline']}: lift={comp['mean_lift']:+.4f} "
             f"ci95=[{comp['ci95_low']:+.4f}, {comp['ci95_high']:+.4f}] -> {comp['decision']}"
         )
+        if "mean_cost_saved" in comp:
+            lines.append(
+                f"    saved={comp['mean_cost_saved']:.6g} "
+                f"ci95=[{comp['cost_saved_ci95_low']:.6g}, {comp['cost_saved_ci95_high']:.6g}] "
+                f"regret_ci95=[{comp['regret_ci95_low']:.6g}, {comp['regret_ci95_high']:.6g}]"
+            )
     for reason in report.get("refusal_reasons", ()):
         lines.append(f"  REFUSAL: {reason}")
     return "\n".join(lines)
@@ -505,6 +637,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     parser.add_argument("--claim", choices=TIER_ORDER, default=None, help="Tier claimed for deployment.")
     parser.add_argument("--min-lift", type=float, default=0.01, help="Minimum group-pooled lift required to advance.")
     parser.add_argument("--max-latency-ms", type=float, default=None, help="Optional maximum allowed latency_ms.")
+    parser.add_argument("--cost-col", help="Tier cost field for paired cost tie-breaking, e.g. latency_ms.")
+    parser.add_argument("--max-regret", type=float, help="Limit group-pooled mean cost / cheapest valid cost - 1.")
     parser.add_argument(
         "--bootstrap-rounds",
         type=int,
@@ -553,7 +687,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         except (OSError, UnicodeDecodeError) as exc:
             sys.stderr.write(f"error: unable to read input ({exc})\n")
             return 2
-        rows, parse_errors = _parse_rows(raw_lines)
+        rows, parse_errors = _parse_rows(raw_lines, args.cost_col)
         if parse_errors:
             payload = {"passed": False, "refusal_reasons": parse_errors}
             if args.json:
@@ -571,9 +705,11 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             max_latency_ms=args.max_latency_ms,
             bootstrap_rounds=args.bootstrap_rounds,
             seed=args.seed,
+            cost_col=args.cost_col,
+            max_regret=args.max_regret,
         )
-    except RecursionError as exc:
-        msg = f"maximum recursion depth exceeded ({exc})"
+    except (ValueError, RecursionError) as exc:
+        msg = str(exc) if isinstance(exc, ValueError) else f"maximum recursion depth exceeded ({exc})"
         if args.json:
             print(json.dumps({"passed": False, "refusal_reasons": [msg]}, indent=2, sort_keys=True))
         else:

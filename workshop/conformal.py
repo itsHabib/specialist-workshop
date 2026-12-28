@@ -3,7 +3,8 @@
 from __future__ import annotations
 
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
+from fractions import Fraction
 import math
 from typing import Any
 
@@ -60,6 +61,104 @@ def _extract_valid_targets(row: dict[str, Any], legal_set: set[str]) -> list[str
     if target is not None and str(target) in legal_set:
         return [str(target)]
     raise ValueError("calibration/eval record has no legal target or valid_targets")
+
+
+@dataclass(frozen=True)
+class ConformalPowerAudit:
+    """Support for the requested tail probability, measured in independent groups."""
+
+    n_groups: int
+    alpha: float
+    target_rel_se: float
+    order_statistic_k: int
+    tau: float
+    degenerate_full_set: bool
+    low_order_stat_flag: bool
+    miscoverage_se: float
+    relative_se: float
+    min_groups_for_order_stats: int
+    min_groups_for_rel_se: int
+    recommended_min_groups: int
+    adequately_powered: bool
+    flags: tuple[str, ...]
+    recommendation: str
+
+    def to_dict(self) -> dict[str, Any]:
+        result = asdict(self)
+        result["flags"] = list(self.flags)
+        for key in ("tau", "miscoverage_se", "relative_se"):
+            if not math.isfinite(result[key]):
+                result[key] = None
+        return result
+
+
+def conformal_group_power_audit(
+    n_groups: int, alpha: float, target_rel_se: float = 0.25
+) -> ConformalPowerAudit:
+    """Estimate group requirements using order support and binomial relative error.
+
+    This planning calculation assumes independent groups. It cannot establish
+    exchangeability or certify the error rate of an individual subgroup.
+    """
+    if type(n_groups) is not int or n_groups < 0:
+        raise ValueError("n_groups must be a non-negative integer")
+    if type(alpha) not in (int, float) or not 0 < alpha < 1:
+        raise ValueError("alpha must be in (0, 1)")
+    if type(target_rel_se) not in (int, float) or not math.isfinite(target_rel_se) or target_rel_se <= 0:
+        raise ValueError("target_rel_se must be positive and finite")
+
+    k = math.floor((n_groups + 1) * alpha)
+    tau = (n_groups + 1.0) * (1.0 - alpha) / n_groups if n_groups else math.inf
+    se = math.sqrt(alpha * (1.0 - alpha) / n_groups) if n_groups else math.inf
+    if se == 0.0:  # Avoid underflow when alpha is subnormal.
+        se = math.sqrt(alpha * (1.0 - alpha)) / math.sqrt(n_groups)
+    rel_se = se / alpha
+    # Above the exact-integer range of a float, incrementing a group count
+    # may leave its product with alpha unchanged for arbitrarily many steps.
+    if 4.0 / alpha > 2**53:
+        min_order = math.ceil(4 / Fraction(alpha)) - 1
+    else:
+        min_order = max(1, math.ceil(4.0 / alpha) - 1)
+        while math.floor((min_order + 1) * alpha) <= 3:
+            min_order += 1
+    denominator = alpha * target_rel_se * target_rel_se
+    if denominator < 2**-53:
+        a = Fraction(alpha)
+        min_se = math.ceil((1 - a) / (a * Fraction(target_rel_se)**2))
+    else:
+        min_se = max(1, math.ceil((1.0 - alpha) / denominator))
+    required = max(min_order, min_se)
+    flags = []
+    if k < 1:
+        flags.append("CONSERVATIVE_FULL_SET_DEGENERACY")
+    if k <= 3:
+        flags.append("LOW_ORDER_STATISTIC_SUPPORT")
+    if rel_se > target_rel_se:
+        flags.append("HIGH_RELATIVE_SE_UNCERTAINTY")
+    recommendation = (
+        f"Collect at least {required} independent calibration groups in total "
+        "before relying on the requested tail rate."
+        if flags else "Evaluate coverage on fresh groups and monitor changes in the group distribution."
+    )
+    return ConformalPowerAudit(
+        n_groups=n_groups, alpha=alpha, target_rel_se=target_rel_se,
+        order_statistic_k=k, tau=tau, degenerate_full_set=k < 1,
+        low_order_stat_flag=k <= 3, miscoverage_se=se, relative_se=rel_se,
+        min_groups_for_order_stats=min_order, min_groups_for_rel_se=min_se,
+        recommended_min_groups=required, adequately_powered=not flags,
+        flags=tuple(flags), recommendation=recommendation,
+    )
+
+
+def _weighted_quantile(weighted_scores: list[tuple[float, float]], tau: float) -> float:
+    """Smallest observed score whose cumulative weight reaches tau."""
+    weighted_scores.sort()
+    cum_weight = 0.0
+    for score, weight in weighted_scores:
+        cum_weight += weight
+        if cum_weight >= tau - 1e-12:
+            return score
+    return weighted_scores[-1][0]
 
 
 @dataclass
@@ -158,6 +257,9 @@ class GroupSplitConformalSet:
             for y in legal
         }
 
+    def power_audit(self, target_rel_se: float = 0.25) -> ConformalPowerAudit:
+        return conformal_group_power_audit(self.n_calibration_groups, self.alpha, target_rel_se)
+
     def fit(self, calibration_records: list[dict[str, Any]]) -> "GroupSplitConformalSet":
         """Calibrate q_hat using hierarchical group-equal weights 1 / (G * n_g)."""
         grouped_rows: dict[str, list[tuple[int, dict[str, Any]]]] = defaultdict(list)
@@ -169,13 +271,8 @@ class GroupSplitConformalSet:
         self.n_calibration_groups = g_count
         self.group_sizes = {gid: len(rows) for gid, rows in sorted(grouped_rows.items())}
 
-        if g_count == 0:
-            self.q_hat = float("inf")
-            self.conservative_full_set = True
-            return self
-
-        tau = ((g_count + 1.0) * (1.0 - self.alpha)) / float(g_count)
-        if tau > 1.0 + 1e-12:
+        audit = self.power_audit()
+        if audit.degenerate_full_set:
             self.q_hat = float("inf")
             self.conservative_full_set = True
             return self
@@ -196,16 +293,7 @@ class GroupSplitConformalSet:
                 row_score = min(nc[t] for t in targets)
                 weighted_scores.append((float(row_score), row_weight))
 
-        weighted_scores.sort(key=lambda item: (item[0], item[1]))
-        cum_weight = 0.0
-        q_hat = weighted_scores[-1][0]
-        for score, weight in weighted_scores:
-            cum_weight += weight
-            if cum_weight >= tau - 1e-12:
-                q_hat = score
-                break
-
-        self.q_hat = float(q_hat)
+        self.q_hat = _weighted_quantile(weighted_scores, audit.tau)
         self.conservative_full_set = False
         return self
 

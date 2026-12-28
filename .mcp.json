@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "specialist-workshop": {
+      "command": "python3",
+      "args": ["-B", "-m", "workshop", "mcp"]
+    }
+  }
+}

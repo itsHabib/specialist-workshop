@@ -141,6 +141,17 @@ _V6_STRICT_FILES = (
     "experiments/verifier_lab/inspect_second_check.py",
     "experiments/verifier_lab/README.md",
     "tests/test_second_check_evidence.py",
+    ".mcp.json",
+    "workshop/problem_generalizer.py",
+    "workshop/next_step_advisor.py",
+    "workshop/mcp_server.py",
+    "src/specialist_workshop/advisor.py",
+    "skills/ask-workshop/SKILL.md",
+    "skills/ask-workshop/agents/openai.yaml",
+    "experiments/advisor_lab/__init__.py",
+    "experiments/advisor_lab/evaluate_advisor.py",
+    "experiments/advisor_lab/README.md",
+    "tests/test_lower_model_advisor_and_mcp.py",
 )
 
 _TEXT_SUFFIXES = {

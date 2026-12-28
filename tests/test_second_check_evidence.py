@@ -71,7 +71,7 @@ def test_package_exports_and_lazy_workshop_identity():
     expected_symbols = set(vd.__all__)
     assert len(expected_symbols) == 28
     assert set(sw_second_check.__all__) == expected_symbols
-    assert set(specialist_workshop.__all__) == expected_symbols
+    assert expected_symbols.issubset(set(specialist_workshop.__all__))
     assert set(src_second_check.__all__) == expected_symbols
     assert expected_symbols.issubset(set(workshop.__all__))
     assert workshop.__all__ == sorted(workshop.__all__)

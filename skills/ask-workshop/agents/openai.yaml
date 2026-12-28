@@ -1,0 +1,4 @@
+interface:
+  display_name: "Ask Specialist Workshop"
+  short_description: "3-call MCP & CLI autopilot: generalize messy problems, get one <400-token next step, and block regressions"
+  default_prompt: "Use $ask-workshop to map my raw records into a canonical decision archetype, diagnose the single highest-leverage next step, and verify changes with workshop_ratchet_compare."

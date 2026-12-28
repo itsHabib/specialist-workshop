@@ -1,4 +1,4 @@
-"""Unified flagship CLI for Specialist Workshop: posttrain, native-foundry, instrument-ui, lab-ui, xray, ceiling, compile, evaporate-demo, studio, grove."""
+"""Unified flagship CLI for Specialist Workshop: posttrain, native-foundry, instrument-ui, lab-ui, xray, ceiling, compile, evaporate-demo, studio, grove, advise, mcp."""
 
 from __future__ import annotations
 
@@ -562,6 +562,149 @@ def _cmd_instrument_ui(args: argparse.Namespace) -> int:
     raise ValueError(f"unknown instrument-ui subcommand: {action!r}")
 
 
+def _cmd_mcp(args: argparse.Namespace) -> int:
+    from workshop.mcp_server import run_mcp_self_test, serve_stdio
+
+    if args.self_test:
+        receipt = run_mcp_self_test()
+        print(json.dumps(receipt, indent=2, sort_keys=True))
+        return 0 if receipt["passed"] else 1
+    return serve_stdio()
+
+
+def _cmd_advise(args: argparse.Namespace) -> int:
+    from workshop.mcp_server import load_records_or_json_path
+    from workshop.next_step_advisor import (
+        check_second_verifier,
+        compile_advisor_edge_bundle,
+        prescribe_next_step,
+        ratchet_compare,
+    )
+    from workshop.problem_generalizer import build_demo_problem_intake, generalize_problem
+
+    action = args.advise_cmd
+    if action == "generalize":
+        if args.demo:
+            raw = build_demo_problem_intake()
+        elif args.input:
+            loaded = load_records_or_json_path(args.input)
+            raw = dict(loaded) if isinstance(loaded, dict) else {"sample_records": loaded}
+        else:
+            raise ValueError("advise generalize requires --input <file.json|jsonl> or --demo")
+        if args.fp_cost is not None or args.fn_cost is not None:
+            costs = dict(raw.get("mistake_costs") or {})
+            if args.fp_cost is not None:
+                costs["fp_cost"] = args.fp_cost
+            if args.fn_cost is not None:
+                costs["fn_cost"] = args.fn_cost
+            raw["mistake_costs"] = costs
+        if args.group_hint:
+            raw["group_hint"] = args.group_hint
+        if args.latency_budget_ms is not None:
+            raw["latency_budget_ms"] = args.latency_budget_ms
+        rep = generalize_problem(raw)
+        payload = rep.to_dict(include_records=args.full) if args.full else rep.compact_dict()
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(
+                json.dumps(rep.to_dict(include_records=True), indent=2, sort_keys=True) + "\n",
+                encoding="utf-8",
+            )
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "next-step":
+        if args.demo:
+            raw = build_demo_problem_intake()
+        elif args.input:
+            loaded = load_records_or_json_path(args.input)
+            raw = dict(loaded) if isinstance(loaded, dict) else {"sample_records": loaded}
+        else:
+            raise ValueError("advise next-step requires --input <file.json|jsonl> or --demo")
+        rx = prescribe_next_step(
+            raw,
+            fp_cost=args.fp_cost,
+            fn_cost=args.fn_cost,
+            solve_threshold=args.solve_threshold,
+            hard_slice=args.hard_slice or None,
+            latency_budget_ms=args.latency_budget_ms,
+            current_latency_ms=args.current_latency_ms,
+            ratchet_path=args.ratchet or None,
+        )
+        payload = rx.to_dict()
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "second-check":
+        loaded = load_records_or_json_path(args.input)
+        obs = loaded["observations"] if isinstance(loaded, dict) and "observations" in loaded else loaded
+        payload = check_second_verifier(
+            obs,
+            fp_fn_ratio=args.fp_fn_ratio,
+            latency_c1_ms=args.latency_c1_ms,
+            latency_c2_ms=args.latency_c2_ms,
+            proposed_mode=args.proposed_mode,
+        )
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0
+
+    if action == "ratchet":
+        before_rows = None
+        if args.before:
+            b_loaded = load_records_or_json_path(args.before)
+            before_rows = b_loaded["records"] if isinstance(b_loaded, dict) and "records" in b_loaded else b_loaded
+        a_loaded = load_records_or_json_path(args.after)
+        after_rows = a_loaded["records"] if isinstance(a_loaded, dict) and "records" in a_loaded else a_loaded
+        rep_r = ratchet_compare(
+            before_rows,
+            after_rows,
+            ratchet_path=args.ratchet or None,
+            fp_cost=args.fp_cost,
+            fn_cost=args.fn_cost,
+            solve_threshold=args.solve_threshold,
+            max_forgetting_rate=args.max_forgetting_rate,
+            retention_floor=args.retention_floor,
+            latency_budget_ms=args.latency_budget_ms,
+            before_latency_ms=args.before_latency_ms,
+            after_latency_ms=args.after_latency_ms,
+            candidate_label=args.label,
+        )
+        payload = rep_r.to_dict()
+        if args.out:
+            out_p = Path(args.out).resolve()
+            out_p.parent.mkdir(parents=True, exist_ok=True)
+            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if rep_r.verdict == "ACCEPT" else 2
+
+    if action == "compile-bundle":
+        spec_arg = load_records_or_json_path(args.input) if args.input else None
+        payload = compile_advisor_edge_bundle(
+            out_dir=args.out_dir,
+            bundle_kind=args.kind,
+            weights_path=args.input if (args.input and args.kind == "native_c_kernel" and Path(args.input).suffix == ".safetensors") else None,
+            weights_spec=spec_arg if (isinstance(spec_arg, dict) and args.kind == "native_c_kernel") else None,
+            instrument_spec=spec_arg if (isinstance(spec_arg, dict) and args.kind == "precommit_instrument") else None,
+            verified_policy_path=args.input if (args.input and args.kind == "proof_carrying_policy") else None,
+            ratchet_path=args.ratchet or None,
+            require_frontier_ready=args.require_ratcheted,
+            backend=args.backend,
+        )
+        print(json.dumps(payload, indent=2, sort_keys=True))
+        return 0 if payload.get("passed") else 2
+
+    raise ValueError(f"unknown advise subcommand: {action!r}")
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python3 -m workshop",
@@ -740,6 +883,73 @@ def build_parser() -> argparse.ArgumentParser:
     p_iu_rec.add_argument("--hmac-key", default="", help="Optional HMAC-SHA256 secret key")
     p_iu_rec.add_argument("--verify-receipt", default="", help="Path to existing receipt JSON to verify")
     p_iu_rec.add_argument("--out", default="", help="Optional output receipt JSON path")
+
+    p_mcp = sub.add_parser(
+        "mcp",
+        help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
+    )
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 5-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.set_defaults(func=_cmd_mcp)
+
+    p_adv = sub.add_parser(
+        "advise",
+        help="Lower-Model Problem Generalizer, <400-Token Next-Step Prescription Engine & Stateful Ratchet",
+    )
+    sub_adv = p_adv.add_subparsers(dest="advise_cmd", required=True)
+    p_adv.set_defaults(func=_cmd_advise)
+
+    p_adv_gen = sub_adv.add_parser("generalize", help="Map messy domain rows & costs to 1 of 7 canonical decision archetypes")
+    p_adv_gen.add_argument("--input", default="", help="JSON/JSONL intake or sample records path")
+    p_adv_gen.add_argument("--demo", action="store_true", help="Run on built-in synthetic service-credit intake")
+    p_adv_gen.add_argument("--fp-cost", type=float, default=None, help="False-positive cost weight")
+    p_adv_gen.add_argument("--fn-cost", type=float, default=None, help="False-negative cost weight")
+    p_adv_gen.add_argument("--group-hint", default="", help="Optional candidate group column name")
+    p_adv_gen.add_argument("--latency-budget-ms", type=float, default=None, help="Optional latency SLA in milliseconds")
+    p_adv_gen.add_argument("--full", action="store_true", help="Include all normalized records in stdout JSON")
+    p_adv_gen.add_argument("--out", default="", help="Optional path to save full normalized JSON report")
+
+    p_adv_ns = sub_adv.add_parser("next-step", help="Diagnose bottleneck and emit <400-token DO_THIS_NEXT + BLOCKED_TRAPS")
+    p_adv_ns.add_argument("--input", default="", help="JSON/JSONL problem intake or rollout/prediction rows")
+    p_adv_ns.add_argument("--demo", action="store_true", help="Run on built-in Brier-vs-asymmetric-cost trap")
+    p_adv_ns.add_argument("--fp-cost", type=float, default=None, help="False-positive cost weight")
+    p_adv_ns.add_argument("--fn-cost", type=float, default=None, help="False-negative cost weight")
+    p_adv_ns.add_argument("--solve-threshold", type=float, default=None, help="Optional solve loss threshold")
+    p_adv_ns.add_argument("--hard-slice", default="", help="Optional hard/shifted slice tag")
+    p_adv_ns.add_argument("--latency-budget-ms", type=float, default=None, help="Optional latency budget (ms)")
+    p_adv_ns.add_argument("--current-latency-ms", type=float, default=None, help="Observed current runtime latency (ms)")
+    p_adv_ns.add_argument("--ratchet", default="", help="Optional .workshop_ratchet.json path")
+    p_adv_ns.add_argument("--out", default="", help="Optional output JSON path")
+
+    p_adv_sc = sub_adv.add_parser("second-check", help="Check whether a proposed 2nd verifier adds independent evidence")
+    p_adv_sc.add_argument("--input", required=True, help="JSON/JSONL paired observations {y, c1, c2}")
+    p_adv_sc.add_argument("--fp-fn-ratio", type=float, default=1.0, help="Asymmetric FP/FN cost ratio")
+    p_adv_sc.add_argument("--latency-c1-ms", type=float, default=10.0, help="Primary check latency (ms)")
+    p_adv_sc.add_argument("--latency-c2-ms", type=float, default=10.0, help="Proposed second check latency (ms)")
+    p_adv_sc.add_argument("--proposed-mode", choices=("auto", "and_gate", "or_escalate"), default="auto")
+    p_adv_sc.add_argument("--out", default="", help="Optional output JSON path")
+
+    p_adv_rat = sub_adv.add_parser("ratchet", help="Compare before vs after across 5 anti-regression gates (exits 2 on revert)")
+    p_adv_rat.add_argument("--before", default="", help="Before predictions/losses JSON/JSONL (optional if --ratchet exists)")
+    p_adv_rat.add_argument("--after", required=True, help="Candidate after predictions/losses JSON/JSONL")
+    p_adv_rat.add_argument("--ratchet", default="", help="Optional stateful .workshop_ratchet.json path")
+    p_adv_rat.add_argument("--fp-cost", type=float, default=None, help="False-positive cost weight (reloads from ratchet if omitted)")
+    p_adv_rat.add_argument("--fn-cost", type=float, default=None, help="False-negative cost weight (reloads from ratchet if omitted)")
+    p_adv_rat.add_argument("--solve-threshold", type=float, default=None, help="Loss threshold counted as solved")
+    p_adv_rat.add_argument("--max-forgetting-rate", type=float, default=None, help="Max allowed forgetting rate")
+    p_adv_rat.add_argument("--retention-floor", type=float, default=None, help="Minimum retention of prior solved cases")
+    p_adv_rat.add_argument("--latency-budget-ms", type=float, default=None, help="Optional latency budget (ms)")
+    p_adv_rat.add_argument("--before-latency-ms", type=float, default=None, help="Optional baseline latency (ms)")
+    p_adv_rat.add_argument("--after-latency-ms", type=float, default=None, help="Optional candidate latency (ms)")
+    p_adv_rat.add_argument("--label", default="candidate", help="Candidate checkpoint label")
+    p_adv_rat.add_argument("--out", default="", help="Optional output JSON path")
+
+    p_adv_cb = sub_adv.add_parser("compile-bundle", help="Compile ratcheted specialist to C11/C99 native kernel or #FAF8F4 instrument")
+    p_adv_cb.add_argument("--kind", choices=("native_c_kernel", "precommit_instrument", "proof_carrying_policy"), default="native_c_kernel")
+    p_adv_cb.add_argument("--out-dir", required=True, help="Output directory")
+    p_adv_cb.add_argument("--input", default="", help="Optional weights (.safetensors/.json), instrument spec, or policy JSON")
+    p_adv_cb.add_argument("--ratchet", default="", help="Optional .workshop_ratchet.json path")
+    p_adv_cb.add_argument("--require-ratcheted", action="store_true", help="Block compile unless ratchet has >=1 accepted step")
+    p_adv_cb.add_argument("--backend", choices=("auto", "accelerate_c11", "portable_c99"), default="auto")
 
     return parser
 

@@ -2,6 +2,8 @@
 
 Start with one decision, a fixed example and a way to tell whether the answer is right. Give the agent one [skill](../README.md#give-an-agent-one-job), the input path and a stopping condition. Run from the checkout root in the [project environment](../README.md#quick-start).
 
+For smaller models (`3B–8B` open models or lightweight coding agents), mount the zero-dependency stdio MCP server via [`.mcp.json`](../.mcp.json) (`python3 -B -m workshop mcp`) and point the model at [`skills/ask-workshop/SKILL.md`](../skills/ask-workshop/SKILL.md). Instead of reading all skills at once, the model executes three compact calls (`workshop_generalize_problem -> workshop_diagnose_and_next_step -> workshop_ratchet_compare`), receiving `< 400`-token prescriptions and automatic `.workshop_ratchet.json` regression protection ([8-trap benchmark](../experiments/advisor_lab/README.md)).
+
 ## A first assignment
 
 > Read skills/transfer-coach/SKILL.md. Run `python3 -m experiments.transfer_lab try interval-start`. Predict both answers and quote the visible input that determined each. Run the same command with `--reveal`. Show which prediction failed, if any. Stop before changing code.

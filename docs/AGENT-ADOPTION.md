@@ -4,9 +4,58 @@ Start with one decision, a fixed example and a way to tell whether the answer is
 
 For smaller models (`3B–8B` open models or lightweight coding agents), mount the zero-dependency stdio MCP server via [`.mcp.json`](../.mcp.json) (`python3 -B -m workshop mcp`) and point the model at [`skills/ask-workshop/SKILL.md`](../skills/ask-workshop/SKILL.md). Instead of reading all skills at once, the model executes three compact calls (`workshop_generalize_problem -> workshop_diagnose_and_next_step -> workshop_ratchet_compare`), receiving `< 400`-token prescriptions and automatic `.workshop_ratchet.json` regression protection ([8-trap benchmark](../experiments/advisor_lab/README.md)).
 
+## Decide whether to train or merge in v2.5
+
+Before training a query planner, check that it receives valid choices and can recognize them. Then compare five policies on the same cases and keep only verified repairs. Before merging changes, count both new solutions and newly introduced errors.
+
+| Standard-library demo | MCP tool | What to inspect |
+|---|---|---|
+| `python3 -B -S -m workshop advise preflight --demo` | `workshop_readiness_preflight` | A valid plan exists for just 16% of menus. Exit 2. |
+| `python3 -B -S -m workshop advise five-way-bakeoff --demo` | `workshop_five_way_bakeoff` | Arm 5 beats blind search but lacks a reliable lead over guided search. |
+| `python3 -B -S -m workshop posttrain trace-ledger --demo` | `workshop_trace_ledger` | Inspect a repair, an impossible case, a quarantined regression and the interval for 17 wins in 20 cases. |
+| `python3 -B -S -m workshop advise integration-gate --demo` | `workshop_integration_gate` | At the default costs, 2 × 1 − 13 × 10 gives utility −128. Check the missing fixture and bisect the stack. Exit 2. |
+
+Run `python3 -B -S -m workshop mcp --self-test` to exercise all 13 tools. Replace `--demo` with `--input trial.json` or `--input trial.jsonl`. Use `--out report.json` to save a report. In MCP, send `{"demo":true}`, a `records` array or a `records_path`. Supply thresholds alongside the input.
+
+**Readiness.** Pass the three required rates directly or inside `metrics` or `intake`. Only the last two rates may be omitted and default to zero. This example meets all five limits.
+
+```json
+{"candidate_menu_oracle_coverage":0.85,"verifier_failure_recall":0.95,"verifier_false_veto_rate":0.02,"corrupted_feature_fraction":0.01,"known_missing_input_error_share":0.10}
+```
+
+Alternatively, supply one row per case with `menu_has_valid_candidate`, `true_failure`, `verifier_flagged_failure`, `feature_corrupted` and `missing_required_input` as booleans or 0/1. Include failures and successes. Recall and missing-input share use actual failures. False vetoes use successes. Repair input defects first, then the verifier, then menu coverage.
+
+**Five policies.** Supply at least two independent groups. For each `group_id` and optional `case_id`, send an `arms` object keyed by the names below or five rows with an `arm` field. Each result needs `solved` or a unit-interval `score`, integer `verifier_evals`, and `cycle_cost`, `action_count` and `context_switches` directly or in `cost_metrics`.
+
+1. `arm1_default_policy`
+2. `arm2_unlocked_domain`
+3. `arm3_blind_search`
+4. `arm4_specialist_guided_search`
+5. `arm5_heavy_llm_or_posttrain`
+
+The shared verifier cap defaults to 16 per case. Groups weigh equally. Costs are capped at 1.25, 1.5 and 1.5 times arm 1 respectively, or at the three absolute limits in `baseline_budgets`. A positive cost over zero has a null ratio. For approval, give `arm5_deploy_vram_gb` or a fitting `distilled_student_vram_gb` in a JSON object alongside `records`. The default budget is 8 GB. The lower 95% paired bootstrap bound over arm 4 must reach 0.02. With fewer than 40 draws, the interval spans the full range of possible group means. Use `--require-arm5-approval` for exit 2 on any other result. The arm 4 CPU latency and GPU memory values describe design targets.
+
+**Repair traces.** Send attempts in order with `group_id`, optional `case_id`, unique `attempt_id`, `state_hash`, `operator_kind`, `candidate_margins`, `verifier_ok`, `failure_code` and `cost_metrics`. Use an empty or null code on success. Supply `total_cost` or `cycle_cost` and optionally a `baseline_cost`. Only training rows enter the ledger when splits are present. Negative margins can certify impossibility only when every legal candidate is covered by sound constraints.
+
+```sh
+trial=$(mktemp -d)
+python3 -B -S -m workshop posttrain trace-ledger --demo --out-dir "$trial"
+python3 -B -S -m workshop posttrain trace-ledger --n-cases 20 --model-wins 17 --search-wins 15 --gbdt-wins 16
+```
+
+Review `ledger_summary.json`, `repair_pairs.jsonl`, `abstain_anchors.jsonl` and `quarantined_repairs.jsonl` separately. For a standalone MCP audit send the counts under `claim_audit` or directly. A claim needs both baselines, enough cases (100 by default) and a model Wilson interval strictly above both baseline intervals.
+
+**Integration.** Supply `pr_stack` in merge order and either `newly_solved` and `new_high_cost_errors`, or paired `before` and `after` arrays with `solved` and `high_cost_error`. Use matching `case_id` values to reorder rows. Alternatively send each pair under `case_deltas`. Each PR needs `pr_id` and `coverage_status`. For `PARTIAL` or `NOT_RUN`, supply a `synthetic_unit_fixture` string or an object with a path or test ID and `exercises_changed_branch: true`. Explicit false blocks coverage. In MCP, pass the stack and outcomes together as the tool arguments. This example gains one solution at no new cost.
+
+```json
+{"pr_stack":[{"pr_id":"q1","coverage_status":"FULL"}],"case_deltas":[{"case_id":"a","before":{"solved":false,"high_cost_error":false},"after":{"solved":true,"high_cost_error":false}}]}
+```
+
+For negative utility, test the midpoint prefix and follow one branch of `bisect_plan`, assuming a known good base and one transition to failure. The report recommends an action and never merges changes.
+
 ## Compare plans and audit training data
 
-When two plans both pass verification, ask whether the cheaper choice remains reliable across independent groups. Use synthetic inputs first. Run `python3 -B -S -m workshop mcp --self-test` to exercise all nine tools. Each new tool accepts `{"demo": true}` or your own `records` array or `records_path` in JSON or JSONL.
+When two plans both pass verification, ask whether the cheaper choice remains reliable across independent groups. Use synthetic inputs first. Each tool below accepts `{"demo": true}` or your own `records` array or `records_path` in JSON or JSONL.
 
 | CLI demo after `python3 -m workshop` | MCP tool | Decision |
 |---|---|---|

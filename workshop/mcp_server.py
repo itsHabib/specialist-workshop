@@ -8,11 +8,13 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import io
 import json
+import math
 from pathlib import Path
 import sys
 import tempfile
 from typing import Any, BinaryIO
 
+from workshop.readiness_preflight import _METRICS, _THRESHOLDS
 from workshop.next_step_advisor import (
     MAX_PRESCRIPTION_TOKENS,
     check_second_verifier,
@@ -47,6 +49,10 @@ TOOL_UTILITY_GATE = "workshop_utility_gate"
 TOOL_CONFORMAL_POWER_AND_ABSTAIN = "workshop_conformal_power_and_abstain"
 TOOL_BALANCE_SFT_MIX = "workshop_balance_sft_mix"
 TOOL_VERIFIER_GAP = "workshop_verifier_gap"
+TOOL_READINESS_PREFLIGHT = "workshop_readiness_preflight"
+TOOL_FIVE_WAY_BAKEOFF = "workshop_five_way_bakeoff"
+TOOL_TRACE_LEDGER = "workshop_trace_ledger"
+TOOL_INTEGRATION_GATE = "workshop_integration_gate"
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_GENERALIZE_PROBLEM,
@@ -58,6 +64,10 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_CONFORMAL_POWER_AND_ABSTAIN,
     TOOL_BALANCE_SFT_MIX,
     TOOL_VERIFIER_GAP,
+    TOOL_READINESS_PREFLIGHT,
+    TOOL_FIVE_WAY_BAKEOFF,
+    TOOL_TRACE_LEDGER,
+    TOOL_INTEGRATION_GATE,
 )
 
 _ROWS = {"type": "array", "items": {"type": "object"}}
@@ -65,6 +75,29 @@ _RECORD_INPUT = {
     "records": _ROWS,
     "records_path": {"type": "string", "description": "JSON or JSONL path."},
     "demo": {"type": "boolean"},
+}
+
+_RATE = {"type": "number", "minimum": 0, "maximum": 1}
+_NONNEGATIVE = {"type": "number", "minimum": 0}
+_COUNT = {"type": "integer", "minimum": 0}
+_CLAIM_FIELDS = {
+    "n_cases": {"type": "integer", "minimum": 1},
+    "model_wins": _COUNT, "search_wins": _COUNT, "gbdt_wins": _COUNT,
+    "min_cases": {"type": "integer", "minimum": 1},
+    "z": {"type": "number", "exclusiveMinimum": 0},
+}
+_BAKEOFF_FIELDS = {
+    "max_verifier_evals": _COUNT,
+    "min_lift": _RATE,
+    "max_deploy_vram_gb": _NONNEGATIVE,
+    "arm5_deploy_vram_gb": _NONNEGATIVE,
+    "distilled_student_vram_gb": _NONNEGATIVE,
+    "max_cycle_cost_ratio": _NONNEGATIVE,
+    "max_action_count_ratio": _NONNEGATIVE,
+    "max_context_switches_ratio": _NONNEGATIVE,
+    "baseline_budgets": {"type": "object"},
+    "bootstrap_rounds": {"type": "integer", "minimum": 1},
+    "seed": {"type": "integer"},
 }
 
 MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
@@ -258,6 +291,47 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             "properties": {**_RECORD_INPUT, "max_witnesses": {"type": "integer", "minimum": 0}},
         },
     },
+    {
+        "name": TOOL_READINESS_PREFLIGHT,
+        "description": "Check input integrity, verifier recall, false vetoes and candidate coverage before training. Return every block in repair order.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT, "metrics": {"type": "object"}, "intake": {"type": "object"},
+                **dict.fromkeys((*_METRICS, *_THRESHOLDS), _RATE),
+            },
+        },
+    },
+    {
+        "name": TOOL_FIVE_WAY_BAKEOFF,
+        "description": "Compare five search policies on paired groups under one verifier budget, plan cost limits and a deployment memory cap.",
+        "inputSchema": {"type": "object", "properties": {**_RECORD_INPUT, **_BAKEOFF_FIELDS}},
+    },
+    {
+        "name": TOOL_TRACE_LEDGER,
+        "description": "Pair failures with verified repairs, isolate regressions, record impossible cases and audit model wins against search and tree baselines.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT, "max_repair_cost_ratio": _NONNEGATIVE,
+                "claim_audit": {"type": "object", "properties": _CLAIM_FIELDS},
+                **_CLAIM_FIELDS,
+            },
+        },
+    },
+    {
+        "name": TOOL_INTEGRATION_GATE,
+        "description": "Compare new solutions with costly errors, check changed branch coverage and plan bisection of a regressing PR stack.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT, "pr_stack": _ROWS, "case_deltas": _ROWS, "before": _ROWS, "after": _ROWS,
+                "newly_solved": _COUNT, "new_high_cost_errors": _COUNT,
+                "fp_cost": _NONNEGATIVE, "fn_cost": _NONNEGATIVE,
+                "payload": {"type": "object"},
+            },
+        },
+    },
 )
 
 
@@ -277,6 +351,13 @@ def _reject_non_finite_json(constant: str) -> Any:
     raise ValueError(f"Non-finite JSON constant {constant!r} is forbidden")
 
 
+def _parse_json_float(token: str) -> float:
+    value = float(token)
+    if not math.isfinite(value):
+        _reject_non_finite_json(token)
+    return value
+
+
 def load_records_or_json_path(path_str: str) -> Any:
     """Load either a JSON document or a JSONL record list from disk."""
     path = Path(path_str).resolve()
@@ -287,15 +368,15 @@ def load_records_or_json_path(path_str: str) -> Any:
         raise ValueError(f"Input file is empty: {path}")
     if path.suffix.lower() == ".jsonl":
         return [
-            json.loads(ln, parse_constant=_reject_non_finite_json)
+            json.loads(ln, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
             for ln in text.splitlines()
             if ln.strip()
         ]
     try:
-        return json.loads(text, parse_constant=_reject_non_finite_json)
+        return json.loads(text, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
     except json.JSONDecodeError:
         return [
-            json.loads(ln, parse_constant=_reject_non_finite_json)
+            json.loads(ln, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
             for ln in text.splitlines()
             if ln.strip()
         ]
@@ -376,6 +457,124 @@ def _power_and_abstain(args: dict[str, Any]) -> dict[str, Any]:
     if groups & _group_ids(evaluation):
         raise ValueError("Use disjoint calibration and evaluation groups")
     return sink.evaluate(evaluation).to_dict()
+
+
+def _diagnostic_input(args: dict[str, Any], demo: Any) -> dict[str, Any]:
+    """Read a document or rows once. Explicit thresholds override file settings."""
+    use_demo = args.pop("demo", False)
+    if type(use_demo) is not bool:
+        raise ValueError("demo must be a boolean")
+    if use_demo + ("records_path" in args) + ("records" in args) > 1:
+        raise ValueError("Choose one of demo, records_path or records")
+    if use_demo:
+        data = demo()
+    elif "records_path" in args:
+        path = args.pop("records_path")
+        if not isinstance(path, str) or not path.strip():
+            raise ValueError("records_path must be a nonempty path")
+        data = load_records_or_json_path(path)
+    else:
+        return args
+    # A single JSONL line may itself be a summary or a full trial document.
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        if data[0].keys() & {"records", "metrics", "intake", "claim_audit", "n_cases", "pr_stack", *_METRICS}:
+            data = data[0]
+    if isinstance(data, list):
+        data = {"records": data}
+    elif not isinstance(data, dict):
+        raise ValueError("Expected a JSON object or array of records")
+    elif ("group_id" in data or "menu_has_valid_candidate" in data) and "records" not in data:
+        data = {"records": [data]}
+    evidence = {*_METRICS, "pr_stack", "case_deltas", "newly_solved", "new_high_cost_errors", "before", "after"}
+    if data.keys() & args.keys() & evidence:
+        raise ValueError("Provide observations inline or by file or demo, only once")
+    if args.keys() & {"claim_audit", "n_cases", "model_wins", "search_wins", "gbdt_wins"}:
+        # Never combine observed wins from two different trials.
+        for key in ("claim_audit", "n_cases", "model_wins", "search_wins", "gbdt_wins"):
+            data.pop(key, None)
+    return {**data, **args}
+
+
+def _ledger_result(args: dict[str, Any], out_dir: str | None) -> dict[str, Any]:
+    from workshop.trace_ledger import (
+        audit_repair_claim, build_demo_trace_ledger_payload, compile_trace_ledger, write_trace_ledger_outputs,
+    )
+
+    data = _diagnostic_input(args, build_demo_trace_ledger_payload)
+    audit = None
+    if "claim_audit" in data or _CLAIM_FIELDS.keys() & data.keys():
+        claim = data.get("claim_audit", {})
+        if not isinstance(claim, Mapping) or claim.keys() - _CLAIM_FIELDS.keys():
+            raise ValueError("claim_audit must be an object with valid audit fields")
+        direct = {key: data[key] for key in _CLAIM_FIELDS if key in data}
+        # A new trial must supply its own wins, never inherit the demo baselines.
+        if direct.keys() & {"n_cases", "model_wins", "search_wins", "gbdt_wins"}:
+            claim = {}
+        claim = {**claim, **direct}
+        if "n_cases" not in claim or "model_wins" not in claim:
+            raise ValueError("claim_audit requires n_cases and model_wins")
+        audit = audit_repair_claim(**claim).to_dict()
+
+    result = {}
+    if "records" in data:
+        report = compile_trace_ledger(
+            data["records"], max_repair_cost_ratio=data.get("max_repair_cost_ratio", 1.25),
+        )
+        result = report.to_dict()
+        if out_dir:
+            write_trace_ledger_outputs(report, out_dir, claim_audit=audit)
+    elif audit is None or out_dir or "max_repair_cost_ratio" in data:
+        raise ValueError("Provide trace records for compilation or a standalone claim audit")
+    if audit is not None:
+        result["claim_audit"] = audit
+    return result
+
+
+def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = None) -> dict[str, Any]:
+    """Share the CLI and MCP input formats. Only the CLI supplies an output directory."""
+    if tool == TOOL_READINESS_PREFLIGHT:
+        from workshop.readiness_preflight import build_demo_readiness_preflight_intake, evaluate_readiness_preflight
+
+        data = _diagnostic_input(args, build_demo_readiness_preflight_intake)
+        options = {key: data.pop(key) for key in _THRESHOLDS if key in data}
+        sources = [key for key in ("records", "intake", "metrics") if key in data]
+        if len(sources) + bool(data.keys() & set(_METRICS)) != 1:
+            raise ValueError("Provide one of metrics, intake, diagnostic records or direct metric fields")
+        observations = data[sources[0]] if sources else data
+        if sources and sources[0] != "records" and not isinstance(observations, Mapping):
+            raise ValueError("metrics or intake must be an object")
+        return evaluate_readiness_preflight(observations, **options).to_dict()
+
+    if tool == TOOL_FIVE_WAY_BAKEOFF:
+        from workshop.five_way_bakeoff import build_demo_five_way_bakeoff_payload, evaluate_five_way_bakeoff
+
+        data = _diagnostic_input(args, build_demo_five_way_bakeoff_payload)
+        if "records" not in data:
+            raise ValueError("Provide records, records_path or demo")
+        options = {key: data[key] for key in _BAKEOFF_FIELDS if key in data}
+        return evaluate_five_way_bakeoff(data["records"], **options).to_dict()
+
+    if tool == TOOL_TRACE_LEDGER:
+        return _ledger_result(args, out_dir)
+
+    if tool == TOOL_INTEGRATION_GATE:
+        from workshop.integration_gate import _payload, build_demo_integration_gate_payload, evaluate_integration_gate
+
+        data = _diagnostic_input(args, build_demo_integration_gate_payload)
+        options = {key: data.pop(key) for key in ("fp_cost", "fn_cost") if key in data}
+        for key in ("records", "payload"):
+            if key in data:
+                if len(data) != 1:
+                    raise ValueError("Provide a single integration payload")
+                data = data[key]
+                break
+        manifest = _payload(data)
+        for key in ("fp_cost", "fn_cost"):
+            if key in manifest:
+                options.setdefault(key, manifest[key])
+        return evaluate_integration_gate(manifest, **options).to_dict()
+
+    raise ValueError(f"Unknown diagnostic {tool!r}")
 
 
 def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[str, Any]:
@@ -538,6 +737,9 @@ class WorkshopMCPServer:
                 _tool_rows(args, build_demo_verifier_alignment_records),
                 max_witnesses=args.get("max_witnesses", 5),
             ).to_dict()
+
+        if tool_name in (TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE):
+            return _run_diagnostic(tool_name, args)
 
         raise KeyError(f"Unknown tool: {tool_name!r}")
 
@@ -730,7 +932,7 @@ def serve_stdio(
 
         try:
             decoded = body.decode("utf-8")
-            parsed = json.loads(decoded, parse_constant=_reject_non_finite_json)
+            parsed = json.loads(decoded, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
         except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
             _write_response(
                 out_stream,
@@ -870,6 +1072,7 @@ def run_mcp_self_test() -> dict[str, Any]:
 
         for request_id, tool in enumerate((
             TOOL_UTILITY_GATE, TOOL_CONFORMAL_POWER_AND_ABSTAIN, TOOL_BALANCE_SFT_MIX, TOOL_VERIFIER_GAP,
+            TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
         ), start=9):
             requests.append({
                 "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
@@ -893,8 +1096,9 @@ def run_mcp_self_test() -> dict[str, Any]:
         bundle_res = by_id[8]["result"]["structuredContent"]
 
         utility, abstain, mix, gap = [by_id[i]["result"]["structuredContent"] for i in range(9, 13)]
+        readiness, bakeoff, ledger, integration = [by_id[i]["result"]["structuredContent"] for i in range(13, 17)]
         passed = (
-            len(lines) == 12  # notification emitted zero response frames
+            len(lines) == 16  # notification emitted zero response frames
             and tuple(tools_listed) == ALL_MCP_TOOL_NAMES
             and gen_res["archetype"] == "ASYMMETRIC_BINARY_DECISION"
             and diag_res["diagnosed_bottleneck"] == "BRIER_VS_COST_MISMATCH"
@@ -909,6 +1113,14 @@ def run_mcp_self_test() -> dict[str, Any]:
             and abstain.get("group_equal_false_abstain_rate", 1) <= 0.05
             and mix.get("diagnosis") == "TIER0_GRADIENT_DILUTION"
             and gap.get("verdict") == "CRITICAL_PHYSICAL_BLINDSPOT"
+            and readiness.get("verdict") == "BLOCK_MENU_STARVATION"
+            and bakeoff.get("verdict") == "KEEP_ARM4_SPECIALIST_GUIDED_SEARCH"
+            and bool(ledger.get("repair_pairs"))
+            and bool(ledger.get("abstain_anchors"))
+            and bool(ledger.get("quarantined_repairs"))
+            and ledger.get("claim_audit", {}).get("verdict") == "UNDERPOWERED_EVAL_SLICE"
+            and integration.get("verdict") == "BLOCK_MERGE_AND_BISECT_PR_STACK"
+            and integration.get("net_utility") == -128 and bool(integration.get("unverified_prs"))
         )
         return {
             "passed": passed,
@@ -925,6 +1137,10 @@ def run_mcp_self_test() -> dict[str, Any]:
             "unsolvable_recall": abstain.get("unsolvable_recall"),
             "mix_diagnosis": mix.get("diagnosis"),
             "verifier_verdict": gap.get("verdict"),
+            "readiness_verdict": readiness.get("verdict"),
+            "bakeoff_verdict": bakeoff.get("verdict"),
+            "repair_claim_verdict": ledger.get("claim_audit", {}).get("verdict"),
+            "integration_verdict": integration.get("verdict"),
         }
 
 

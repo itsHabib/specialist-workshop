@@ -253,6 +253,29 @@ def _load_rows(path: str) -> list[dict[str, Any]]:
     return _record_rows(load_records_or_json_path(path))
 
 
+def _cmd_diagnostic(args: argparse.Namespace) -> int:
+    from workshop.mcp_server import _run_diagnostic
+
+    controls = {"func", "subcmd", "advise_cmd", "posttrain_cmd", "out", "out_dir", "require_arm5_approval"}
+    options = {k: v for k, v in vars(args).items() if k not in controls and v is not None}
+    action = getattr(args, "advise_cmd", None) or args.posttrain_cmd
+    tool = "workshop_readiness_preflight" if action == "preflight" else "workshop_" + action.replace("-", "_")
+    try:
+        report = _run_diagnostic(tool, options, out_dir=getattr(args, "out_dir", None))
+        _emit_report(report, args.out)
+    except (ValueError, OSError) as exc:
+        print(f"{action}: {exc}", file=sys.stderr)
+        return 2
+
+    if action == "preflight" and not report["go_for_training"]:
+        return 2
+    if action == "integration-gate" and not report["allow_merge"]:
+        return 2
+    if action == "five-way-bakeoff" and args.require_arm5_approval and report["verdict"] != "APPROVE_STEP4_POSTTRAIN":
+        return 2
+    return 0
+
+
 def _cmd_power(args: argparse.Namespace) -> int:
     from workshop.conformal import conformal_group_power_audit
     from workshop.mcp_server import _group_ids
@@ -977,7 +1000,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
     )
-    p_mcp.add_argument("--self-test", action="store_true", help="Run full 9-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 13-tool JSON-RPC 2.0 stdio loopback self-test")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_adv = sub.add_parser(
@@ -1078,6 +1101,45 @@ def build_parser() -> argparse.ArgumentParser:
     p_utility.add_argument("--min-cost-saving", type=float, default=0.0)
     p_utility.add_argument("--bootstrap-rounds", type=int, default=2000)
     p_utility.add_argument("--seed", type=int, default=17)
+
+    from workshop.readiness_preflight import _METRICS, _THRESHOLDS
+
+    readiness = sub_adv.add_parser("preflight", help="Check inputs, verifier quality and candidate coverage")
+    bakeoff = sub_adv.add_parser("five-way-bakeoff", help="Compare five policies under one verification budget")
+    integration = sub_adv.add_parser("integration-gate", help="Check utility and PR coverage before merging")
+    ledger = sub_pt.add_parser("trace-ledger", help="Extract verified repairs and audit small-sample claims")
+    for command in (readiness, bakeoff, integration, ledger):
+        source = command.add_mutually_exclusive_group(required=command in (bakeoff, integration))
+        source.add_argument("--input", dest="records_path", metavar="PATH", help="JSON document or JSONL observations")
+        source.add_argument("--demo", action="store_true", help="Run on synthetic data")
+        command.add_argument("--out", help="Save the printed JSON report")
+        command.set_defaults(func=_cmd_diagnostic)
+
+    for name in (*_METRICS, *_THRESHOLDS):
+        readiness.add_argument("--" + name.replace("_", "-"), type=float, metavar="RATE")
+
+    bakeoff.add_argument("--max-verifier-evals", type=int, help="Per-case cap for every arm")
+    bakeoff.add_argument("--min-lift", type=float, help="Required lower confidence bound (default 0.02)")
+    bakeoff.add_argument("--max-deploy-vram-gb", type=float, help="Deployment limit (default 8)")
+    bakeoff.add_argument("--arm5-deploy-vram-gb", type=float)
+    bakeoff.add_argument("--distilled-student-vram-gb", type=float)
+    bakeoff.add_argument("--max-cycle-cost-ratio", type=float, help="Default 1.25")
+    bakeoff.add_argument("--max-action-count-ratio", type=float, help="Default 1.5")
+    bakeoff.add_argument("--max-context-switches-ratio", type=float, help="Default 1.5")
+    bakeoff.add_argument("--bootstrap-rounds", type=int, help="Default 2000")
+    bakeoff.add_argument("--seed", type=int, help="Default 17")
+    bakeoff.add_argument("--require-arm5-approval", action="store_true", help="Exit 2 unless arm 5 wins")
+
+    integration.add_argument("--fp-cost", type=float, help="Cost per new high-cost error (default 10)")
+    integration.add_argument("--fn-cost", type=float, help="Value per new solution (default 1)")
+
+    ledger.add_argument("--out-dir", help="Write pairs, abstentions, quarantined repairs and ledger summary")
+    ledger.add_argument("--max-repair-cost-ratio", type=float, help="Default 1.25")
+    ledger.add_argument("--n-cases", type=int)
+    ledger.add_argument("--model-wins", type=int)
+    ledger.add_argument("--search-wins", type=int)
+    ledger.add_argument("--gbdt-wins", type=int)
+    ledger.add_argument("--min-cases", type=int, help="Minimum trial size (default 100)")
 
     return parser
 

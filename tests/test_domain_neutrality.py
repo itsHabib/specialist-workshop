@@ -160,6 +160,11 @@ _V6_STRICT_FILES = (
     "skills/invariant-cascade-bakeoff/scripts/bakeoff_gate.py",
     "docs/AGENT-ADOPTION.md",
     "tests/test_workshop_v24_gates_abstain_mix_alignment.py",
+    "workshop/readiness_preflight.py",
+    "workshop/five_way_bakeoff.py",
+    "workshop/trace_ledger.py",
+    "workshop/integration_gate.py",
+    "tests/test_workshop_v25_readiness_bakeoff_ledger_integration.py",
 )
 
 _TEXT_SUFFIXES = {

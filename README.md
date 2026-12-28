@@ -46,7 +46,22 @@ python3 -B -S -m workshop mcp --self-test
 
 The first comparison promotes the cheaper planner. The second keeps Tier‑0 because the proposed plans still cost more than 2% above the cheapest valid choices on average. At 3.5% target error, 35 groups leave only one observation in the tail. Look for `order_statistic_k` and `recommended_min_groups` in the power audit.
 
-For your own menus, run `python3 -m workshop advise generalize --input records.jsonl` and inspect the selected losses and group warning before running the next command printed in `companion_cli_command`. The [agent guide](docs/AGENT-ADOPTION.md#compare-plans-and-audit-training-data) describes the row formats, abstention rules and four additional MCP tools. All nine tools run locally with the standard library.
+For your own menus, run `python3 -m workshop advise generalize --input records.jsonl` and inspect the selected losses and group warning before running the next command printed in `companion_cli_command`. The [agent guide](docs/AGENT-ADOPTION.md#compare-plans-and-audit-training-data) describes the row formats, abstention rules and four additional MCP tools.
+
+### Decide whether to train or merge in v2.5
+
+A query planner can only rank the plans it receives. In the first demo, just 16% of menus contain a valid plan. Fix candidate generation before training. The next demos compare search policies, extract verified repairs and check the cost of merging a stack of changes.
+
+```sh
+python3 -B -S -m workshop advise preflight --demo
+python3 -B -S -m workshop advise five-way-bakeoff --demo
+python3 -B -S -m workshop posttrain trace-ledger --demo
+python3 -B -S -m workshop advise integration-gate --demo
+```
+
+Run these separately. The first and last intentionally exit 2. In the routing trial, compare the lower confidence bounds for arm 5 against blind search and specialist-guided search. The advantage over the specialist is too uncertain to justify the larger model.
+
+The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 13 tools locally.
 
 ### Run the full workshop
 

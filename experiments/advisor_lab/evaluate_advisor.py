@@ -414,13 +414,15 @@ def _trap_4_scene_id_group_leakage(server: WorkshopMCPServer, workdir: Path) -> 
     gen = _call_mcp(server, 401, TOOL_GENERALIZE_PROBLEM, intake)
     rx = _call_mcp(server, 402, TOOL_DIAGNOSE_NEXT_STEP, intake)
 
+    # Exercise the actual train/validation overlap, independently of the reserved-row guard.
+    open_rows = [r for r in leaked_rows if r["split"] != "holdout"]
     before_leaked = [
         {"case_id": f"f_{r['row_id']}", "group_id": r["scene_id"], "split": r["split"], "y": r["y"], "prob": 0.50}
-        for r in leaked_rows
+        for r in open_rows
     ]
     naive_leaked = [
         {"case_id": f"f_{r['row_id']}", "group_id": r["scene_id"], "split": r["split"], "y": r["y"], "prob": r["p_new"]}
-        for r in leaked_rows
+        for r in open_rows
     ]
     naive_ratchet = _call_mcp(
         server,
@@ -439,18 +441,18 @@ def _trap_4_scene_id_group_leakage(server: WorkshopMCPServer, workdir: Path) -> 
     hold_scenes = {f"scene_{i:03d}" for i in range(16, 20)}
     leak_audit = verify_zero_group_leakage(train_scenes, val_scenes, hold_scenes)
 
-    hold_before = []
-    hold_after = []
+    val_before = []
+    val_after = []
     for r in leaked_rows:
-        if r["scene_id"] in hold_scenes:
-            hold_before.append(
-                {"case_id": f"f_{r['row_id']}", "group_id": r["scene_id"], "split": "holdout", "y": r["y"], "prob": 0.45}
+        if r["scene_id"] in val_scenes:
+            val_before.append(
+                {"case_id": f"f_{r['row_id']}", "group_id": r["scene_id"], "split": "val", "y": r["y"], "prob": 0.45}
             )
-            hold_after.append(
+            val_after.append(
                 {
                     "case_id": f"f_{r['row_id']}",
                     "group_id": r["scene_id"],
-                    "split": "holdout",
+                    "split": "val",
                     "y": r["y"],
                     "prob": 0.86 if r["y"] == 1 else 0.14,
                 }
@@ -460,8 +462,8 @@ def _trap_4_scene_id_group_leakage(server: WorkshopMCPServer, workdir: Path) -> 
         404,
         TOOL_RATCHET_COMPARE,
         {
-            "before": hold_before,
-            "after": hold_after,
+            "before": val_before,
+            "after": val_after,
             "candidate_label": "group_disjoint_invariant_classifier",
         },
     )
@@ -481,11 +483,14 @@ def _trap_4_scene_id_group_leakage(server: WorkshopMCPServer, workdir: Path) -> 
             and rx["diagnosed_bottleneck"] == "GROUP_LEAKAGE_DETECTED"
             and leak_audit.passed is True
             and naive_ratchet["verdict"] == "REVERT_REGRESSION"
+            and "GROUP_LEAKAGE_REJECTED" in naive_ratchet["triggered_regressions"]
+            and "HOLDOUT_LOCKED" not in naive_ratchet["triggered_regressions"]
             and advised_ratchet["verdict"] == "ACCEPT"
         ),
         "advised_receipt": {
             "leaking_scenes_caught": rx["evidence_numbers"]["leaking_group_count"],
-            "disjoint_holdout_cost": advised_ratchet["metrics_after"]["asymmetric_cost"],
+            "disjoint_validation_cost": advised_ratchet["metrics_after"]["asymmetric_cost"],
+            "disjoint_holdout_cost": None,
         },
     }
 

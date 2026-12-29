@@ -662,3 +662,25 @@ def test_restricted_curriculum_output_cannot_replace_its_source_or_write_blocked
     assert report["count"] == 1
     assert sorted(p.name for p in dest.iterdir()) == ["curriculum_summary.json", "sft_anchors.jsonl"]
     assert json.loads((dest / "curriculum_summary.json").read_text())["dataset_sha256"] == digest
+
+
+def test_advisor_leakage_benchmark_compares_validation_groups_only(tmp_path):
+    from experiments.advisor_lab.evaluate_advisor import _trap_4_scene_id_group_leakage
+
+    comparisons = []
+
+    class RecordingServer(WorkshopMCPServer):
+        def dispatch_tool(self, tool_name, arguments):
+            if tool_name == "workshop_ratchet_compare":
+                comparisons.append(arguments)
+            return super().dispatch_tool(tool_name, arguments)
+
+    trap = _trap_4_scene_id_group_leakage(RecordingServer(), tmp_path)
+    leaked, corrected = comparisons
+    for key in ("before", "after"):
+        assert {r["split"] for r in leaked[key]} == {"train", "val"}
+        assert {r["split"] for r in corrected[key]} == {"val"}
+        assert {r["group_id"] for r in corrected[key]} == {f"scene_{i:03d}" for i in range(12, 16)}
+    assert trap["naive_failure"] == "GROUP_LEAKAGE_REJECTED" and trap["advised_passed"]
+    assert trap["advised_receipt"]["disjoint_holdout_cost"] is None
+    assert trap["advised_receipt"]["disjoint_validation_cost"] is not None

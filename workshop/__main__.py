@@ -1,4 +1,4 @@
-"""Unified flagship CLI for Specialist Workshop: posttrain, native-foundry, instrument-ui, lab-ui, xray, ceiling, compile, evaporate-demo, studio, grove, advise, mcp."""
+"""Specialist Workshop command line. Start with guide for one checked next step."""
 
 from __future__ import annotations
 
@@ -8,6 +8,9 @@ import json
 from pathlib import Path
 import sys
 from typing import Any, Callable
+
+from workshop._platform import atomic_json, atomic_writer, command as render_command, require_distinct_output, safe_stdio
+from workshop.dataset_scope import DatasetScope, ScopeMismatchError, read_dataset
 
 
 def _load_python_callable(spec: str) -> tuple[Callable[..., Any], str]:
@@ -64,7 +67,8 @@ def _cmd_xray(args: argparse.Namespace) -> int:
             print(json.dumps(payload, indent=2, sort_keys=True))
             return 1
         out_p.parent.mkdir(parents=True, exist_ok=True)
-        out_p.write_text(report.verified_policy.to_json() + "\n", encoding="utf-8")
+        with atomic_writer(out_p) as stream:
+            stream.write(report.verified_policy.to_json() + "\n")
         payload["saved_repaired_policy"] = str(out_p)
     print(json.dumps(payload, indent=2, sort_keys=True))
     return 0
@@ -241,9 +245,7 @@ def _read_jsonl(path_str: str) -> list[dict[str, Any]]:
 def _emit_report(payload: dict[str, Any], out: str | None) -> None:
     text = json.dumps(payload, indent=2, sort_keys=True, allow_nan=False)
     if out:
-        dest = Path(out)
-        dest.parent.mkdir(parents=True, exist_ok=True)
-        dest.write_text(text + "\n", encoding="utf-8")
+        atomic_json(out, payload)
     print(text)
 
 
@@ -263,6 +265,8 @@ def _cmd_diagnostic(args: argparse.Namespace) -> int:
     try:
         report = _run_diagnostic(tool, options, out_dir=getattr(args, "out_dir", None))
         _emit_report(report, args.out)
+    except ScopeMismatchError:
+        raise
     except (ValueError, OSError) as exc:
         print(f"{action}: {exc}", file=sys.stderr)
         return 2
@@ -310,12 +314,10 @@ def _cmd_mix(args: argparse.Namespace) -> int:
     if args.out_dir:
         dest = Path(args.out_dir)
         dest.mkdir(parents=True, exist_ok=True)
-        with (dest / "balanced_sft_mix.jsonl").open("w", encoding="utf-8") as stream:
+        with atomic_writer(dest / "balanced_sft_mix.jsonl") as stream:
             for row in report.balanced_records:
                 stream.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
-        (dest / "mix_summary.json").write_text(
-            json.dumps(summary, indent=2, sort_keys=True, allow_nan=False) + "\n", encoding="utf-8"
-        )
+        atomic_json(dest / "mix_summary.json", summary)
     _emit_report(summary, args.out)
     return 0
 
@@ -352,19 +354,19 @@ def _cmd_posttrain(args: argparse.Namespace) -> int:
     )
 
     action = args.posttrain_cmd
-    if action == "diagnose":
-        from workshop.mcp_server import _record_rows, load_records_or_json_path
-        from workshop.problem_generalizer import project_rollout_records
+    if action in {"diagnose", "curriculum"}:
+        from workshop.problem_generalizer import project_rollout_dataset
 
-        data = load_records_or_json_path(args.records)
-        hints = {}
-        if isinstance(data, dict) and ("records" in data or "sample_records" in data):
-            for field in ("candidate_field", "baseline_field", "id_field", "group_hint", "slice_field"):
-                if data.get(field) is not None:
-                    hints[field] = data[field]
-        if args.group_hint:
-            hints["group_hint"] = args.group_hint
-        rows = project_rollout_records(_record_rows(data), **hints)
+        source, raw, hints = read_dataset(args.records, args.scope)
+        if args.expect_sha256:
+            DatasetScope(source.scope, args.expect_sha256).require_same(source, measured=True)
+        if source.scope == "holdout_eval":
+            raise ValueError("Reserved evaluation data cannot drive post-training decisions")
+        rows = project_rollout_dataset(
+            raw, hints, args.group_hint, training_only=action == "curriculum", solve_threshold=args.solve_threshold,
+        )
+
+    if action == "diagnose":
         ks = tuple(int(x.strip()) for x in args.k_values.split(",") if x.strip())
         diag = diagnose_posttrain_bottleneck(
             rows,
@@ -374,16 +376,11 @@ def _cmd_posttrain(args: argparse.Namespace) -> int:
             empirical_coverage=args.empirical_coverage,
             target_coverage=args.target_coverage,
         )
-        payload = diag.to_dict()
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        payload = {**diag.to_dict(), **source.to_dict()}
+        _emit_report(payload, args.out)
         return 0
 
     if action == "curriculum":
-        rows = _read_jsonl(args.records)
         slices: list[str] = []
         for raw_s in args.hard_slice or []:
             slices.extend(part.strip() for part in raw_s.split(",") if part.strip())
@@ -394,28 +391,30 @@ def _cmd_posttrain(args: argparse.Namespace) -> int:
             min_margin=args.min_margin,
             solve_threshold=args.solve_threshold,
         )
-        payload = curr.to_dict()
+        summary = {**curr.summary_dict(), **source.to_dict()}
+        payload = {**curr.to_dict(), **source.to_dict()}
+        field = {"sft": "sft_anchors", "pairs": "hard_negative_pairs"}.get(args.only)
+        if field:
+            items = payload[field]
+            summary = {**source.to_dict(), "total_records": len(rows), "only": args.only, "count": len(items)}
+            if not items:
+                summary["warning"] = "No qualifying examples. Collect verified alternatives before training."
+            payload = {**summary, field: items}
         if args.out_dir:
             dest = Path(args.out_dir).resolve()
-            dest.mkdir(parents=True, exist_ok=True)
-            for fname, items in (
-                ("sft_anchors.jsonl", curr.sft_anchors),
-                ("hard_negative_pairs.jsonl", curr.hard_negative_pairs),
-                ("grpo_advantage_groups.jsonl", curr.grpo_advantage_groups),
-                ("quarantined_grpo_groups.jsonl", curr.quarantined_grpo_groups),
-            ):
-                body = "\n".join(json.dumps(row, sort_keys=True) for row in items)
-                (dest / fname).write_text((body + "\n") if body else "", encoding="utf-8")
-            (dest / "curriculum_summary.json").write_text(
-                json.dumps(curr.summary_dict(), indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
+            fields = [field] if field else [
+                "sft_anchors", "hard_negative_pairs", "grpo_advantage_groups", "quarantined_grpo_groups",
+            ]
+            outputs = [dest / f"{name}.jsonl" for name in fields]
+            for path in [*outputs, dest / "curriculum_summary.json"]:
+                require_distinct_output(path, args.records, args.out)
+            for name, path in zip(fields, outputs):
+                with atomic_writer(path) as stream:
+                    for row in payload[name]:
+                        stream.write(json.dumps(row, sort_keys=True, allow_nan=False) + "\n")
+            atomic_json(dest / "curriculum_summary.json", summary)
             payload["saved_out_dir"] = str(dest)
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_report(payload, args.out)
         return 0
 
     if action == "replay-mix":
@@ -429,38 +428,39 @@ def _cmd_posttrain(args: argparse.Namespace) -> int:
             solve_threshold=args.solve_threshold,
         )
         payload = plan.to_dict()
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_report(payload, args.out)
         return 0
 
     if action == "manifest":
         if args.validate:
-            manifest = json.loads(Path(args.validate).resolve().read_text(encoding="utf-8"))
-            audit = validate_gpu_posttrain_manifest(manifest)
-            payload = audit.to_dict()
-            if args.out:
-                out_p = Path(args.out).resolve()
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-            print(json.dumps(payload, indent=2, sort_keys=True))
+            manifest = json.loads(Path(args.validate).read_text(encoding="utf-8-sig"))
+            saved = DatasetScope.from_receipt(manifest)
+            if args.expect_sha256:
+                DatasetScope(saved.scope, args.expect_sha256).require_same(saved, measured=True)
+            expected = DatasetScope.from_path(args.scope or saved.scope, args.dataset) if args.dataset else None
+            if args.scope and not args.dataset:
+                expected = DatasetScope(args.scope, saved.dataset_sha256)
+            audit = validate_gpu_posttrain_manifest(manifest, expected=expected)
+            _emit_report(audit.to_dict(), args.out)
             return 0 if audit.valid else 2
 
+        source = DatasetScope.from_path(args.scope, args.dataset)
+        if args.expect_sha256:
+            DatasetScope(source.scope, args.expect_sha256).require_same(source, measured=True)
         manifest = build_reference_posttrain_manifest(
-            task_name=args.task_name,
-            base_model=args.base_model,
-            group_key=args.group_key,
-            modality_dropout_p=args.modality_dropout_p,
-            conformal_alpha=args.conformal_alpha,
+            task_name=args.task_name, base_model=args.base_model, group_key=args.group_key,
+            modality_dropout_p=args.modality_dropout_p, conformal_alpha=args.conformal_alpha,
+            provenance=source,
         )
         audit = validate_gpu_posttrain_manifest(manifest)
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps({"manifest": manifest, "audit": audit.to_dict()}, indent=2, sort_keys=True))
+        payload = {"manifest": manifest, "audit": audit.to_dict()}
+        if args.out and audit.valid:
+            flags = ["--dataset", args.dataset, "--expect-sha256", source.dataset_sha256] if args.dataset else []
+            payload["validate_command"] = render_command(
+                "posttrain", "manifest", "--validate", args.out, "--scope", source.scope, *flags, shell=args.shell,
+            )
+            atomic_json(args.out, manifest)
+        _emit_report(payload, None)
         return 0 if audit.valid else 2
 
     if action == "demo":
@@ -665,14 +665,44 @@ def _cmd_instrument_ui(args: argparse.Namespace) -> int:
             hmac_key=args.hmac_key or None,
         )
         payload = rec.to_dict()
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_report(payload, args.out)
         return 0
 
     raise ValueError(f"unknown instrument-ui subcommand: {action!r}")
+
+
+def _cmd_guide(args: argparse.Namespace) -> int:
+    from workshop.guide import guide_me
+
+    options = {k: v for k, v in vars(args).items() if k not in {"func", "subcmd", "json"}}
+    report = guide_me(**options)
+    if args.json:
+        _emit_report(report, None)
+    else:
+        print(f"{report['archetype']}  |  {report['scope']}  |  {report['state']}")
+        if "ladder" in report:
+            print(" -> ".join(report["ladder"]))
+        if "group_count" in report:
+            print(f"Groups: {report['group_count']} by {report['group_key'] or '(missing)'}")
+            print("Group candidates:", ", ".join(
+                c["column"] + (" (high repeat)" if c["high_repeat"] else "") for c in report["group_candidates"]
+            ) or "none")
+        if "regime" in report:
+            print(f"{report['regime']}  Pass@{report['k']} = {report['pass_at_k']:.3f} "
+                  f"(solve loss <= {report['solve_threshold']:g})")
+        if report.get("completed_gates"):
+            print("Completed:", ", ".join(report["completed_gates"]))
+        if "evidence" in report:
+            print(json.dumps(report["evidence"], sort_keys=True, allow_nan=False))
+        for warning in report.get("warnings", []):
+            print("Warning:", warning)
+        for field in ("verdict", "instruction", "template_jsonl"):
+            if report.get(field):
+                print(report[field])
+        print("BLOCKED_NOW:", json.dumps(report["blocked_now"]))
+        if report["next_command"]:
+            print("NEXT_COMMAND:", report["next_command"])
+    return 0 if report["next_command"] or report.get("verdict") == "ACCEPT" else 2
 
 
 def _cmd_mcp(args: argparse.Namespace) -> int:
@@ -691,7 +721,6 @@ def _cmd_advise(args: argparse.Namespace) -> int:
         check_second_verifier,
         compile_advisor_edge_bundle,
         prescribe_next_step,
-        ratchet_compare,
     )
     from workshop.problem_generalizer import build_demo_problem_intake, generalize_problem
 
@@ -715,14 +744,16 @@ def _cmd_advise(args: argparse.Namespace) -> int:
         rep = generalize_problem(
             raw, input_path=args.input if not args.demo else None, group_hint=args.group_hint or None,
         )
-        payload = rep.to_dict(include_records=args.full) if args.full else rep.compact_dict()
+        if rep.companion_cli_command and args.input and (args.shell or sys.platform == "win32"):
+            from dataclasses import replace
+
+            flags = ["--group-hint", args.group_hint] if args.group_hint else []
+            rep = replace(rep, companion_cli_command=render_command(
+                "posttrain", "diagnose", *flags, "--", args.input, shell=args.shell,
+            ))
+        payload = rep.to_dict(include_records=True) if args.full else rep.compact_dict()
         if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(
-                json.dumps(rep.to_dict(include_records=True), indent=2, sort_keys=True) + "\n",
-                encoding="utf-8",
-            )
+            atomic_json(args.out, rep.to_dict(include_records=True))
         print(json.dumps(payload, indent=2, sort_keys=True))
         return 0
 
@@ -744,11 +775,7 @@ def _cmd_advise(args: argparse.Namespace) -> int:
             ratchet_path=args.ratchet or None,
         )
         payload = rx.to_dict()
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_report(payload, args.out)
         return 0
 
     if action == "second-check":
@@ -761,41 +788,19 @@ def _cmd_advise(args: argparse.Namespace) -> int:
             latency_c2_ms=args.latency_c2_ms,
             proposed_mode=args.proposed_mode,
         )
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
+        _emit_report(payload, args.out)
         return 0
 
     if action == "ratchet":
-        before_rows = None
-        if args.before:
-            b_loaded = load_records_or_json_path(args.before)
-            before_rows = b_loaded["records"] if isinstance(b_loaded, dict) and "records" in b_loaded else b_loaded
-        a_loaded = load_records_or_json_path(args.after)
-        after_rows = a_loaded["records"] if isinstance(a_loaded, dict) and "records" in a_loaded else a_loaded
-        rep_r = ratchet_compare(
-            before_rows,
-            after_rows,
-            ratchet_path=args.ratchet or None,
-            fp_cost=args.fp_cost,
-            fn_cost=args.fn_cost,
-            solve_threshold=args.solve_threshold,
-            max_forgetting_rate=args.max_forgetting_rate,
-            retention_floor=args.retention_floor,
-            latency_budget_ms=args.latency_budget_ms,
-            before_latency_ms=args.before_latency_ms,
-            after_latency_ms=args.after_latency_ms,
-            candidate_label=args.label,
-        )
-        payload = rep_r.to_dict()
-        if args.out:
-            out_p = Path(args.out).resolve()
-            out_p.parent.mkdir(parents=True, exist_ok=True)
-            out_p.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        print(json.dumps(payload, indent=2, sort_keys=True))
-        return 0 if rep_r.verdict == "ACCEPT" else 2
+        from workshop.mcp_server import _run_ratchet
+
+        payload = _run_ratchet({
+            **vars(args), "before": None, "after": None,
+            "before_path": args.before, "after_path": args.after,
+            "ratchet_path": args.ratchet or None, "candidate_label": args.label,
+        })
+        _emit_report(payload, args.out)
+        return 0 if payload["verdict"] == "ACCEPT" else 2
 
     if action == "compile-bundle":
         spec_arg = load_records_or_json_path(args.input) if args.input else None
@@ -821,7 +826,25 @@ def build_parser() -> argparse.ArgumentParser:
         prog="python3 -m workshop",
         description="Specialist Workshop flagship CLI: AST X-Ray, Pipeline Ceiling, 4-Target Proof Compiler, Oracle Evaporator, and Offline Studio.",
     )
+    parser.add_argument("--ascii", action="store_true", default=argparse.SUPPRESS, help="Print ASCII-safe hints and errors on legacy terminals")
     sub = parser.add_subparsers(dest="subcmd", required=True)
+
+    from workshop.guide import GATES, PLAYBOOK
+
+    guide = sub.add_parser("guide", help="Start here. Inspect a goal or dataset and get one verified next command.")
+    guide.add_argument("--input", dest="input_path", metavar="PATH", help="CSV, JSON or JSONL observations")
+    guide.add_argument("--goal", help="Describe one decision in plain English")
+    guide.add_argument("--state", default=PLAYBOOK, help=f"Resume one gate from the ledger (default {PLAYBOOK})")
+    guide.add_argument("--run", choices=GATES, help="Run only this gate. Repeating a completed gate is safe.")
+    guide.add_argument("--scope", help="synthetic_lab, product_replay, live_shadow or holdout_eval")
+    guide.add_argument("--fp-cost", type=float, help="False-positive cost")
+    guide.add_argument("--fn-cost", type=float, help="False-negative cost")
+    guide.add_argument("--group-key", help="Independent group column")
+    guide.add_argument("--label-key", help="Check the detected outcome column")
+    guide.add_argument("--baseline-key", help="Check the detected rule column")
+    guide.add_argument("--shell", choices=("posix", "powershell"), help="Shell for the next command")
+    guide.add_argument("--json", action="store_true", help="Emit the same structured receipt as MCP")
+    guide.set_defaults(func=_cmd_guide)
 
     p_xray = sub.add_parser("xray", help="Harvest AST splits, prove equivalence cells, and CEGIS-repair cliffs")
     p_xray.add_argument("target", help="Module and function as path/to/file.py:function_name")
@@ -897,7 +920,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_pt.set_defaults(func=_cmd_posttrain)
 
     p_pt_curr = sub_pt.add_parser("curriculum", help="Mine SFT anchors, deceptive near-miss DPO pairs, and quarantined GRPO groups")
-    p_pt_curr.add_argument("records", help="JSONL file with K-rollout candidate_losses")
+    p_pt_curr.add_argument("records", help="JSON or JSONL file with candidate_losses or rollouts")
+    p_pt_curr.add_argument("--only", choices=("sft", "pairs"), help="Return only the requested curriculum")
+    p_pt_curr.add_argument("--group-hint", help="Group column used during generalization")
     p_pt_curr.add_argument("--hard-slice", action="append", default=[], help="Hard/disguised slice name(s)")
     p_pt_curr.add_argument("--top-hard-fraction", type=float, default=0.25, help="Top regret fraction for hard anchors")
     p_pt_curr.add_argument("--min-margin", type=float, default=0.05, help="Minimum loss margin for deceptive negatives")
@@ -921,6 +946,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_pt_man.add_argument("--modality-dropout-p", type=float, default=0.50, help="Temporal/sensor modality dropout probability")
     p_pt_man.add_argument("--conformal-alpha", type=float, default=0.10, help="Target miscoverage alpha in (0, 0.50]")
     p_pt_man.add_argument("--out", default="", help="Optional output JSON path")
+    for command in (p_pt_diag, p_pt_curr, p_pt_man):
+        command.add_argument("--expect-sha256", help="Refuse a changed guide input")
+    for command in (p_pt_diag, p_pt_curr):
+        command.add_argument("--scope", help="Population used for diagnosis or curriculum")
 
     p_pt_demo = sub_pt.add_parser("demo", help="Compile an end-to-end Foundry workbench + #FAF8F4 Tactile Counterfactual Lab")
     p_pt_demo.add_argument("--out-dir", default="foundry-demo", help="Output directory for diagnosis, curriculum, manifest & lab.html")
@@ -1000,7 +1029,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
     )
-    p_mcp.add_argument("--self-test", action="store_true", help="Run full 13-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 14-tool JSON-RPC 2.0 stdio loopback self-test")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_adv = sub.add_parser(
@@ -1102,7 +1131,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_utility.add_argument("--bootstrap-rounds", type=int, default=2000)
     p_utility.add_argument("--seed", type=int, default=17)
 
-    from workshop.readiness_preflight import _METRICS, _THRESHOLDS
+    from workshop.readiness_preflight import _ALIASES, _METRICS, _THRESHOLDS
 
     readiness = sub_adv.add_parser("preflight", help="Check inputs, verifier quality and candidate coverage")
     bakeoff = sub_adv.add_parser("five-way-bakeoff", help="Compare five policies under one verification budget")
@@ -1115,7 +1144,14 @@ def build_parser() -> argparse.ArgumentParser:
         command.add_argument("--out", help="Save the printed JSON report")
         command.set_defaults(func=_cmd_diagnostic)
 
-    for name in (*_METRICS, *_THRESHOLDS):
+    for command in (readiness, p_pt_man, p_adv_rat):
+        command.add_argument("--scope", help="Named population, e.g. synthetic_lab or product_replay")
+        command.add_argument("--dataset", metavar="PATH", help="Bind the receipt to this file's exact bytes")
+    for command in (p_pt_man, p_adv_gen):
+        command.add_argument("--shell", choices=("posix", "powershell"), help="Shell for copyable commands")
+    readiness.add_argument("--target-dataset", help="File to gate, or the named target scope")
+    readiness.add_argument("--target-scope", help="Population on which training is being considered")
+    for name in (*_METRICS, *_ALIASES, *_THRESHOLDS):
         readiness.add_argument("--" + name.replace("_", "-"), type=float, metavar="RATE")
 
     bakeoff.add_argument("--max-verifier-evals", type=int, help="Per-case cap for every arm")
@@ -1145,9 +1181,25 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = build_parser()
-    args = parser.parse_args(argv)
-    return int(args.func(args))
+    raw = list(sys.argv[1:] if argv is None else argv)
+    end = raw.index("--") if "--" in raw else len(raw)
+    with safe_stdio("--ascii" in raw[:end]):
+        args = build_parser().parse_args([a for a in raw[:end] if a != "--ascii"] + raw[end:])
+        try:
+            if args.subcmd in {"advise", "posttrain"}:
+                keys = ("input", "records", "records_path", "dataset", "target_dataset", "validate",
+                        "ratchet", "before", "after", "after_probe")
+                require_distinct_output(getattr(args, "out", None), *(vars(args).get(key) for key in keys))
+            return int(args.func(args))
+        except ScopeMismatchError as exc:
+            print(json.dumps(exc.to_dict()))
+            return 2
+        except (OSError, ValueError) as exc:
+            if args.subcmd == "guide" and args.json:
+                print(json.dumps({"error": type(exc).__name__, "message": str(exc)}))
+                return 2
+            print(f"{args.subcmd}: {exc}", file=sys.stderr)
+            return 2
 
 
 if __name__ == "__main__":

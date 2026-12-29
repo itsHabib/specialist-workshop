@@ -14,13 +14,14 @@ from fractions import Fraction
 import hashlib
 import json
 import math
-import os
 from pathlib import Path
 import random
 import re
 from typing import Any
 
 from workshop import decision_cost, displacement, observation_value
+from workshop._platform import atomic_json
+from workshop.dataset_scope import DatasetScope, ScopeMismatchError, UNSPECIFIED, UNMEASURED
 from workshop.conformal import GroupSplitConformalSet
 from workshop.instrument_lab_ui import (
     build_demo_instrument_spec,
@@ -291,6 +292,8 @@ class RatchetComparisonReport:
     ratchet_state_updated: bool
     champion_step: int
     next_action_hint: str
+    scope: str = UNSPECIFIED
+    dataset_sha256: str = UNMEASURED
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -307,6 +310,8 @@ class RatchetComparisonReport:
             "ratchet_state_updated": self.ratchet_state_updated,
             "champion_step": self.champion_step,
             "next_action_hint": self.next_action_hint,
+            "scope": self.scope,
+            "dataset_sha256": self.dataset_sha256,
         }
 
 
@@ -890,7 +895,7 @@ def _prescribe_asymmetric_binary(
     *,
     verify_cmd: str,
 ) -> AdvisorPrescription:
-    t_star = round(gen.bayes_operating_threshold, 6)
+    t_star = gen.bayes_operating_threshold
     if "MISSING_BASELINE_PROBABILITY_COLUMN" in gen.missing_baselines:
         return _seal_prescription(
             archetype=ARCHETYPE_ASYMMETRIC_BINARY_DECISION,
@@ -1499,6 +1504,37 @@ def _extract_row_group_candidates(rec: Mapping[str, Any]) -> dict[str, str]:
     return out
 
 
+def verify_panel_observations(reference, *panels) -> None:
+    """Check scored cases against stable case IDs and labels when the dataset supplies them."""
+    from workshop.problem_generalizer import open_split_rows
+
+    available = open_split_rows(reference, training_only=False)
+    if not available:
+        raise ScopeMismatchError("Reserved cases cannot drive a development ratchet.")
+    if not any("case_id" in row for row in reference):
+        if len(available) != len(reference):
+            raise ScopeMismatchError("Supply case_id to distinguish the scored cases from reserved rows.")
+        return
+    cases = {}
+    for row in available:
+        cid = str(row["case_id"]).strip() if row.get("case_id") is not None else ""
+        if not cid or cid in cases:
+            raise ScopeMismatchError("Dataset case_id must be present and unique.")
+        cases[cid] = row
+    for panel in panels:
+        for row in panel or ():
+            cid = str(row["case_id"]).strip() if row.get("case_id") is not None else ""
+            if cid not in cases:
+                raise ScopeMismatchError(f"Scored case {cid!r} is missing from the open dataset.")
+            observed = cases[cid]
+            label = observed.get("y", observed.get("label"))
+            if label is not None and "y" in row and _try_binary_int(label) != _try_binary_int(row["y"]):
+                raise ScopeMismatchError(f"Scored outcome differs from the dataset for {cid!r}.")
+            groups = _extract_row_group_candidates(observed)
+            if any(groups[key] != value for key, value in _extract_row_group_candidates(row).items() if key in groups):
+                raise ScopeMismatchError(f"Group differs from the dataset for {cid!r}.")
+
+
 def _extract_binary_prob(rec: Mapping[str, Any], keys: Sequence[str], cid: str, side: str) -> float:
     for k in keys:
         if k in rec and rec[k] is not None:
@@ -1690,7 +1726,8 @@ def _extract_ratchet_panel(
             canonical_champion_records.append(champ_row)
             hasher.update(f"{cid}:{yb}:{','.join(sorted(tags))}\n".encode("utf-8"))
 
-        comp = decision_cost.compare(cost_rows, thresholds=(round(t_star, 6),))
+        # A prediction exactly on the cutoff must agree with the retention decision above.
+        comp = decision_cost.compare(cost_rows, thresholds=(t_star,))
         pt = comp["points"][0]
         ret = compute_retention_matrix(
             ("before", "after"),
@@ -1855,14 +1892,26 @@ def ratchet_compare(
     observed_parity_diff: float | None = None,
     draw_audit: Mapping[str, Any] | None = None,
     candidate_label: str = "candidate",
+    provenance: DatasetScope = DatasetScope(),
 ) -> RatchetComparisonReport:
     """Compare before vs after across 5 anti-regression gates and update .workshop_ratchet.json."""
+    if provenance.scope == "holdout_eval":
+        raise ScopeMismatchError("Reserved holdout evaluation cannot drive a development ratchet.")
     r_file = Path(ratchet_path).resolve() if ratchet_path is not None else None
     persisted: dict[str, Any] | None = None
     if r_file is not None and r_file.is_file():
         persisted = json.loads(r_file.read_text(encoding="utf-8"))
+        if not isinstance(persisted, dict) or persisted.get("schema") != RATCHET_SCHEMA:
+            raise ValueError("Expected a Workshop ratchet ledger")
+        DatasetScope.from_receipt(persisted).require_same(provenance)
         if before is None and isinstance(persisted.get("champion_records"), list):
             before = persisted["champion_records"]
+
+    for rows in (before, after):
+        for row in rows or ():
+            if not isinstance(row, Mapping):
+                raise ValueError("Ratchet panels need rows of objects")
+            provenance.check_metadata(row)
 
     eff_fp_cost = (
         _coerce_finite_float(fp_cost, "fp_cost")
@@ -2087,6 +2136,7 @@ def ratchet_compare(
                 sealed_sha = None
         history.append(
             {
+                **provenance.to_dict(),
                 "step": next_step_idx,
                 "candidate_label": candidate_label,
                 "verdict": verdict,
@@ -2096,6 +2146,7 @@ def ratchet_compare(
         )
         ledger = {
             "schema": RATCHET_SCHEMA,
+            **provenance.to_dict(),
             "panel_sha256": sealed_sha,
             "fp_cost": eff_fp_cost,
             "fn_cost": eff_fn_cost,
@@ -2109,12 +2160,10 @@ def ratchet_compare(
             "champion_records": champ_records,
             "history": history,
         }
-        r_file.parent.mkdir(parents=True, exist_ok=True)
-        tmp_path = r_file.with_suffix(r_file.suffix + ".tmp")
-        tmp_path.write_text(json.dumps(ledger, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-        os.replace(tmp_path, r_file)
+        atomic_json(r_file, ledger)
 
     return RatchetComparisonReport(
+        **provenance.to_dict(),
         verdict=verdict,
         primary_reason=primary_reason,
         gates_passed=gates,

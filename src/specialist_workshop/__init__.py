@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 from .advisor import (
+    DatasetScope,
+    ScopeMismatchError,
+    guide_me,
     ReadinessBlock,
     ReadinessPreflightReport,
     evaluate_readiness_preflight,
@@ -37,6 +40,7 @@ from .advisor import (
     IntegrationGateReport,
     evaluate_integration_gate,
     build_demo_integration_gate_payload,
+    TOOL_GUIDE_ME,
     TOOL_READINESS_PREFLIGHT,
     TOOL_FIVE_WAY_BAKEOFF,
     TOOL_TRACE_LEDGER,
@@ -172,6 +176,10 @@ __all__ = [
     "IntegrationGateReport",
     "evaluate_integration_gate",
     "build_demo_integration_gate_payload",
+    "DatasetScope",
+    "ScopeMismatchError",
+    "guide_me",
+    "TOOL_GUIDE_ME",
     "TOOL_READINESS_PREFLIGHT",
     "TOOL_FIVE_WAY_BAKEOFF",
     "TOOL_TRACE_LEDGER",

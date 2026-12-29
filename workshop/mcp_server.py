@@ -8,13 +8,18 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 import io
 import json
-import math
 from pathlib import Path
 import sys
 import tempfile
 from typing import Any, BinaryIO
 
-from workshop.readiness_preflight import _METRICS, _THRESHOLDS
+from workshop._platform import require_distinct_output
+from workshop.dataset_scope import (
+    SCOPES, DatasetScope, ScopeMismatchError, _parse_json_float, _reject_non_finite_json,
+    _record_rows, load_records_or_json_path, read_dataset,
+)
+from workshop.readiness_preflight import _ALIASES, _METRICS, _THRESHOLDS
+from workshop.guide import GATES, guide_me
 from workshop.next_step_advisor import (
     MAX_PRESCRIPTION_TOKENS,
     check_second_verifier,
@@ -53,6 +58,7 @@ TOOL_READINESS_PREFLIGHT = "workshop_readiness_preflight"
 TOOL_FIVE_WAY_BAKEOFF = "workshop_five_way_bakeoff"
 TOOL_TRACE_LEDGER = "workshop_trace_ledger"
 TOOL_INTEGRATION_GATE = "workshop_integration_gate"
+TOOL_GUIDE_ME = "workshop_guide_me"
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_GENERALIZE_PROBLEM,
@@ -68,9 +74,11 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_FIVE_WAY_BAKEOFF,
     TOOL_TRACE_LEDGER,
     TOOL_INTEGRATION_GATE,
+    TOOL_GUIDE_ME,
 )
 
 _ROWS = {"type": "array", "items": {"type": "object"}}
+_PROVENANCE = {"scope": {"type": "string"}, "dataset": {"type": "string"}}
 _RECORD_INPUT = {
     "records": _ROWS,
     "records_path": {"type": "string", "description": "JSON or JSONL path."},
@@ -196,6 +204,7 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
                 "after": {"type": "array", "items": {"type": "object"}},
                 "before_path": {"type": "string"},
                 "after_path": {"type": "string"},
+                **_PROVENANCE,
                 "ratchet_path": {"type": "string"},
                 "fp_cost": {"type": "number"},
                 "fn_cost": {"type": "number"},
@@ -298,7 +307,8 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             "type": "object",
             "properties": {
                 **_RECORD_INPUT, "metrics": {"type": "object"}, "intake": {"type": "object"},
-                **dict.fromkeys((*_METRICS, *_THRESHOLDS), _RATE),
+                **_PROVENANCE, "target_dataset": {"type": "string"}, "target_scope": {"type": "string"},
+                **dict.fromkeys((*_METRICS, *_ALIASES, *_THRESHOLDS), _RATE),
             },
         },
     },
@@ -332,6 +342,23 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": TOOL_GUIDE_ME,
+        "description": "Start here with a goal or local file. Get one next command, blocked actions and a resumable playbook.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "goal": {"type": "string"}, "input": {"type": "string", "description": "CSV, JSON or JSONL path."},
+                "records_path": {"type": "string"}, "state": {"type": "string"},
+                "group_key": {"type": "string"}, "label_key": {"type": "string"},
+                "baseline_key": {"type": "string"}, "scope": {"type": "string", "enum": list(SCOPES)},
+                "fp_cost": {"type": "number", "exclusiveMinimum": 0},
+                "fn_cost": {"type": "number", "exclusiveMinimum": 0},
+                "run": {"type": "string", "enum": list(GATES)},
+                "shell": {"type": "string", "enum": ["posix", "powershell"]},
+            },
+        },
+    },
 )
 
 
@@ -345,49 +372,6 @@ def _req_num(args: Mapping[str, Any], key: str, default: float) -> float:
     if args.get(key) is None:
         return default
     return _coerce_finite_float(args[key], key)
-
-
-def _reject_non_finite_json(constant: str) -> Any:
-    raise ValueError(f"Non-finite JSON constant {constant!r} is forbidden")
-
-
-def _parse_json_float(token: str) -> float:
-    value = float(token)
-    if not math.isfinite(value):
-        _reject_non_finite_json(token)
-    return value
-
-
-def load_records_or_json_path(path_str: str) -> Any:
-    """Load either a JSON document or a JSONL record list from disk."""
-    path = Path(path_str).resolve()
-    if not path.is_file():
-        raise FileNotFoundError(f"Input file not found: {path}")
-    text = path.read_text(encoding="utf-8").strip()
-    if not text:
-        raise ValueError(f"Input file is empty: {path}")
-    if path.suffix.lower() == ".jsonl":
-        return [
-            json.loads(ln, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
-            for ln in text.splitlines()
-            if ln.strip()
-        ]
-    try:
-        return json.loads(text, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
-    except json.JSONDecodeError:
-        return [
-            json.loads(ln, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
-            for ln in text.splitlines()
-            if ln.strip()
-        ]
-
-
-def _record_rows(data: Any) -> list[dict[str, Any]]:
-    if isinstance(data, Mapping):
-        data = data.get("records", data.get("sample_records", [data]))
-    if not isinstance(data, list) or not all(isinstance(r, dict) for r in data):
-        raise ValueError("Expected a JSON array or JSONL rows of objects")
-    return data
 
 
 def _load_problem_input(path: str) -> dict[str, Any]:
@@ -477,7 +461,7 @@ def _diagnostic_input(args: dict[str, Any], demo: Any) -> dict[str, Any]:
         return args
     # A single JSONL line may itself be a summary or a full trial document.
     if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
-        if data[0].keys() & {"records", "metrics", "intake", "claim_audit", "n_cases", "pr_stack", *_METRICS}:
+        if data[0].keys() & {"records", "metrics", "intake", "claim_audit", "n_cases", "pr_stack", *_METRICS, *_ALIASES}:
             data = data[0]
     if isinstance(data, list):
         data = {"records": data}
@@ -485,7 +469,7 @@ def _diagnostic_input(args: dict[str, Any], demo: Any) -> dict[str, Any]:
         raise ValueError("Expected a JSON object or array of records")
     elif ("group_id" in data or "menu_has_valid_candidate" in data) and "records" not in data:
         data = {"records": [data]}
-    evidence = {*_METRICS, "pr_stack", "case_deltas", "newly_solved", "new_high_cost_errors", "before", "after"}
+    evidence = {*_METRICS, *_ALIASES, "pr_stack", "case_deltas", "newly_solved", "new_high_cost_errors", "before", "after"}
     if data.keys() & args.keys() & evidence:
         raise ValueError("Provide observations inline or by file or demo, only once")
     if args.keys() & {"claim_audit", "n_cases", "model_wins", "search_wins", "gbdt_wins"}:
@@ -533,17 +517,12 @@ def _ledger_result(args: dict[str, Any], out_dir: str | None) -> dict[str, Any]:
 def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = None) -> dict[str, Any]:
     """Share the CLI and MCP input formats. Only the CLI supplies an output directory."""
     if tool == TOOL_READINESS_PREFLIGHT:
-        from workshop.readiness_preflight import build_demo_readiness_preflight_intake, evaluate_readiness_preflight
+        from workshop.readiness_preflight import build_demo_readiness_preflight_intake, readiness_receipt
 
+        fields = (*_PROVENANCE, "target_scope", "target_dataset")
+        provenance = {key: args.pop(key) for key in fields if key in args}
         data = _diagnostic_input(args, build_demo_readiness_preflight_intake)
-        options = {key: data.pop(key) for key in _THRESHOLDS if key in data}
-        sources = [key for key in ("records", "intake", "metrics") if key in data]
-        if len(sources) + bool(data.keys() & set(_METRICS)) != 1:
-            raise ValueError("Provide one of metrics, intake, diagnostic records or direct metric fields")
-        observations = data[sources[0]] if sources else data
-        if sources and sources[0] != "records" and not isinstance(observations, Mapping):
-            raise ValueError("metrics or intake must be an object")
-        return evaluate_readiness_preflight(observations, **options).to_dict()
+        return readiness_receipt(data, **provenance)
 
     if tool == TOOL_FIVE_WAY_BAKEOFF:
         from workshop.five_way_bakeoff import build_demo_five_way_bakeoff_payload, evaluate_five_way_bakeoff
@@ -577,6 +556,55 @@ def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = No
     raise ValueError(f"Unknown diagnostic {tool!r}")
 
 
+def _run_ratchet(args: Mapping[str, Any]) -> dict[str, Any]:
+    from workshop.next_step_advisor import verify_panel_observations
+
+    dataset = args.get("dataset")
+    require_distinct_output(args.get("ratchet_path"), dataset, args.get("before_path"), args.get("after_path"))
+    reference = None
+    if dataset and Path(dataset).suffix.lower() in {".csv", ".jsonl", ".json"}:
+        source, reference, _ = read_dataset(dataset, args.get("scope"))
+    else:
+        source = DatasetScope.from_path(args.get("scope"), dataset)
+
+    def panel(name: str):
+        rows = args.get(name)
+        path = args.get(name + "_path")
+        if path:
+            if rows is not None:
+                raise ValueError(f"Provide {name} or {name}_path, not both")
+            rows = load_records_or_json_path(path)
+        if isinstance(rows, Mapping):
+            source.check_metadata(rows)
+        return _record_rows(rows) if rows is not None else None
+
+    before_rows, after_rows = panel("before"), panel("after")
+    if after_rows is None:
+        raise ValueError("provide after records list or after_path")
+    if reference is not None:
+        verify_panel_observations(reference, before_rows, after_rows)
+    rep = ratchet_compare(
+        before_rows,
+        after_rows,
+        provenance=source,
+        ratchet_path=args.get("ratchet_path"),
+        fp_cost=_opt_num(args, "fp_cost"),
+        fn_cost=_opt_num(args, "fn_cost"),
+        solve_threshold=_opt_num(args, "solve_threshold"),
+        max_forgetting_rate=_opt_num(args, "max_forgetting_rate"),
+        retention_floor=_opt_num(args, "retention_floor"),
+        max_slice_regression=_opt_num(args, "max_slice_regression"),
+        latency_budget_ms=_opt_num(args, "latency_budget_ms"),
+        before_latency_ms=_opt_num(args, "before_latency_ms"),
+        after_latency_ms=_opt_num(args, "after_latency_ms"),
+        max_parity_diff=_req_num(args, "max_parity_diff", 1e-12),
+        observed_parity_diff=_opt_num(args, "observed_parity_diff"),
+        draw_audit=args.get("draw_audit"),
+        candidate_label=str(args.get("candidate_label", "candidate")),
+    )
+    return rep.to_dict()
+
+
 def _jsonrpc_error(req_id: Any, code: int, message: str, data: Any = None) -> dict[str, Any]:
     err: dict[str, Any] = {"code": code, "message": message}
     if data is not None:
@@ -601,6 +629,14 @@ class WorkshopMCPServer:
 
     def dispatch_tool(self, tool_name: str, arguments: Mapping[str, Any]) -> dict[str, Any]:
         args = dict(arguments)
+        if tool_name == TOOL_GUIDE_ME:
+            for alias in ("input", "records_path"):
+                if alias in args:
+                    if "input_path" in args:
+                        raise ValueError("Provide one input file")
+                    args["input_path"] = args.pop(alias)
+            return guide_me(**args)
+
         if tool_name in (TOOL_GENERALIZE_PROBLEM, TOOL_DIAGNOSE_NEXT_STEP):
             path = args.pop("records_path", None)
             if "records" in args and not args.get("sample_records"):
@@ -654,35 +690,7 @@ class WorkshopMCPServer:
             )
 
         if tool_name == TOOL_RATCHET_COMPARE:
-            before_rows = args.get("before")
-            if before_rows is None and args.get("before_path"):
-                loaded_b = load_records_or_json_path(str(args["before_path"]))
-                before_rows = loaded_b["records"] if isinstance(loaded_b, Mapping) and "records" in loaded_b else loaded_b
-            after_rows = args.get("after")
-            if after_rows is None and args.get("after_path"):
-                loaded_a = load_records_or_json_path(str(args["after_path"]))
-                after_rows = loaded_a["records"] if isinstance(loaded_a, Mapping) and "records" in loaded_a else loaded_a
-            if after_rows is None:
-                raise ValueError("provide after records list or after_path")
-            rep = ratchet_compare(
-                before_rows,
-                after_rows,
-                ratchet_path=args.get("ratchet_path"),
-                fp_cost=_opt_num(args, "fp_cost"),
-                fn_cost=_opt_num(args, "fn_cost"),
-                solve_threshold=_opt_num(args, "solve_threshold"),
-                max_forgetting_rate=_opt_num(args, "max_forgetting_rate"),
-                retention_floor=_opt_num(args, "retention_floor"),
-                max_slice_regression=_opt_num(args, "max_slice_regression"),
-                latency_budget_ms=_opt_num(args, "latency_budget_ms"),
-                before_latency_ms=_opt_num(args, "before_latency_ms"),
-                after_latency_ms=_opt_num(args, "after_latency_ms"),
-                max_parity_diff=_req_num(args, "max_parity_diff", 1e-12),
-                observed_parity_diff=_opt_num(args, "observed_parity_diff"),
-                draw_audit=args.get("draw_audit"),
-                candidate_label=str(args.get("candidate_label", "candidate")),
-            )
-            return rep.to_dict()
+            return _run_ratchet(args)
 
         if tool_name == TOOL_COMPILE_EDGE_BUNDLE:
             out_dir = args.get("out_dir")
@@ -794,7 +802,7 @@ class WorkshopMCPServer:
                 "capabilities": {"tools": {"listChanged": False}},
                 "serverInfo": {"name": SERVER_NAME, "version": SERVER_VERSION},
                 "instructions": (
-                    "3-call decision loop for models: "
+                    "Start with workshop_guide_me for one next command. For detailed diagnostics use "
                     "(1) workshop_generalize_problem on raw rows/costs, "
                     "(2) workshop_diagnose_and_next_step for 1 DO_THIS_NEXT + BLOCKED_TRAPS, "
                     "(3) workshop_ratchet_compare to reject hidden cost or retention regressions."
@@ -831,6 +839,8 @@ class WorkshopMCPServer:
             try:
                 output = self.dispatch_tool(tool_name, tool_args)
                 res = _mcp_tool_result(output, is_error=False)
+            except ScopeMismatchError as exc:
+                res = _mcp_tool_result({**exc.to_dict(), "tool": tool_name}, is_error=True)
             except Exception as exc:
                 res = _mcp_tool_result(
                     {"error": type(exc).__name__, "message": str(exc), "tool": tool_name},
@@ -1078,6 +1088,12 @@ def run_mcp_self_test() -> dict[str, Any]:
                 "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                 "params": {"name": tool, "arguments": {"demo": True}},
             })
+        requests.append({
+            "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+            "params": {"name": TOOL_GUIDE_ME, "arguments": {
+                "goal": "Route parcels with costly false alerts", "state": str(tmp_dir / "playbook.json"),
+            }},
+        })
 
         raw_in = b"".join(json.dumps(r).encode("utf-8") + b"\n" for r in requests)
         in_buf = io.BytesIO(raw_in)
@@ -1097,9 +1113,13 @@ def run_mcp_self_test() -> dict[str, Any]:
 
         utility, abstain, mix, gap = [by_id[i]["result"]["structuredContent"] for i in range(9, 13)]
         readiness, bakeoff, ledger, integration = [by_id[i]["result"]["structuredContent"] for i in range(13, 17)]
+        guide = by_id[17]["result"]["structuredContent"]
         passed = (
-            len(lines) == 16  # notification emitted zero response frames
+            len(lines) == 17  # notification emitted zero response frames
             and tuple(tools_listed) == ALL_MCP_TOOL_NAMES
+            and guide.get("archetype") == "ASYMMETRIC_BINARY_DECISION"
+            and "workshop guide" in guide.get("next_command", "")
+            and (tmp_dir / "playbook.json").is_file()
             and gen_res["archetype"] == "ASYMMETRIC_BINARY_DECISION"
             and diag_res["diagnosed_bottleneck"] == "BRIER_VS_COST_MISMATCH"
             and diag_res["token_estimate"] < MAX_PRESCRIPTION_TOKENS
@@ -1127,6 +1147,7 @@ def run_mcp_self_test() -> dict[str, Any]:
             "protocol_version": by_id[1]["result"]["protocolVersion"],
             "response_frame_count": len(lines),
             "tools": tools_listed,
+            "guide_archetype": guide.get("archetype"),
             "diagnosed_bottleneck": diag_res["diagnosed_bottleneck"],
             "prescription_token_estimate": diag_res["token_estimate"],
             "second_verifier_verdict": sec_res["evidence_numbers"]["verdict"],

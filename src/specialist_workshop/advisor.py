@@ -9,6 +9,8 @@ _REPO_ROOT = str(Path(__file__).resolve().parents[2])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
+from workshop.dataset_scope import DatasetScope, ScopeMismatchError
+from workshop.guide import guide_me
 from workshop.readiness_preflight import (
     ReadinessBlock,
     ReadinessPreflightReport,
@@ -84,6 +86,7 @@ from workshop.verifier_alignment import (
     build_demo_verifier_alignment_records,
 )
 from workshop.mcp_server import (
+    TOOL_GUIDE_ME,
     TOOL_READINESS_PREFLIGHT,
     TOOL_FIVE_WAY_BAKEOFF,
     TOOL_TRACE_LEDGER,
@@ -171,6 +174,10 @@ __all__ = [
     "IntegrationGateReport",
     "evaluate_integration_gate",
     "build_demo_integration_gate_payload",
+    "DatasetScope",
+    "ScopeMismatchError",
+    "guide_me",
+    "TOOL_GUIDE_ME",
     "TOOL_READINESS_PREFLIGHT",
     "TOOL_FIVE_WAY_BAKEOFF",
     "TOOL_TRACE_LEDGER",

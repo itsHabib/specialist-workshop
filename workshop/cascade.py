@@ -8,7 +8,7 @@ import hashlib
 import json
 import math
 import time
-from typing import Any, Callable
+from typing import TYPE_CHECKING, Any, Callable
 
 from decision_workshop.tree import fit as fit_decision_tree
 from decision_workshop.tree import predict_counts as predict_tree_counts
@@ -16,7 +16,9 @@ from workshop.counterfactual import (
     CounterfactualDatasetBuilder,
     CounterfactualRecord,
 )
-from workshop.verifier_train import VerifierRewardTrainer, VerifierSpecialist
+
+if TYPE_CHECKING:
+    from workshop.verifier_train import VerifierRewardTrainer, VerifierSpecialist
 
 
 _VALID_OPS = ("<=", "<", ">=", ">", "==", "!=", "in")
@@ -627,6 +629,8 @@ class Tier1LocalSpecialist:
 
             spec = MultiValidListwiseBoostedRanker.from_dict(spec_payload)
         else:
+            from workshop.verifier_train import VerifierSpecialist
+
             spec = VerifierSpecialist.from_dict(spec_payload)
         return cls(specialist=spec, min_confidence=payload.get("min_confidence", 0.55))
 
@@ -939,13 +943,13 @@ class ThreeTierCascade:
         if self.tier2.outcome_fn is None:
             raise ValueError("Tier2TeacherOracle requires outcome_fn for distillation rounds")
 
-        reward_trainer = trainer or VerifierRewardTrainer(
-            model_type="mlp",
-            hidden_dim=32,
-            beta=2.5,
-            epochs=260,
-            seed=seed,
-        )
+        reward_trainer = trainer
+        if reward_trainer is None:
+            from workshop.verifier_train import VerifierRewardTrainer
+
+            reward_trainer = VerifierRewardTrainer(
+                model_type="mlp", hidden_dim=32, beta=2.5, epochs=260, seed=seed,
+            )
         builder = CounterfactualDatasetBuilder(guard=self.guard, outcome_fn=self.tier2.outcome_fn)
         cumulative_records: list[CounterfactualRecord] = []
         cumulative_tier0_rows: list[dict[str, Any]] = []

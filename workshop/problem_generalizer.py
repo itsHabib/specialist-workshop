@@ -217,7 +217,7 @@ _SCALAR_COORD_QUADS: tuple[tuple[str, str, str, str], ...] = (
 
 TRAIN_SPLIT_LABELS: frozenset[str] = frozenset({"train", "training", "fit"})
 VAL_SPLIT_LABELS: frozenset[str] = frozenset({"val", "valid", "validation", "dev", "cal", "calibration"})
-HOLDOUT_SPLIT_LABELS: frozenset[str] = frozenset({"test", "holdout", "heldout", "eval", "sealed"})
+HOLDOUT_SPLIT_LABELS: frozenset[str] = frozenset({"test", "holdout", "heldout", "holdout_eval", "eval", "sealed"})
 
 
 def _is_finite_number(val: Any) -> bool:
@@ -1518,6 +1518,100 @@ def generalize_problem(
     )
 
 
+def _possible_entity_key(name: str) -> bool:
+    key = name.lower()
+    if key in _TRIVIAL_ROW_KEYS or key in (*_DISCRETE_BASELINE_KEYS, *_SELECTION_KEYS, "candidate_id"):
+        return False
+    return key == "id" or key.endswith(("_id", "_key")) or bool(_GROUP_STEM_RE.search(key))
+
+
+def open_split_rows(
+    rows: Sequence[Mapping[str, Any]], *, training_only: bool, group_hint: str | None = None,
+) -> list[Mapping[str, Any]]:
+    """Exclude reserved rows before inspecting any outcome or candidate list."""
+    columns = _collect_columns(rows)
+    splits = [key for key in columns if key.lower() in _SPLIT_CANDIDATES]
+    if not splits:
+        return list(rows)
+    if len(splits) != 1:
+        raise ValueError("Provide a single split column")
+    split = splits[0]
+    roles = [str(row.get(split, "")).lower().strip() for row in rows]
+    if set(roles) - (TRAIN_SPLIT_LABELS | VAL_SPLIT_LABELS | HOLDOUT_SPLIT_LABELS):
+        raise ValueError("Unknown or missing split. Use train, dev or holdout.")
+    allowed = TRAIN_SPLIT_LABELS if training_only else TRAIN_SPLIT_LABELS | VAL_SPLIT_LABELS
+    visible = [row for role, row in zip(roles, rows) if role in allowed]
+    if not visible:
+        return []
+    columns = _collect_columns(visible)
+    common, audit = _infer_common_schema(rows, columns, None, group_hint, None)
+    if audit.active_split_leakage:
+        raise ValueError(f"Group split leakage in {common.group_field}")
+    if common.group_field and audit.status == "MISSING_GROUP_IDENTIFIER":
+        raise ValueError("A group identifier is missing on some rows")
+    for key in columns:
+        if key != common.group_field and _possible_entity_key(key) and _audit_candidate_group_column(rows, key, split)[2]:
+            raise ValueError(f"Group split leakage in {key}")
+    return visible
+
+
+def project_rollout_dataset(
+    rows: Sequence[Mapping[str, Any]], hints: Mapping[str, Any], group_hint: str | None = None,
+    *, training_only: bool = False, solve_threshold: float | None = None,
+) -> list[dict[str, Any]]:
+    """Apply the same aliases and group boundaries in the guide and its follow-up."""
+    names = ("candidate_field", "baseline_field", "id_field", "group_hint", "slice_field")
+    options = {key: hints[key] for key in names if hints.get(key) is not None}
+    if group_hint:
+        options["group_hint"] = group_hint
+    if any(not isinstance(value, str) or not value.strip() for value in options.values()):
+        raise ValueError("Column hints must be nonempty strings")
+    if training_only:
+        common, _ = _infer_common_schema(rows, _collect_columns(rows), None, options.get("group_hint"), None)
+        if common.split_field and not common.group_field:
+            raise ValueError("Supply --group-hint for split training rows")
+    rows = open_split_rows(rows, group_hint=options.get("group_hint"), training_only=training_only)
+    if not rows:
+        raise ValueError("No eligible rollout records outside reserved groups")
+    columns = _collect_columns(rows)
+    field = next((name for name in ("candidate_losses", "rollouts") if name in columns), None)
+    if field:
+        options["candidate_field"] = field
+        for row in rows:
+            menu = row.get(field)
+            if not (_try_numeric_sequence(menu) or (isinstance(menu, list) and menu and isinstance(menu[0], Mapping))):
+                raise ValueError(f"Each row needs a nonempty {field} list")
+    projected = project_rollout_records(rows, **options)
+    for raw, row in zip(rows, projected):
+        if "candidate_rewards" in raw:
+            row["candidate_rewards"] = raw["candidate_rewards"]
+        if isinstance(raw.get("rollouts"), list) and raw["rollouts"] and isinstance(raw["rollouts"][0], dict):
+            row.setdefault("candidates", raw["rollouts"])
+        if solve_threshold is not None and field:
+            _check_rollout_outcomes(raw, row["candidate_losses"], solve_threshold, field)
+    return projected
+
+
+def _check_rollout_outcomes(raw: Mapping[str, Any], losses: list[float], threshold: float, field: str) -> None:
+    """A cheap but explicitly invalid rollout must never become a solved anchor."""
+    menu = raw[field]
+    checks = [raw[key] for key in ("candidate_outcomes", "candidate_validity", "candidate_valid") if key in raw]
+    if isinstance(menu, list) and isinstance(menu[0], Mapping):
+        if not any(all(key in item for item in menu) for key in ("loss", "cost")):
+            for key in ("score", "reward"):
+                if all(key in item for item in menu) and any(_try_unit_interval_float(item[key]) is None for item in menu):
+                    raise ValueError("Supply candidate_losses for scores outside [0, 1]")
+        outcomes = [_menu_outcome(item) for item in menu]
+        if any(value is not None for value in outcomes):
+            checks.append(outcomes)
+    for outcomes in checks:
+        if not isinstance(outcomes, list) or len(outcomes) != len(losses):
+            raise ValueError("Candidate outcomes must align with the loss list")
+        for outcome, loss in zip(outcomes, losses):
+            if _try_binary_int(outcome) != int(loss <= threshold):
+                raise ValueError("Candidate outcomes conflict with the solve threshold. Supply verified losses.")
+
+
 def project_rollout_records(
     records: Sequence[Mapping[str, Any]],
     *,
@@ -1796,7 +1890,10 @@ def _normalize_records(
                 **_project_rollout(row, idx, schema, rollout_higher_better),
             }
             if "in_conformal_set" in row and row["in_conformal_set"] is not None:
-                rec["in_conformal_set"] = bool(row["in_conformal_set"])
+                flag = _try_binary_int(row["in_conformal_set"])
+                if flag is None:
+                    raise ValueError("in_conformal_set must be a binary flag")
+                rec["in_conformal_set"] = bool(flag)
         elif archetype == ARCHETYPE_REGIME_SHIFT_RETENTION:
             if ret_nested_spec is not None:
                 lcol, k0, k1 = ret_nested_spec

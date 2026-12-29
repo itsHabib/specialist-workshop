@@ -23,3 +23,7 @@ coverage/
 
 # Private native model receipts for bounded experiments.
 /.runs/
+
+# Local guide and comparison receipts
+.workshop_playbook.json
+.workshop_ratchet.json

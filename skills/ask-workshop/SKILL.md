@@ -2,12 +2,16 @@
 name: ask-workshop
 argument-hint: "[messy CSV/JSON rows, rollout logs, second-verifier scores, or before/after predictions]"
 user_invocable: true
-description: Compact 3-call MCP and CLI autopilot for smaller or fast coding models to generalize messy decision problems, get one <400-token next step, and block regressions.
+description: Get one checked next command for a decision or rollout dataset. Track progress, separate dataset scopes and guard against regressions.
 ---
 
-# Ask Specialist Workshop (3-Call Autopilot Loop)
+# Ask Specialist Workshop
 
-Do **not** read all 16 skills or guess post-training heuristics. Mount the zero-dependency stdio MCP server in `.mcp.json` (10 seconds):
+Start with `workshop_guide_me` and a goal or local file, for example `{"input":"rows.jsonl","scope":"synthetic_lab"}`. From a shell use `python3 -B -S -m workshop guide --input rows.jsonl --scope synthetic_lab`. Without data, supply `--goal "Flag late parcels"` instead of a file.
+
+Run only `next_command`. Respect `blocked_now` and stop when the command is null. Use a separate `--state` for each dataset. If a metric is unmeasured, use `advise preflight --dataset rows.jsonl --scope synthetic_lab` on observed cases before blocking training. Keep reserved data out of training.
+
+Mount the zero-dependency stdio MCP server in `.mcp.json`.
 
 ```json
 {
@@ -20,7 +24,7 @@ Do **not** read all 16 skills or guess post-training heuristics. Mount the zero-
 }
 ```
 
-## Run This Exact 3-Call Loop
+## Individual diagnostics for custom comparisons
 
 1. **`workshop_generalize_problem`** — Pass `goal_summary`, 5–50 raw `sample_records`, `mistake_costs` (`fp_cost`, `fn_cost`), and optional `latency_budget_ms`.
    - Returns 1 of 7 canonical decision archetypes, rejects trivial row-index group keys (`row_id`), flags repeated-group leakage (`user_id`, `scene_id`, `session_id`), and emits a runnable Python adapter.

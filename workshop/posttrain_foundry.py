@@ -16,6 +16,8 @@ from pathlib import Path
 import re
 from typing import Any, Iterable, Mapping, Sequence
 
+from workshop._platform import atomic_json
+from workshop.dataset_scope import DatasetScope, UNMEASURED, UNSPECIFIED
 from workshop.lab_ui import (
     build_demo_lab_spec,
     export_tactile_lab,
@@ -979,10 +981,14 @@ class ManifestAudit:
     violations: tuple[str, ...]
     warnings: tuple[str, ...]
     group_split_audit: GroupSplitAudit | None = None
+    scope: str = UNSPECIFIED
+    dataset_sha256: str = UNMEASURED
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "valid": self.valid,
+            "scope": self.scope,
+            "dataset_sha256": self.dataset_sha256,
             "base_model": self.base_model,
             "stage_count": self.stage_count,
             "group_key": self.group_key,
@@ -1010,6 +1016,7 @@ def build_reference_posttrain_manifest(
     train_groups: Sequence[str] | None = None,
     val_groups: Sequence[str] | None = None,
     holdout_groups: Sequence[str] | None = None,
+    provenance: DatasetScope = DatasetScope(),
 ) -> dict[str, Any]:
     """Construct a complete, audited GPU post-training manifest using IBM Granite by default."""
     mix = (
@@ -1039,6 +1046,7 @@ def build_reference_posttrain_manifest(
 
     return {
         "schema": "workshop-posttrain-manifest/v1",
+        **provenance.to_dict(),
         "task_name": task_name,
         "base_model": base_model,
         "architecture": {
@@ -1093,13 +1101,19 @@ def validate_gpu_posttrain_manifest(
     manifest: Mapping[str, Any],
     *,
     extra_blocked_model_sha16: Iterable[str] = (),
+    expected: DatasetScope | None = None,
 ) -> ManifestAudit:
     """Validate a declarative GPU post-training manifest against all foundry safety invariants."""
     if not isinstance(manifest, Mapping):
         raise ValueError("manifest must be a mapping")
+    provenance = DatasetScope.from_receipt(manifest)
+    if expected is not None:
+        provenance.require_same(expected)
 
     violations: list[str] = []
     warnings: list[str] = []
+    if provenance.scope == "holdout_eval":
+        violations.append("HOLDOUT_LOCKED")
 
     raw_model = manifest.get("base_model")
     base_model = str(raw_model).strip() if raw_model is not None else ""
@@ -1225,6 +1239,7 @@ def validate_gpu_posttrain_manifest(
             violations.append("INVALID_CONFORMAL_ALPHA")
 
     return ManifestAudit(
+        **provenance.to_dict(),
         valid=(len(violations) == 0),
         base_model=base_model,
         stage_count=stage_count,
@@ -1442,9 +1457,9 @@ def compile_foundry_workbench(
     man_path = dest / "manifest.json"
     lab_path = dest / "lab.html"
 
-    diag_path.write_text(json.dumps(diag_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    curr_path.write_text(json.dumps(curr_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    man_path.write_text(json.dumps(manifest_payload, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    atomic_json(diag_path, diag_payload)
+    atomic_json(curr_path, curr_payload)
+    atomic_json(man_path, manifest_payload)
     lab_verdict = export_tactile_lab(lab_spec, lab_path)
 
     return {

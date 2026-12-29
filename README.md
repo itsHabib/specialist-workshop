@@ -2,6 +2,18 @@
 
 When your software makes a repeated decision with hard safety rules and real failure costs (routing requests, ranking plans, pricing risk, or post-training a small model), **Specialist Workshop** tests whether a `< 0.05 ms` lookup table or decision tree already beats a neural net, wraps learned rankers in deterministic pre/post guards, blocks group data leaks, and diagnoses post-training bottlenecks — using **zero external Python dependencies**. Rather than promising that models or agents avoid failure automatically, it gives you concrete CPU checks (from catching a single regressed directory entry after six edits to compiling C11/SIMD kernels for compact models like `ibm-granite/granite-4.2-3b`) so you can verify what actually improved before shipping or training.
 
+### Start with one command (Python 3.12+, standard library)
+
+If you or a small agent need to decide what to try next, describe the decision from the checkout root.
+
+```sh
+python3 -B -S -m workshop guide --goal "Flag late parcels" --fp-cost 4 --fn-cost 1 --scope synthetic_lab
+```
+
+Here a false alarm costs four times as much as a miss. Use the five lines as a template for your own observations in `rows.jsonl`, then follow only `NEXT_COMMAND`. With data ready, start with `--input rows.jsonl` in place of `--goal`. The guide lists blocked actions and records each verified step in `.workshop_playbook.json`. Use a separate state file for each dataset. For PowerShell, use `python` and add `--shell powershell`.
+
+MCP clients can start with [`workshop_guide_me`](docs/AGENT-ADOPTION.md#one-command-at-a-time) and the same goal or file. A rate measured on one dataset cannot block a different dataset. Run `python3 -B -S -m workshop advise preflight --scope synthetic_lab --dataset rows.jsonl` on labeled verifier observations to measure readiness directly.
+
 ### 60-Second Copy-Paste Quickstart (stdlib Python 3.12+)
 
 ```sh
@@ -67,7 +79,7 @@ python3 -B -S -m workshop advise integration-gate --demo
 
 Run these separately. The first and last intentionally exit 2. In the routing trial, compare the lower confidence bounds for arm 5 against blind search and specialist-guided search. The advantage over the specialist is too uncertain to justify the larger model.
 
-The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 13 tools locally.
+The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 14 tools locally.
 
 ### Run the full workshop
 
@@ -135,7 +147,7 @@ Point the agent at one file below. Keep the checkout available for scripts and e
 
 | Skill | Job |
 |---|---|
-| [ask-workshop](skills/ask-workshop/SKILL.md) | 3-call stdio MCP & CLI autopilot for smaller models (`generalize -> next_step -> ratchet_compare`). |
+| [ask-workshop](skills/ask-workshop/SKILL.md) | Get one checked next command from a goal, a decision table or a rollout file. |
 | [first-slice](skills/first-slice/SKILL.md) | Plan the first working version and its acceptance test. |
 | [next-experiment](skills/next-experiment/SKILL.md) | Find one comparison that would change the next decision. |
 | [contract-lock-harness](skills/contract-lock-harness/SKILL.md) | Freeze scoring and check that planted defects fail. |

@@ -1,8 +1,36 @@
 # Give a small agent a checkable job
 
-Start with one decision, a fixed example and a way to tell whether the answer is right. Give the agent one [skill](../README.md#give-an-agent-one-job), the input path and a stopping condition. Run from the checkout root in the [project environment](../README.md#quick-start).
+## One command at a time
 
-For smaller models (`3B–8B` open models or lightweight coding agents), mount the zero-dependency stdio MCP server via [`.mcp.json`](../.mcp.json) (`python3 -B -m workshop mcp`) and point the model at [`skills/ask-workshop/SKILL.md`](../skills/ask-workshop/SKILL.md). Instead of reading all skills at once, the model executes three compact calls (`workshop_generalize_problem -> workshop_diagnose_and_next_step -> workshop_ratchet_compare`), receiving `< 400`-token prescriptions and automatic `.workshop_ratchet.json` regression protection ([8-trap benchmark](../experiments/advisor_lab/README.md)).
+An agent deciding whether to replace a routing rule needs an independent comparison. Give it a goal or the local file and ask it to follow only `next_command`, respect `blocked_now` and stop when the command is null. Run from the checkout root.
+
+```sh
+python3 -B -S -m workshop guide --input rows.jsonl --scope synthetic_lab --fp-cost 4 --fn-cost 1 --json
+```
+
+Without data, use `--goal "Flag late parcels"` for a five-line example to replace. In [stdio MCP](../.mcp.json), call `workshop_guide_me` with `{"goal":"Flag late parcels"}` or `{"input":"rows.jsonl","scope":"synthetic_lab"}`. The [agent skill](../skills/ask-workshop/SKILL.md) also covers the individual diagnostic tools.
+
+**Decision rows.** Use CSV, a JSON array, a JSON object with `records`, or JSONL. Include a stable group ID, binary `y` or `label`, decision-time features and, if available, the old and proposed predictions. Keep repeated IDs together. Repeat the intake with `--group-key` to correct the suggestion before sealing. Treat fewer than 30 groups as exploratory.
+
+```jsonl
+{"route_id":"r1","features":{"distance":14},"label":1,"baseline":0,"p_new":0.9}
+{"route_id":"r2","features":{"distance":3},"label":0,"baseline":0,"p_new":0.1}
+```
+
+The first command seals groups and checks the training feature ceiling. Preflight checks labels, feature types and any recorded verifier evidence. Without verifier observations the comparison is development-only. The five policies are the rule (always negative if omitted), training prevalence, exact lookup, gradient-boosted stumps and the proposal (a fitted tree if omitted). Ratchet compares the proposal to the cheapest baseline on development groups. A tie can keep the baseline. No sealed group is scored. The separate search-policy comparison below requires actual search costs.
+
+**Resume.** Repeating a printed `--run` command is safe. A call with just `--state .workshop_playbook.json` advances one pending decision gate. Repeating the intake shows progress. The ledger binds completed gates to the file's SHA-256 and scope. Use a new `--state` for changed data or costs. Keep the ledger private. On Windows use `python`, `--shell powershell` for quoted paths and `--ascii` for older consoles.
+
+**Rollouts.** Supply `candidate_losses` or `rollouts`, a group ID and an optional zero-based `selected_index` (default first). Loss at most 0.5 counts as solved unless a JSON envelope sets `solve_threshold`. Below 0.65 Pass@K the guide blocks DPO, GRPO and PPO. A follow-up can extract verified examples or draft a manifest. It never launches training. Only training rows enter a curriculum when split labels are present.
+
+**Scope.** A product replay with 16% menu coverage says nothing about a separate synthetic dataset. Try the first check below to see `SCOPE_MISMATCH_UNMEASURED` (exit 2). The second measures the lab directly from the flags described under Readiness. Use `--target-dataset PATH --target-scope NAME` for an exact file comparison. Bare rates carry `dataset_sha256: unmeasured`. Pass the same `--dataset` and `--scope` when creating and validating a `posttrain manifest` or reusing an `advise ratchet` ledger.
+
+```sh
+python3 -B -S -m workshop advise preflight --menu-coverage 0.16 --scope product_replay --target-dataset synthetic_lab
+python3 -B -S -m workshop advise preflight --dataset rows.jsonl --scope synthetic_lab
+```
+
+Use `synthetic_lab`, `product_replay`, `live_shadow` or `holdout_eval`. Holdout evaluation stays locked. On a file with explicit splits, preflight measures training rows only. Use a stable `case_id` on observations and scored rows so the ratchet can check their identity and labels. A file fingerprint alone cannot establish that predictions came from that file.
 
 ## Decide whether to train or merge in v2.5
 
@@ -15,7 +43,7 @@ Before training a query planner, check that it receives valid choices and can re
 | `python3 -B -S -m workshop posttrain trace-ledger --demo` | `workshop_trace_ledger` | Inspect a repair, an impossible case, a quarantined regression and the interval for 17 wins in 20 cases. |
 | `python3 -B -S -m workshop advise integration-gate --demo` | `workshop_integration_gate` | At the default costs, 2 × 1 − 13 × 10 gives utility −128. Check the missing fixture and bisect the stack. Exit 2. |
 
-Run `python3 -B -S -m workshop mcp --self-test` to exercise all 13 tools. Replace `--demo` with `--input trial.json` or `--input trial.jsonl`. Use `--out report.json` to save a report. In MCP, send `{"demo":true}`, a `records` array or a `records_path`. Supply thresholds alongside the input.
+Run `python3 -B -S -m workshop mcp --self-test` to exercise all 14 tools. Replace `--demo` with `--input trial.json` or `--input trial.jsonl`. Use `--out report.json` to save a report. In MCP, send `{"demo":true}`, a `records` array or a `records_path`. Supply thresholds alongside the input.
 
 **Readiness.** Pass the three required rates directly or inside `metrics` or `intake`. Only the last two rates may be omitted and default to zero. This example meets all five limits.
 

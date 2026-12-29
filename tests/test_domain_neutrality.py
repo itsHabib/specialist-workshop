@@ -165,6 +165,11 @@ _V6_STRICT_FILES = (
     "workshop/trace_ledger.py",
     "workshop/integration_gate.py",
     "tests/test_workshop_v25_readiness_bakeoff_ledger_integration.py",
+    "workshop/guide.py",
+    "workshop/_guide_decisions.py",
+    "workshop/dataset_scope.py",
+    "workshop/_platform.py",
+    "tests/test_v26_guide_and_scope.py",
 )
 
 _TEXT_SUFFIXES = {

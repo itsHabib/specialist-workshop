@@ -29,11 +29,14 @@ import re
 import runpy
 import subprocess
 import sys
-import tempfile
 import tokenize
 from types import MappingProxyType, SimpleNamespace
 from typing import Any, Callable, Mapping, Sequence
 
+if __package__:
+    from ._platform import atomic_writer
+else:  # Preserve direct execution with python workshop/contract_lock.py.
+    from _platform import atomic_writer
 
 _SCHEMA = "specialist-workshop/contract-lock-v1"
 _DEFAULT_LOCK = ".contract-lock.json"
@@ -311,9 +314,8 @@ def _check_files(expected: Mapping[str, str], directory: Path = Path(".")) -> No
 
 
 def _write_json(path: Path, text: str) -> None:
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False, mode="w", encoding="utf-8") as temp:
-        temp.write(text + "\n")
-    Path(temp.name).replace(path)
+    with atomic_writer(path) as stream:
+        stream.write(text + "\n")
 
 
 def _valid(spec: ContractSpec, case: Any) -> bool:

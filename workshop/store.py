@@ -3,10 +3,10 @@
 import json
 import os
 from pathlib import Path
-import tempfile
 import time
 import uuid
 
+from workshop._platform import atomic_writer
 from workshop.domain import Skill, digest
 from workshop.local_model import MODEL_ID, MODEL_REVISION
 
@@ -15,21 +15,12 @@ STATE = Path(os.environ.get("WORKSHOP_STATE", ROOT / ".state")).resolve()
 
 
 def atomic_json(path, value):
-    path.parent.mkdir(parents=True, exist_ok=True)
-    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix=".write-")
-    try:
-        with os.fdopen(fd, "w") as stream:
-            json.dump(value, stream, indent=2, ensure_ascii=False)
-            stream.flush()
-            os.fsync(stream.fileno())
-        os.replace(temporary, path)
-    finally:
-        if os.path.exists(temporary):
-            os.unlink(temporary)
+    with atomic_writer(path) as stream:
+        json.dump(value, stream, indent=2, ensure_ascii=False)
 
 
 def read_json(path):
-    return json.loads(path.read_text())
+    return json.loads(path.read_text(encoding="utf-8"))
 
 
 def initialize():

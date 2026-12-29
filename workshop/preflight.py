@@ -12,6 +12,7 @@ from pathlib import Path
 import sys
 from typing import Any, Callable, Sequence
 
+from workshop._platform import atomic_writer, safe_stdio
 from workshop.cascade import ConstraintGuard, DeclarativeRule
 from workshop.claim_dag import SpecificityClaimPlanner
 from workshop.monotonic_metrics import (
@@ -1798,11 +1799,12 @@ def main(argv: Sequence[str] | None = None) -> int:
             angle_tolerance_deg=auditor.angle_tolerance_deg,
         )
         out_path = Path(args.sanitized_path)
-        out_path.parent.mkdir(parents=True, exist_ok=True)
-        if out_path.suffix.lower() == ".jsonl":
-            out_path.write_text("\n".join(json.dumps(r) for r in records) + "\n", encoding="utf-8")
-        else:
-            out_path.write_text(json.dumps(records, indent=2) + "\n", encoding="utf-8")
+        with atomic_writer(out_path) as stream:
+            if out_path.suffix.lower() == ".jsonl":
+                for row in records:
+                    stream.write(json.dumps(row) + "\n")
+            else:
+                stream.write(json.dumps(records, indent=2) + "\n")
         print(
             f"SANITIZED WRITTEN: {out_path} "
             f"(rows {rem_summary['rows_before']}->{rem_summary['rows_after']}, "
@@ -1843,4 +1845,5 @@ def main(argv: Sequence[str] | None = None) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    with safe_stdio():
+        raise SystemExit(main())

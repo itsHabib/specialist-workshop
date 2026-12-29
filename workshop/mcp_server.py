@@ -557,7 +557,7 @@ def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = No
 
 
 def _run_ratchet(args: Mapping[str, Any]) -> dict[str, Any]:
-    from workshop.next_step_advisor import verify_panel_observations
+    from workshop.next_step_advisor import _reserved_panel, verify_panel_observations
 
     dataset = args.get("dataset")
     require_distinct_output(args.get("ratchet_path"), dataset, args.get("before_path"), args.get("after_path"))
@@ -576,6 +576,8 @@ def _run_ratchet(args: Mapping[str, Any]) -> dict[str, Any]:
             rows = load_records_or_json_path(path)
         if isinstance(rows, Mapping):
             source.check_metadata(rows)
+            if _reserved_panel(rows):
+                raise ScopeMismatchError("A reserved panel cannot drive a development ratchet.")
         return _record_rows(rows) if rows is not None else None
 
     before_rows, after_rows = panel("before"), panel("after")

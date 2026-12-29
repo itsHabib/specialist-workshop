@@ -583,6 +583,9 @@ def test_rollout_calibration_parses_values_before_testing_truth(tmp_path):
     {"rollouts": [{"loss": 1, "solved": False}, {"loss": 0, "solved": False}]},
     {"rollouts": [{"reward": 10}, {"reward": 20}]},
     {"candidate_losses": [1, 0], "candidate_validity": [False, False]},
+    {"candidate_losses": [1, 0], "candidates": [{"valid": False}, {"valid": False}]},
+    {"candidate_losses": [1, 0], "rollouts": [{"valid": False}, {"valid": False}]},
+    {"candidate_losses": [1, 0], "rollouts": [{"loss": 1}, {"loss": 1}]},
 ])
 def test_malformed_or_contradictory_losses_cannot_create_training_examples(tmp_path, bad):
     state = tmp_path / "book.json"
@@ -590,6 +593,23 @@ def test_malformed_or_contradictory_losses_cannot_create_training_examples(tmp_p
     with pytest.raises(ValueError):
         guide_me(input_path=path, state=state)
     assert not state.exists()
+
+
+def test_reserved_scores_cannot_advance_a_ratchet_even_with_an_open_reference(tmp_path):
+    rows = [{"case_id": "a", "split": "sealed", "before_loss": 1, "after_loss": 0}]
+    reference = _jsonl(tmp_path / "open.jsonl", [{"case_id": "a", "split": "dev"}])
+    after = _jsonl(tmp_path / "scores.jsonl", rows)
+    ledger = tmp_path / "champion.json"
+    for flags in ((), ("--dataset", reference)):
+        result = _json("advise", "ratchet", "--after", after, "--ratchet", ledger, *flags, status=2)
+        assert result["verdict"] == "REVERT_REGRESSION" and "HOLDOUT_LOCKED" in result["triggered_regressions"]
+        assert result["metrics_after"] == {} and not result["ratchet_state_updated"] and not ledger.exists()
+    envelope = {"records": [{"case_id": "a", "before_loss": 1, "after_loss": 0}], "partition": "heldout"}
+    with pytest.raises(ScopeMismatchError):
+        WorkshopMCPServer().dispatch_tool("workshop_ratchet_compare", {
+            "after": envelope, "ratchet_path": str(ledger),
+        })
+    assert not ledger.exists()
 
 
 def test_command_rendering_quotes_unusual_arguments_and_replays_dash_values(tmp_path):

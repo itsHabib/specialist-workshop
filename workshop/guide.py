@@ -44,7 +44,7 @@ def _archetype(goal: str, columns=()) -> str:
 
 
 def _group_profile(rows: list[dict], columns: list[str], hint: str | None) -> tuple[dict, list, list]:
-    if hint is not None and (not isinstance(hint, str) or hint not in columns or hint.lower() in _TRIVIAL_ROW_KEYS):
+    if hint is not None and hint not in columns:
         raise ValueError(f"Expected a real group column, got {hint!r}")
     common, audit = _infer_common_schema(rows, columns, None, hint, None)
     candidates = []
@@ -219,7 +219,11 @@ def guide_me(
     source, rows, meta = read_dataset(path, None if book["scope"] == "unspecified" else book["scope"])
     if "input" in book:
         DatasetScope.from_receipt(book).require_same(source, measured=True)
-    visible = [] if source.scope == "holdout_eval" else open_split_rows(rows, training_only=False)
+    hint = config.get("group_key") or meta.get("group_hint")
+    if hint is not None and (not isinstance(hint, str) or hint.lower() in _TRIVIAL_ROW_KEYS
+                             or not any(hint in row for row in rows)):
+        raise ValueError(f"Expected a real group column, got {hint!r}")
+    visible = [] if source.scope == "holdout_eval" else open_split_rows(rows, training_only=False, group_hint=hint)
     if not visible:
         book.update(source.to_dict(), input=str(Path(path).resolve()), kind="reserved")
         _save(state_path, book, previous)
@@ -230,7 +234,7 @@ def guide_me(
             "next_command": None, "completed_gates": [],
         }
     columns = _collect_columns(visible)
-    profile, candidates, warnings = _group_profile(rows, columns, config.get("group_key") or meta.get("group_hint"))
+    profile, candidates, warnings = _group_profile(rows, columns, hint)
     rollout = "candidate_losses" in columns or "rollouts" in columns
     by_name = {c.lower(): c for c in columns}
     label = next((by_name[k] for k in _OUTCOME_CANDIDATES if k in by_name), None)

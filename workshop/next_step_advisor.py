@@ -63,6 +63,7 @@ from workshop.problem_generalizer import (
     HOLDOUT_SPLIT_LABELS,
     TRAIN_SPLIT_LABELS,
     VAL_SPLIT_LABELS,
+    _SPLIT_CANDIDATES,
     _coerce_finite_float,
     _try_binary_int,
     generalize_problem,
@@ -1535,6 +1536,11 @@ def verify_panel_observations(reference, *panels) -> None:
                 raise ScopeMismatchError(f"Group differs from the dataset for {cid!r}.")
 
 
+def _reserved_panel(row: Mapping[str, Any]) -> bool:
+    return any(key.lower() in _SPLIT_CANDIDATES and str(value).strip().lower() in HOLDOUT_SPLIT_LABELS
+               for key, value in row.items())
+
+
 def _extract_binary_prob(rec: Mapping[str, Any], keys: Sequence[str], cid: str, side: str) -> float:
     for k in keys:
         if k in rec and rec[k] is not None:
@@ -1912,6 +1918,17 @@ def ratchet_compare(
             if not isinstance(row, Mapping):
                 raise ValueError("Ratchet panels need rows of objects")
             provenance.check_metadata(row)
+            if _reserved_panel(row):
+                # Preserve a regression receipt while refusing to score or persist held-out cases.
+                return RatchetComparisonReport(
+                    verdict="REVERT_REGRESSION", primary_reason="Reserved cases cannot drive a development ratchet.",
+                    gates_passed={"identity_and_leak_gate": False},
+                    triggered_regressions=("GROUP_LEAKAGE_REJECTED", "HOLDOUT_LOCKED"),
+                    metrics_before={}, metrics_after={}, metrics_delta={}, slice_breakdown={},
+                    forgotten_case_ids=(), newly_solved_case_ids=(), ratchet_state_updated=False,
+                    champion_step=int(persisted.get("champion_step", 0)) if persisted else 0,
+                    next_action_hint="Supply only open development scores.", **provenance.to_dict(),
+                )
 
     eff_fp_cost = (
         _coerce_finite_float(fp_cost, "fp_cost")

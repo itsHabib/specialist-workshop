@@ -1587,24 +1587,34 @@ def project_rollout_dataset(
             row["candidate_rewards"] = raw["candidate_rewards"]
         if isinstance(raw.get("rollouts"), list) and raw["rollouts"] and isinstance(raw["rollouts"][0], dict):
             row.setdefault("candidates", raw["rollouts"])
-        if solve_threshold is not None and field:
+        if (solve_threshold is not None or training_only) and field:
             _check_rollout_outcomes(raw, row["candidate_losses"], solve_threshold, field)
     return projected
 
 
-def _check_rollout_outcomes(raw: Mapping[str, Any], losses: list[float], threshold: float, field: str) -> None:
+def _check_rollout_outcomes(raw: Mapping[str, Any], losses: list[float], threshold: float | None, field: str) -> None:
     """A cheap but explicitly invalid rollout must never become a solved anchor."""
-    menu = raw[field]
     checks = [raw[key] for key in ("candidate_outcomes", "candidate_validity", "candidate_valid") if key in raw]
-    if isinstance(menu, list) and isinstance(menu[0], Mapping):
-        if not any(all(key in item for item in menu) for key in ("loss", "cost")):
+    # Numeric losses may accompany a separate menu used as the exported training payload.
+    for name in ("candidate_losses", "rollouts", *_MENU_KEYS):
+        menu = raw.get(name)
+        if not isinstance(menu, list) or not any(isinstance(item, Mapping) for item in menu):
+            continue
+        if len(menu) != len(losses) or not all(isinstance(item, Mapping) for item in menu):
+            raise ValueError("Candidate objects must align with the loss list")
+        if name == field and not any(all(key in item for item in menu) for key in ("loss", "cost")):
             for key in ("score", "reward"):
                 if all(key in item for item in menu) and any(_try_unit_interval_float(item[key]) is None for item in menu):
                     raise ValueError("Supply candidate_losses for scores outside [0, 1]")
+        if name != field and any(item.get("loss") is not None and _coerce_finite_float(item["loss"], "loss") != loss
+                                 for item, loss in zip(menu, losses)):
+            raise ValueError("Candidate objects contradict their supplied losses")
         outcomes = [_menu_outcome(item) for item in menu]
         if any(value is not None for value in outcomes):
             checks.append(outcomes)
     for outcomes in checks:
+        if threshold is None:
+            raise ValueError("Provide --solve-threshold to check the candidate outcomes before mining")
         if not isinstance(outcomes, list) or len(outcomes) != len(losses):
             raise ValueError("Candidate outcomes must align with the loss list")
         for outcome, loss in zip(outcomes, losses):

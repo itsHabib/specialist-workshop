@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 from pathlib import Path
 import sys
 from typing import Any, Callable
@@ -444,7 +445,18 @@ def _cmd_posttrain(args: argparse.Namespace) -> int:
             _emit_report(audit.to_dict(), args.out)
             return 0 if audit.valid else 2
 
-        source = DatasetScope.from_path(args.scope, args.dataset)
+        if not math.isfinite(args.modality_dropout_p) or not math.isfinite(args.conformal_alpha):
+            raise ValueError("modality_dropout_p and conformal_alpha must be finite numbers")
+        if args.dataset and Path(args.dataset).suffix.lower() in {".jsonl", ".json", ".csv"}:
+            from workshop.problem_generalizer import _collect_columns, open_split_rows
+
+            source, ds_rows, _ = read_dataset(args.dataset, args.scope)
+            cols = _collect_columns(ds_rows)
+            hint = args.group_key if args.group_key in cols else None
+            if source.scope != "holdout_eval" and not open_split_rows(ds_rows, training_only=False, group_hint=hint):
+                raise ScopeMismatchError("Reserved evaluation data cannot drive post-training manifests.")
+        else:
+            source = DatasetScope.from_path(args.scope, args.dataset)
         if args.expect_sha256:
             DatasetScope(source.scope, args.expect_sha256).require_same(source, measured=True)
         manifest = build_reference_posttrain_manifest(
@@ -747,7 +759,8 @@ def _cmd_advise(args: argparse.Namespace) -> int:
         if rep.companion_cli_command and args.input and (args.shell or sys.platform == "win32"):
             from dataclasses import replace
 
-            flags = ["--group-hint", args.group_hint] if args.group_hint else []
+            hint = args.group_hint or (raw.get("group_hint") if isinstance(raw, dict) else None)
+            flags = ["--group-hint", str(hint)] if hint else []
             rep = replace(rep, companion_cli_command=render_command(
                 "posttrain", "diagnose", *flags, "--", args.input, shell=args.shell,
             ))

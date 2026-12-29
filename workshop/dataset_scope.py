@@ -104,12 +104,14 @@ def parse_records(path: Path, raw: bytes) -> Any:
     def decode(value: str) -> Any:
         return json.loads(value, parse_constant=_reject_non_finite_json, parse_float=_parse_json_float)
 
+    lines = [line for line in text.splitlines() if line.strip()]
     if path.suffix.lower() != ".jsonl":
         try:
             return decode(text)
-        except json.JSONDecodeError:
-            pass
-    return [decode(line) for line in text.splitlines() if line.strip()]
+        except json.JSONDecodeError as exc:
+            if len(lines) <= 1 or not all(line.lstrip().startswith("{") for line in lines):
+                raise exc
+    return [decode(line) for line in lines]
 
 
 def load_records_or_json_path(path_str: str) -> Any:

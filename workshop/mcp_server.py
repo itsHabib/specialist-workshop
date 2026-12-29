@@ -519,6 +519,8 @@ def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = No
     if tool == TOOL_READINESS_PREFLIGHT:
         from workshop.readiness_preflight import build_demo_readiness_preflight_intake, readiness_receipt
 
+        if not isinstance(args, dict):
+            raise TypeError("readiness preflight arguments must be a dictionary")
         fields = (*_PROVENANCE, "target_scope", "target_dataset")
         provenance = {key: args.pop(key) for key in fields if key in args}
         data = _diagnostic_input(args, build_demo_readiness_preflight_intake)
@@ -692,6 +694,8 @@ class WorkshopMCPServer:
             )
 
         if tool_name == TOOL_RATCHET_COMPARE:
+            if args.get("after") is None and not args.get("after_path"):
+                raise ValueError("provide after records list or after_path")
             return _run_ratchet(args)
 
         if tool_name == TOOL_COMPILE_EDGE_BUNDLE:

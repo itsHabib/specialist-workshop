@@ -22,17 +22,26 @@ from workshop.readiness_preflight import measure_readiness
 from workshop.sealed_hash_ledger import CryptographicModuloGroupSealer
 
 BASELINES = ("baseline", "baseline_prediction", "rule", *_PROB_BASELINE_KEYS, *_DISCRETE_BASELINE_KEYS)
-CANDIDATES = (*_PROB_CANDIDATE_KEYS, "prediction", "candidate")
+CANDIDATES = (*(k for k in _PROB_CANDIDATE_KEYS if k != "score"), "prediction", "candidate")
+STRICT_PROB_KEYS = frozenset({*_PROB_BASELINE_KEYS, *(k for k in _PROB_CANDIDATE_KEYS if k != "score")})
 DIAGNOSTICS = (
     "menu_has_valid_candidate", "true_failure", "verifier_flagged_failure",
     "feature_corrupted", "missing_required_input",
 )
 _EXCLUDE = {
-    *_OUTCOME_CANDIDATES, *_SPLIT_CANDIDATES, *BASELINES, *CANDIDATES, *DIAGNOSTICS,
+    *_OUTCOME_CANDIDATES, *_SPLIT_CANDIDATES, *STRICT_PROB_KEYS, *DIAGNOSTICS,
     "scope", "dataset_sha256", "id", "group", "slice", "slices", "arms", "index",
-    "loss", "score", "reward", "selected_loss", "baseline_loss", "result", "truth",
+    "loss", "reward", "selected_loss", "baseline_loss", "result", "truth",
     *(key for pair in (*_RETENTION_PAIR_CANDIDATES, *_CHECK_PAIR_CANDIDATES) for key in pair),
 }
+
+
+def _is_prob_value(value: Any) -> bool:
+    return _try_unit_interval_float(value, allow_bool=True) is not None or _try_binary_int(value) is not None
+
+
+def is_prob_column(rows: list[dict], field: str) -> bool:
+    return bool(rows) and all(field in row and _is_prob_value(row.get(field)) for row in rows)
 
 
 def partition(rows: list[dict], group: str, split: str | None, entity_keys: list[str]) -> tuple[list, list, int]:
@@ -86,9 +95,31 @@ def partition(rows: list[dict], group: str, split: str | None, entity_keys: list
     return pool, dev, len(sealed)
 
 
-def _features(row: dict, group: str) -> dict:
-    raw = row.get("features", row.get("state", row))
-    if isinstance(raw, str) and raw.startswith(("{", "[")):
+def _is_nested_features(value: Any) -> bool:
+    return isinstance(value, (dict, list)) or (
+        isinstance(value, str) and value.lstrip().startswith(("{", "["))
+    )
+
+
+def _coerce_feature_value(value: Any) -> str | int | float:
+    if isinstance(value, bool):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return float(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _features(row: dict, group: str, drop_cols: frozenset[str] = frozenset()) -> dict:
+    if "features" in row:
+        raw = row["features"]
+    elif _is_nested_features(row.get("state")):
+        raw = row["state"]
+    else:
+        raw = row
+    if isinstance(raw, str) and raw.lstrip().startswith(("{", "[")):
         raw = json.loads(raw)
     if isinstance(raw, list):
         raw = {f"x{i}": value for i, value in enumerate(raw)}
@@ -96,35 +127,43 @@ def _features(row: dict, group: str) -> dict:
         raw = {"features": raw}
     state = {}
     for name, value in raw.items():
-        if name == group or name.lower() in _EXCLUDE or re.search(r"(_id|_key|_label|_outcome)$", name, re.I):
+        low = name.lower()
+        if name == group or low in _EXCLUDE or low in drop_cols or re.search(r"(_id|_key|_label|_outcome)$", name, re.I):
             continue
         if not isinstance(value, (str, int, float)) or value == "":
             continue
-        if isinstance(value, str):
-            try:
-                value = float(value)
-            except ValueError:
-                pass
+        value = _coerce_feature_value(value)
         if isinstance(value, float) and not math.isfinite(value):
             raise ValueError(f"Non-finite feature {name}")
         state[name] = value
     return state
 
 
+def _prediction_drop_cols(config: dict) -> frozenset[str]:
+    explicit = {str(config[k]).lower() for k in ("baseline_key", "candidate_key") if config.get(k)}
+    prob_cols = {str(c).lower() for c in config.get("prob_prediction_cols", ())}
+    return frozenset(explicit | prob_cols)
+
+
+def _observed_state(row: dict, group: str, base: str | None, drop_cols: frozenset[str] = frozenset()) -> dict:
+    state = _features(row, group, drop_cols)
+    if not state and base:
+        # A rule-only table can test whether its observable output is sufficient.
+        state = {"rule_output": _prob(row, base)}
+    if not state:
+        raise ValueError("Supply observed decision-time features in a features object or table columns")
+    return state
+
+
 def _labeled(rows: list[dict], config: dict) -> list[dict]:
     group, label, base = config["group_key"], config["label_key"], config["baseline_key"]
+    drop_cols = _prediction_drop_cols(config)
     result = []
     for row in rows:
         target = _try_binary_int(row.get(label))
         if target is None:
             raise ValueError(f"Supply a binary outcome in {label} for each decision")
-        state = _features(row, group)
-        if not state and base:
-            # A rule-only table can test whether its observable output is sufficient.
-            state = {"rule_output": _prob(row, base)}
-        if not state:
-            raise ValueError("Supply observed decision-time features in a features object or table columns")
-        result.append({"target": target, "state": state})
+        result.append({"target": target, "state": _observed_state(row, group, base, drop_cols)})
     return result
 
 
@@ -229,7 +268,13 @@ def decision_step(gate: str, rows: list, config: dict, source: DatasetScope, com
     train = _labeled(pool, config)
     if gate == "seal-ceiling":
         keys = train[0]["state"].keys()
-        if any(row["state"].keys() != keys for row in train):
+        drop_cols = _prediction_drop_cols(config)
+        dev_states = [_observed_state(r, group, config["baseline_key"], drop_cols) for r in development]
+        if any(
+            state.keys() != keys
+            or any(isinstance(state[k], str) != isinstance(train[0]["state"][k], str) for k in keys)
+            for state in (*(r["state"] for r in train), *dev_states)
+        ):
             raise ValueError("Use the same decision-time features on every training row")
         bound = diagnose_pipeline_ceiling([
             {"target_action": str(r["target"]), "stage_states": {"features": r["state"]}} for r in train

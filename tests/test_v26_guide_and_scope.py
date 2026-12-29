@@ -684,3 +684,83 @@ def test_advisor_leakage_benchmark_compares_validation_groups_only(tmp_path):
     assert trap["naive_failure"] == "GROUP_LEAKAGE_REJECTED" and trap["advised_passed"]
     assert trap["advised_receipt"]["disjoint_holdout_cost"] is None
     assert trap["advised_receipt"]["disjoint_validation_cost"] is not None
+
+
+def test_flat_state_column_mixed_feature_types_and_broken_json_fail_honestly(tmp_path):
+    rows = [
+        {"route_id": f"r{i // 2}", "state": "CA" if i % 2 else "WA", "distance": i % 4,
+         "urgent": bool(i % 2), "label": i % 2, "baseline": 0}
+        for i in range(40)
+    ]
+    path = _jsonl(tmp_path / "flat_state.jsonl", rows)
+    state = tmp_path / "flat_book.json"
+    guide_me(input_path=path, state=state)
+    sealed = guide_me(state=state)
+    assert sealed["evidence"]["features"] == ["distance", "state", "urgent"]
+
+    mixed = [dict(r, split="train" if i < 28 else "dev",
+                  distance="unknown" if i == 3 else str(i % 4)) for i, r in enumerate(rows)]
+    mixed_path = _jsonl(tmp_path / "mixed.jsonl", mixed)
+    mixed_state = tmp_path / "mixed_book.json"
+    guide_me(input_path=mixed_path, state=mixed_state)
+    with pytest.raises(ValueError, match="same decision-time features"):
+        guide_me(state=mixed_state)
+    assert json.loads(mixed_state.read_text())["completed"] == []
+
+    broken = tmp_path / "broken.json"
+    broken.write_text('{\n  "records": [\n    {"y": 1,}\n  ]\n}\n', encoding="utf-8")
+    with pytest.raises(json.JSONDecodeError) as exc_info:
+        guide_me(input_path=broken, state=tmp_path / "broken_book.json")
+    assert exc_info.value.lineno == 3
+
+
+def test_menu_aliases_candidate_field_hints_and_feature_score_columns_stay_sound(tmp_path):
+    for row in (
+        {"group_id": "g1", "candidates": [{"loss": 1.0, "valid": False}, {"loss": 0.0, "valid": False}]},
+        {"group_id": "g1", "rollout_losses": [1.0, 0.0], "candidate_validity": [False, False]},
+    ):
+        bad_menu = _jsonl(tmp_path / "bad_menu.jsonl", [row])
+        assert "conflict" in _cli("posttrain", "curriculum", bad_menu, "--solve-threshold", "0.5", status=2).stderr
+        with pytest.raises(ValueError, match="conflict"):
+            guide_me(input_path=bad_menu, state=tmp_path / "bad_menu_state.json")
+
+    hinted = tmp_path / "hinted_rollouts.json"
+    hinted.write_text(json.dumps({
+        "candidate_field": "my_losses",
+        "group_hint": "batch_ref",
+        "records": [
+            {"batch_ref": f"b{i}", "my_losses": [1.0, 0.1], "rollouts": [{"id": "a"}, {"id": "b"}]}
+            for i in range(6)
+        ],
+    }), encoding="utf-8")
+    curr = _json("posttrain", "curriculum", hinted, "--solve-threshold", "0.5")
+    assert len(curr["sft_anchors"]) == 6
+    gen_ps = _json("advise", "generalize", "--input", hinted, "--shell", "powershell")
+    assert "--group-hint batch_ref" in gen_ps["companion_cli_command"]
+
+    for score_fn in (lambda i: 100 + i, lambda i: 0.25):
+        score_rows = [
+            {"route_id": f"r{i // 2}", "distance": i % 3, "score": score_fn(i), "rule": "express", "label": i % 2}
+            for i in range(80)
+        ]
+        score_path = _jsonl(tmp_path / "score_features.jsonl", score_rows)
+        score_state = tmp_path / f"score_state_{score_fn(1)}.json"
+        intake = guide_me(input_path=score_path, state=score_state)
+        assert intake["baseline_key"] is None
+        sealed = guide_me(state=score_state)
+        assert sealed["evidence"]["features"] == ["distance", "rule", "score"]
+        guide_me(state=score_state)
+        bakeoff = guide_me(state=score_state)
+        assert bakeoff["evidence"]["challenger"] == "tree"
+
+    bad_prob = _jsonl(tmp_path / "bad_prob.jsonl", [
+        {"route_id": f"r{i // 2}", "distance": i % 3, "p_new": 100 + i, "label": i % 2}
+        for i in range(20)
+    ])
+    with pytest.raises(ValueError, match="p_new"):
+        guide_me(input_path=bad_prob, state=tmp_path / "bad_prob_state.json")
+
+    assert "finite" in _cli("posttrain", "manifest", "--conformal-alpha", "inf", status=2).stderr
+    only_sealed = _jsonl(tmp_path / "only_sealed.jsonl", [{"group_id": "g1", "split": "sealed", "y": 1}])
+    assert _json("posttrain", "manifest", "--dataset", only_sealed, "--scope", "synthetic_lab",
+                 status=2)["error"] == "ScopeMismatchError"

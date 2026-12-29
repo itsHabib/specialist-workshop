@@ -1574,9 +1574,14 @@ def project_rollout_dataset(
     if not rows:
         raise ValueError("No eligible rollout records outside reserved groups")
     columns = _collect_columns(rows)
-    field = next((name for name in ("candidate_losses", "rollouts") if name in columns), None)
-    if field:
+    hinted = options.get("candidate_field")
+    field = hinted if hinted in columns else next(
+        (name for name in ("candidate_losses", "rollouts", *_ROLLOUT_CANDIDATES, *_MENU_KEYS) if name in columns),
+        None,
+    )
+    if field in ("candidate_losses", "rollouts") and "candidate_field" not in options:
         options["candidate_field"] = field
+    if field in ("candidate_losses", "rollouts"):
         for row in rows:
             menu = row.get(field)
             if not (_try_numeric_sequence(menu) or (isinstance(menu, list) and menu and isinstance(menu[0], Mapping))):
@@ -1587,16 +1592,18 @@ def project_rollout_dataset(
             row["candidate_rewards"] = raw["candidate_rewards"]
         if isinstance(raw.get("rollouts"), list) and raw["rollouts"] and isinstance(raw["rollouts"][0], dict):
             row.setdefault("candidates", raw["rollouts"])
-        if (solve_threshold is not None or training_only) and field:
+        if solve_threshold is not None or training_only:
             _check_rollout_outcomes(raw, row["candidate_losses"], solve_threshold, field)
     return projected
 
 
-def _check_rollout_outcomes(raw: Mapping[str, Any], losses: list[float], threshold: float | None, field: str) -> None:
+def _check_rollout_outcomes(
+    raw: Mapping[str, Any], losses: list[float], threshold: float | None, field: str | None,
+) -> None:
     """A cheap but explicitly invalid rollout must never become a solved anchor."""
     checks = [raw[key] for key in ("candidate_outcomes", "candidate_validity", "candidate_valid") if key in raw]
     # Numeric losses may accompany a separate menu used as the exported training payload.
-    for name in ("candidate_losses", "rollouts", *_MENU_KEYS):
+    for name in dict.fromkeys(("candidate_losses", "rollouts", *_MENU_KEYS, *([field] if field else ()))):
         menu = raw.get(name)
         if not isinstance(menu, list) or not any(isinstance(item, Mapping) for item in menu):
             continue

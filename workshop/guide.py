@@ -9,7 +9,7 @@ from pathlib import Path
 import re
 from typing import Any
 
-from ._guide_decisions import BASELINES, CANDIDATES, DIAGNOSTICS, decision_step
+from ._guide_decisions import BASELINES, CANDIDATES, DIAGNOSTICS, STRICT_PROB_KEYS, decision_step, is_prob_column
 from ._platform import atomic_json, command, require_distinct_output
 from .dataset_scope import DatasetScope, ScopeMismatchError, read_dataset
 from .lexicographic_gate import _number
@@ -19,8 +19,9 @@ from .posttrain_foundry import (
 )
 from .problem_generalizer import (
     ARCHETYPE_ASYMMETRIC_BINARY_DECISION, ARCHETYPE_K_ROLLOUT_POSTTRAINING,
-    TRAIN_SPLIT_LABELS, _OUTCOME_CANDIDATES, _SELECTION_KEYS, _TRIVIAL_ROW_KEYS, _audit_candidate_group_column,
-    _collect_columns, _infer_common_schema, _possible_entity_key, open_split_rows, project_rollout_dataset,
+    TRAIN_SPLIT_LABELS, _MENU_KEYS, _OUTCOME_CANDIDATES, _ROLLOUT_CANDIDATES, _SELECTION_KEYS, _TRIVIAL_ROW_KEYS,
+    _audit_candidate_group_column, _collect_columns, _infer_common_schema, _possible_entity_key,
+    open_split_rows, project_rollout_dataset,
 )
 
 __all__ = ["guide_me"]
@@ -235,10 +236,21 @@ def guide_me(
         }
     columns = _collect_columns(visible)
     profile, candidates, warnings = _group_profile(rows, columns, hint)
-    rollout = "candidate_losses" in columns or "rollouts" in columns
     by_name = {c.lower(): c for c in columns}
     label = next((by_name[k] for k in _OUTCOME_CANDIDATES if k in by_name), None)
-    base = next((by_name[k] for k in BASELINES if k in by_name), None)
+    rollout = any(k in columns for k in ("candidate_losses", "rollouts", *_ROLLOUT_CANDIDATES)) or (
+        not label and any(k in columns for k in _MENU_KEYS)
+    )
+    if not rollout:
+        for strict_key in STRICT_PROB_KEYS:
+            if strict_key in by_name and not is_prob_column(visible, by_name[strict_key]):
+                raise ValueError(f"{by_name[strict_key]} must be a decision or probability in [0, 1]")
+    prob_pred_cols = [
+        by_name[k] for k in dict.fromkeys((*BASELINES, *CANDIDATES))
+        if k in by_name and (not rollout) and is_prob_column(visible, by_name[k])
+    ]
+    base = next((by_name[k] for k in BASELINES if k in by_name and by_name[k] in prob_pred_cols), None)
+    cand = next((by_name[k] for k in CANDIDATES if k in by_name and by_name[k] in prob_pred_cols), None)
     if not rollout and not label:
         raise ValueError("Need decision labels (y or label) or rollouts (candidate_losses or rollouts)")
     excluded = (*_OUTCOME_CANDIDATES, *_SELECTION_KEYS, "candidate_id", *BASELINES, *CANDIDATES, *DIAGNOSTICS)
@@ -246,8 +258,8 @@ def guide_me(
         raise ValueError("Group by an independent entity, not a label or prediction")
     if (label_key and label_key != label) or (baseline_key and baseline_key != base):
         raise ValueError("The requested label or baseline differs from the input schema")
-    config.update(profile, label_key=label, baseline_key=base,
-                  candidate_key=next((by_name[k] for k in CANDIDATES if k in by_name), None))
+    config.update(profile, label_key=label, baseline_key=base, candidate_key=cand,
+                  prob_prediction_cols=prob_pred_cols)
     config.setdefault("fp_cost", 1.0)
     config.setdefault("fn_cost", 1.0)
     if not math.isfinite(config["fp_cost"] + config["fn_cost"]):

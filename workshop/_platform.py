@@ -44,11 +44,13 @@ def safe_stdio(ascii_only: bool = False):
                 continue
             if not ascii_only and hasattr(stream, "reconfigure") and getattr(stream, "errors", None):
                 previous = stream.errors
+                reconfigured = False
                 try:
                     stream.reconfigure(errors="replace")
+                    reconfigured = True
                 except (OSError, TypeError, ValueError):
-                    pass
-                else:
+                    reconfigured = False
+                if reconfigured:
                     stack.callback(stream.reconfigure, errors=previous)
                     continue
             stack.enter_context(redirect(_SafeStream(stream, ascii_only)))
@@ -83,7 +85,7 @@ def command(*args: str, shell: str | None = None) -> str:
     def quote(arg: str) -> str:
         if re.fullmatch(r"[A-Za-z0-9_.-]+", arg):
             return arg
-        escaped = "".join(("`" if c in '`$"“”' else "") + c for c in arg)
+        escaped = "".join(("`" if c in '`$"“”„‟' else "") + c for c in arg)
         return '"' + escaped + '"'
 
     return " ".join(["python", "-B", "-S", "-m", "workshop", *map(quote, parts)])

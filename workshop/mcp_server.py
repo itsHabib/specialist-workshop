@@ -62,6 +62,7 @@ TOOL_GUIDE_ME = "workshop_guide_me"
 TOOL_PLANTED_FAULTS = "workshop_planted_faults"
 TOOL_ABSTAIN_AUDIT = "workshop_abstain_audit"
 TOOL_MENU_VS_FREE = "workshop_menu_vs_free"
+TOOL_MULTI_HEAD_XRAY = "workshop_multi_head_xray"
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_GENERALIZE_PROBLEM,
@@ -81,6 +82,7 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_PLANTED_FAULTS,
     TOOL_ABSTAIN_AUDIT,
     TOOL_MENU_VS_FREE,
+    TOOL_MULTI_HEAD_XRAY,
 )
 
 _ROWS = {"type": "array", "items": {"type": "object"}}
@@ -392,6 +394,26 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": TOOL_MULTI_HEAD_XRAY,
+        "description": "Audit coupled multi-head Brier, asymmetric cost, cross-head conflicts, "
+                       "disguise traps, and marginal observation value across sealed groups.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT,
+                "head_specs": _ROWS,
+                "state_premasks": _ROWS,
+                "cross_head_rules": _ROWS,
+                "tier_keys": {"type": "array", "items": {"type": "string"}},
+                "baseline_tier": {"type": "string"},
+                "ordered_stages": {"type": "array", "items": {"type": "string"}},
+                "disguise_slice": {"type": "string"},
+                "bootstrap_rounds": {"type": "integer", "minimum": 1},
+                "seed": {"type": "integer"},
+            },
+        },
+    },
 )
 
 
@@ -629,6 +651,46 @@ def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = No
                 options.setdefault(key, manifest[key])
         return evaluate_integration_gate(manifest, **options).to_dict()
 
+    if tool == TOOL_MULTI_HEAD_XRAY:
+        from workshop.multi_head_diagnostics import (
+            build_demo_multi_head_payload,
+            evaluate_multi_head_bakeoff,
+            price_observation_bundles,
+        )
+
+        data = _diagnostic_input(args, build_demo_multi_head_payload)
+        if "records" not in data or "head_specs" not in data or data["records"] is None or data["head_specs"] is None:
+            raise ValueError("Provide head_specs and records, records_path or demo")
+        b_rounds = int(data["bootstrap_rounds"]) if data.get("bootstrap_rounds") is not None else 500
+        b_seed = int(data["seed"]) if data.get("seed") is not None else 17
+        disg_slice = str(data.get("disguise_slice") or "disguised_look")
+        base_tier = str(data.get("baseline_tier") or "tier1_lookup")
+        bakeoff_rep = evaluate_multi_head_bakeoff(
+            data["records"],
+            data["head_specs"],
+            tier_keys=data.get("tier_keys") or (),
+            baseline_tier=base_tier,
+            state_premasks=data.get("state_premasks") or (),
+            cross_head_rules=data.get("cross_head_rules") or (),
+            disguise_slice=disg_slice,
+            bootstrap_rounds=b_rounds,
+            seed=b_seed,
+        ).to_dict()
+        stages = data.get("ordered_stages")
+        if stages:
+            raw_labels = data.get("stage_labels")
+            stage_labels = dict(raw_labels) if isinstance(raw_labels, Mapping) else None
+            bakeoff_rep["observation_pricing"] = price_observation_bundles(
+                data["records"],
+                data["head_specs"],
+                ordered_stages=stages,
+                stage_labels=stage_labels,
+                disguise_slice=disg_slice,
+                bootstrap_rounds=b_rounds,
+                seed=b_seed,
+            ).to_dict()
+        return bakeoff_rep
+
     raise ValueError(f"Unknown diagnostic {tool!r}")
 
 
@@ -828,7 +890,7 @@ class WorkshopMCPServer:
 
         if tool_name in (
             TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
-            TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE,
+            TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE, TOOL_MULTI_HEAD_XRAY,
         ):
             return _run_diagnostic(tool_name, args)
 
@@ -1166,14 +1228,14 @@ def run_mcp_self_test() -> dict[str, Any]:
         for request_id, tool in enumerate((
             TOOL_UTILITY_GATE, TOOL_CONFORMAL_POWER_AND_ABSTAIN, TOOL_BALANCE_SFT_MIX, TOOL_VERIFIER_GAP,
             TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
-            TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE,
+            TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE, TOOL_MULTI_HEAD_XRAY,
         ), start=9):
             requests.append({
                 "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                 "params": {"name": tool, "arguments": {"demo": True}},
             })
         requests.append({
-            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
+            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
             "params": {"name": TOOL_GUIDE_ME, "arguments": {
                 "goal": "Route parcels with costly false alerts", "state": str(tmp_dir / "playbook.json"),
             }},
@@ -1197,10 +1259,10 @@ def run_mcp_self_test() -> dict[str, Any]:
 
         utility, abstain, mix, gap = [by_id[i]["result"]["structuredContent"] for i in range(9, 13)]
         readiness, bakeoff, ledger, integration = [by_id[i]["result"]["structuredContent"] for i in range(13, 17)]
-        faults, handoffs, paired = [by_id[i]["result"]["structuredContent"] for i in range(17, 20)]
-        guide = by_id[20]["result"]["structuredContent"]
+        faults, handoffs, paired, multi_head = [by_id[i]["result"]["structuredContent"] for i in range(17, 21)]
+        guide = by_id[21]["result"]["structuredContent"]
         passed = (
-            len(lines) == 20  # notification emitted zero response frames
+            len(lines) == 21  # notification emitted zero response frames
             and tuple(tools_listed) == ALL_MCP_TOOL_NAMES
             and guide.get("archetype") == "ASYMMETRIC_BINARY_DECISION"
             and "workshop guide" in guide.get("next_command", "")
@@ -1234,6 +1296,8 @@ def run_mcp_self_test() -> dict[str, Any]:
             and handoffs["operation_level"]["projected_additional_passes"] == 2
             and paired.get("recommendation") == "EXPAND_MENU_GENERATOR"
             and paired.get("novel_valid_off_menu_win_rate") == 0.2
+            and multi_head.get("verdict") == "PROMOTE_COHERENT_MULTI_HEAD_SPECIALIST"
+            and multi_head.get("recommended_tier") == "tier3_coherent_posttrained"
         )
         return {
             "passed": passed,
@@ -1258,6 +1322,7 @@ def run_mcp_self_test() -> dict[str, Any]:
             "planted_faults_verdict": faults.get("verdict"),
             "abstain_top_unlock_lever": handoffs.get("top_unlock_lever"),
             "menu_vs_free_recommendation": paired.get("recommendation"),
+            "multi_head_verdict": multi_head.get("verdict"),
         }
 
 

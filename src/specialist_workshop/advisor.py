@@ -30,6 +30,20 @@ from workshop.menu_vs_free import (
     split_paired_records,
     build_demo_menu_vs_free_records,
 )
+from workshop.multi_head_diagnostics import (
+    HeadSpec,
+    CrossHeadRule,
+    StatePreMaskRule,
+    MultiHeadBakeoffReport,
+    ObservationBundleReport,
+    MultiHeadPostTrainCalibrator,
+    project_coherent_multi_head,
+    evaluate_multi_head_bakeoff,
+    price_observation_bundles,
+    fit_multi_head_posttrain_calibrator,
+    export_multi_head_posttrain_bundle,
+    build_demo_multi_head_payload,
+)
 from workshop.readiness_preflight import (
     ReadinessBlock,
     ReadinessPreflightReport,
@@ -105,6 +119,7 @@ from workshop.verifier_alignment import (
     build_demo_verifier_alignment_records,
 )
 from workshop.mcp_server import (
+    TOOL_MULTI_HEAD_XRAY,
     TOOL_PLANTED_FAULTS,
     TOOL_ABSTAIN_AUDIT,
     TOOL_MENU_VS_FREE,
@@ -212,6 +227,19 @@ __all__ = [
     "compare_menu_vs_free",
     "split_paired_records",
     "build_demo_menu_vs_free_records",
+    "HeadSpec",
+    "CrossHeadRule",
+    "StatePreMaskRule",
+    "MultiHeadBakeoffReport",
+    "ObservationBundleReport",
+    "MultiHeadPostTrainCalibrator",
+    "project_coherent_multi_head",
+    "evaluate_multi_head_bakeoff",
+    "price_observation_bundles",
+    "fit_multi_head_posttrain_calibrator",
+    "export_multi_head_posttrain_bundle",
+    "build_demo_multi_head_payload",
+    "TOOL_MULTI_HEAD_XRAY",
     "TOOL_PLANTED_FAULTS",
     "TOOL_ABSTAIN_AUDIT",
     "TOOL_MENU_VS_FREE",

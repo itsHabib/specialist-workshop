@@ -507,6 +507,7 @@ def _cmd_native_foundry(args: argparse.Namespace) -> int:
         audit_ffi_bounds_safety,
         benchmark_native_kernel,
         build_demo_mlp_spec,
+        build_demo_multi_head_mlp_spec,
         build_demo_set_transformer_spec,
         compile_native_kernel,
         export_spec_to_safetensors,
@@ -520,13 +521,19 @@ def _cmd_native_foundry(args: argparse.Namespace) -> int:
         out_root = Path(args.out_dir).resolve()
         out_root.mkdir(parents=True, exist_ok=True)
         mlp_spec = build_demo_mlp_spec()
+        mh_spec = build_demo_multi_head_mlp_spec()
         st_spec = build_demo_set_transformer_spec()
         mlp_st = export_spec_to_safetensors(mlp_spec, out_root / "specialist_mlp.safetensors")
+        mh_st = export_spec_to_safetensors(mh_spec, out_root / "multi_head_mlp.safetensors")
         st_st = export_spec_to_safetensors(st_spec, out_root / "entity_set_attn.safetensors")
 
         results: dict[str, Any] = {}
         all_ok = True
-        for tag, st_file in (("specialist_mlp", mlp_st), ("set_attention_transformer", st_st)):
+        for tag, st_file in (
+            ("specialist_mlp", mlp_st),
+            ("multi_head_mlp", mh_st),
+            ("set_attention_transformer", st_st),
+        ):
             loaded = load_kernel_spec(st_file)
             comp = compile_native_kernel(loaded, out_root / tag, backend=args.backend)
             parity = verify_native_parity(loaded, comp, atol=args.atol)
@@ -1044,7 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
     )
-    p_mcp.add_argument("--self-test", action="store_true", help="Run full 17-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 18-tool JSON-RPC 2.0 stdio loopback self-test")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_adv = sub.add_parser(
@@ -1155,7 +1162,8 @@ def build_parser() -> argparse.ArgumentParser:
     faults = sub_adv.add_parser("planted-faults", help="Check binomial recall bounds and attribute false stops")
     abstain = sub_adv.add_parser("abstain-audit", help="Separate verified items, handoffs and operation blockers")
     compare = sub_pt.add_parser("menu-vs-free", help="Pair menu and free proposals by group and decision")
-    for command in (readiness, bakeoff, integration, ledger, faults, abstain, compare):
+    multi_head = sub_adv.add_parser("multi-head-xray", help="Audit coupled multi-head costs, disguise traps and observation value")
+    for command in (readiness, bakeoff, integration, ledger, faults, abstain, compare, multi_head):
         source = command.add_mutually_exclusive_group(required=command not in (readiness, ledger))
         source.add_argument("--input", dest="records_path", metavar="PATH", help="JSON document or JSONL observations")
         source.add_argument("--demo", action="store_true", help="Run on synthetic data")
@@ -1170,6 +1178,10 @@ def build_parser() -> argparse.ArgumentParser:
     faults.add_argument("--enforce", action="store_true", help="Exit 2 when the gate blocks")
     compare.add_argument("--free", dest="free_path", metavar="PATH", help="Free proposals paired with --menu")
     compare.add_argument("--solve-threshold", type=float, help="Largest passing candidate loss (default 0.5)")
+    multi_head.add_argument("--baseline-tier", help="Reference baseline tier key (default tier1_lookup)")
+    multi_head.add_argument("--disguise-slice", help="Slice tag for deceptive disguised states")
+    multi_head.add_argument("--bootstrap-rounds", type=int, help="Group bootstrap draws (default 500)")
+    multi_head.add_argument("--seed", type=int, help="Bootstrap RNG seed")
 
     for command in (readiness, p_pt_man, p_adv_rat):
         command.add_argument("--scope", help="Named population, e.g. synthetic_lab or product_replay")

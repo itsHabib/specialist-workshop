@@ -404,7 +404,7 @@ class EntryPointTests(unittest.TestCase):
                 self.assertEqual(json.loads(result.stdout), reply["structuredContent"])
         receipt = json.loads(cli("mcp", "--self-test").stdout)
         self.assertTrue(receipt["passed"])
-        self.assertEqual(receipt["response_frame_count"], 20)
+        self.assertEqual(receipt["response_frame_count"], 21)
         self.assertEqual(receipt["planted_faults_verdict"], "UNMEASURED_BLINDSPOT")
         self.assertEqual(receipt["abstain_top_unlock_lever"], UNVERIFIED_SUBSTAGE_BLOCK)
         self.assertEqual(receipt["menu_vs_free_recommendation"], "EXPAND_MENU_GENERATOR")

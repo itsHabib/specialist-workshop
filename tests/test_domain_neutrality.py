@@ -174,6 +174,8 @@ _V6_STRICT_FILES = (
     "workshop/abstain_taxonomy.py",
     "workshop/menu_vs_free.py",
     "tests/test_v27_verifier_and_abstain_gates.py",
+    "workshop/multi_head_diagnostics.py",
+    "tests/test_v28_multi_head_and_native_kernel.py",
 )
 
 _TEXT_SUFFIXES = {

@@ -79,7 +79,7 @@ python3 -B -S -m workshop advise integration-gate --demo
 
 Run these separately. The first and last intentionally exit 2. In the routing trial, compare the lower confidence bounds for arm 5 against blind search and specialist-guided search. The advantage over the specialist is too uncertain to justify the larger model.
 
-The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 17 tools locally.
+The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 18 tools locally.
 
 ### Check verifier evidence in v2.7
 
@@ -92,6 +92,17 @@ python3 -B -S -m workshop posttrain menu-vs-free --demo
 ```
 
 The first report also identifies the rule responsible for four of five false stops. The second counts a transfer to another sorting stage separately from verified delivery. The third finds a valid route missing from the candidate list. See the [input examples and interpretation guide](docs/AGENT-ADOPTION.md#check-verifier-evidence-and-paired-rollouts) to repeat these audits on your own data.
+
+### Audit coupled multi-head calls and disguise traps in v2.8
+
+When one state vector predicts multiple coupled heads under asymmetric failure costs and deceptive surface cues, audit per-head Brier, Bayes-cutoff cost, cross-head contradictions and incremental observation value across sealed groups, or compile a partitioned-softmax `multi_head_mlp` directly to C11.
+
+```sh
+python3 -B -S -m workshop advise multi-head-xray --demo
+python3 -B -S -m experiments.nfl_presnap_lab.benchmark
+```
+
+See [the 5-head tactical benchmark results](experiments/nfl_presnap_lab/RESULTS.md) for lookup-vs-tree-vs-posttrained-cascade numbers, marginal observation pricing and sub-10 µs C11 parity checks.
 
 ### Run the full workshop
 

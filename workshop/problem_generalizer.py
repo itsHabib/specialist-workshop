@@ -73,6 +73,12 @@ _ID_CANDIDATES: tuple[str, ...] = (
 _GROUP_EXACT_CANDIDATES: tuple[str, ...] = (
     "group_id",
     "group",
+    "game_id",
+    "match_id",
+    "contest_id",
+    "trial_id",
+    "round_id",
+    "drive_id",
     "scene_id",
     "session_id",
     "user_id",
@@ -93,7 +99,7 @@ _GROUP_EXACT_CANDIDATES: tuple[str, ...] = (
 )
 
 _GROUP_STEM_RE = re.compile(
-    r"(?:^|_)(?:group|scene|session|user|customer|account|family|entity|episode|batch|cluster|thread|doc|document|device|org|tenant)(?:_id|s)?$",
+    r"(?:^|_)(?:group|game|match|contest|trial|round|drive|scene|session|user|customer|account|family|entity|episode|batch|cluster|thread|doc|document|device|org|tenant)(?:_id|s)?$",
     re.IGNORECASE,
 )
 

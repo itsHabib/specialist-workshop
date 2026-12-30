@@ -37,6 +37,7 @@ from typing import Any, Mapping, Sequence
 
 SUPPORTED_KERNEL_ARCHITECTURES: tuple[str, ...] = (
     "specialist_mlp",
+    "multi_head_mlp",
     "set_attention_transformer",
 )
 SUPPORTED_KERNEL_BACKENDS: tuple[str, ...] = (
@@ -497,7 +498,7 @@ def _expected_tensor_shapes(spec: Mapping[str, Any]) -> list[tuple[str, tuple[in
         raise ValueError("spec.config must be a mapping")
 
     layout: list[tuple[str, tuple[int, ...]]] = []
-    if arch == "specialist_mlp":
+    if arch in ("specialist_mlp", "multi_head_mlp"):
         in_dim = int(cfg["in_dim"])
         hidden_dims = [int(h) for h in cfg["hidden_dims"]]
         out_dim = int(cfg["out_dim"])
@@ -511,6 +512,9 @@ def _expected_tensor_shapes(spec: Mapping[str, Any]) -> list[tuple[str, tuple[in
             if use_ln and i < num_layers - 1:
                 layout.append((f"layers.{i}.ln_gamma", (d_out,)))
                 layout.append((f"layers.{i}.ln_beta", (d_out,)))
+        if arch == "multi_head_mlp":
+            head_dims = [int(h) for h in cfg["head_dims"]]
+            layout.append(("head_log_scales", (len(head_dims),)))
         return layout
 
     if arch == "set_attention_transformer":
@@ -575,7 +579,7 @@ def validate_kernel_spec(spec: Mapping[str, Any]) -> list[str]:
     if act not in SUPPORTED_ACTIVATIONS:
         errors.append(f"activation {act!r} not in {SUPPORTED_ACTIVATIONS}")
 
-    if arch == "specialist_mlp":
+    if arch in ("specialist_mlp", "multi_head_mlp"):
         for k in ("in_dim", "out_dim"):
             v = cfg.get(k)
             if not _is_exact_int(v) or v <= 0 or v > 4096:
@@ -589,6 +593,23 @@ def validate_kernel_spec(spec: Mapping[str, Any]) -> list[str]:
             or not all(_is_exact_int(h) and 0 < h <= 4096 for h in hdims)
         ):
             errors.append("config.hidden_dims must be a non-empty sequence of ints in [1, 4096]")
+        if arch == "multi_head_mlp":
+            head_dims = cfg.get("head_dims")
+            if (
+                not isinstance(head_dims, Sequence)
+                or isinstance(head_dims, (str, bytes))
+                or len(head_dims) == 0
+                or len(head_dims) > 64
+                or not all(_is_exact_int(h) and 2 <= h <= 4096 for h in head_dims)
+            ):
+                errors.append("config.head_dims must be a non-empty sequence of ints in [2, 4096]")
+            elif _is_exact_int(cfg.get("out_dim")) and sum(int(h) for h in head_dims) != int(cfg["out_dim"]):
+                errors.append(
+                    f"sum(config.head_dims)={sum(int(h) for h in head_dims)} != config.out_dim={cfg['out_dim']}"
+                )
+            pm = cfg.get("pre_mask_input", False)
+            if not isinstance(pm, bool):
+                errors.append("config.pre_mask_input must be a boolean")
     else:
         for k in ("num_entities", "in_dim", "d_model", "num_heads", "ffn_dim", "num_layers", "out_dim"):
             v = cfg.get(k)
@@ -680,6 +701,64 @@ def build_demo_mlp_spec(
             "out_dim": int(out_dim),
             "activation": activation,
             "layer_norm": bool(layer_norm),
+        },
+        "tensor_shapes": shapes,
+        "tensors": tensors,
+    }
+
+
+def head_temperatures_to_log_scales(temperatures: Sequence[float]) -> list[float]:
+    """Convert positive per-head temperatures ``T_h > 0`` to ``s_h = -log(T_h)``."""
+    if not isinstance(temperatures, Sequence) or isinstance(temperatures, (str, bytes)) or not temperatures:
+        raise ValueError("temperatures must be a non-empty sequence of positive floats")
+    out: list[float] = []
+    for idx, t in enumerate(temperatures):
+        tv = _require_finite_float(t, f"temperatures[{idx}]")
+        if tv <= 0.0:
+            raise ValueError(f"temperatures[{idx}] must be > 0, got {tv!r}")
+        out.append(max(-6.0, min(6.0, -math.log(tv))))
+    return out
+
+
+def build_demo_multi_head_mlp_spec(
+    *,
+    prefix: str = "multi_head_mlp",
+    in_dim: int = 24,
+    hidden_dims: Sequence[int] = (64, 64),
+    head_dims: Sequence[int] = (4, 4, 6, 4, 5),
+    head_temperatures: Sequence[float] | None = None,
+    pre_mask_input: bool = True,
+    activation: str = "gelu_tanh",
+    layer_norm: bool = True,
+    seed: int = 31,
+) -> dict[str, Any]:
+    """Build a 100% domain-neutral coupled Multi-Head MLP spec with partitioned softmax & temperatures."""
+    h_dims = [int(h) for h in head_dims]
+    out_dim = sum(h_dims)
+    base = build_demo_mlp_spec(
+        prefix=prefix,
+        in_dim=in_dim,
+        hidden_dims=hidden_dims,
+        out_dim=out_dim,
+        activation=activation,
+        layer_norm=layer_norm,
+        seed=seed,
+    )
+    temps = list(head_temperatures) if head_temperatures is not None else [1.0] * len(h_dims)
+    if len(temps) != len(h_dims):
+        raise ValueError(f"head_temperatures length {len(temps)} != len(head_dims) {len(h_dims)}")
+    tensors = dict(base["tensors"])
+    shapes = dict(base["tensor_shapes"])
+    tensors["head_log_scales"] = head_temperatures_to_log_scales(temps)
+    shapes["head_log_scales"] = [len(h_dims)]
+    return {
+        "schema": "workshop-native-kernel/v1",
+        "prefix": prefix,
+        "architecture": "multi_head_mlp",
+        "config": {
+            **base["config"],
+            "head_dims": h_dims,
+            "pre_mask_input": bool(pre_mask_input),
         },
         "tensor_shapes": shapes,
         "tensors": tensors,
@@ -826,6 +905,10 @@ def kernel_io_strides(spec: Mapping[str, Any]) -> tuple[int, int]:
     cfg = spec["config"]
     if arch == "specialist_mlp":
         return int(cfg["in_dim"]), int(cfg["out_dim"])
+    if arch == "multi_head_mlp":
+        base_in = int(cfg["in_dim"])
+        out_d = int(cfg["out_dim"])
+        return (base_in + out_d if bool(cfg.get("pre_mask_input", False)) else base_in), out_d
     return int(cfg["num_entities"]) * int(cfg["in_dim"]), int(cfg["out_dim"])
 
 
@@ -959,8 +1042,10 @@ def reference_forward_batch(
     act = str(cfg.get("activation", "gelu_tanh"))
 
     results: list[list[float]] = []
-    if arch == "specialist_mlp":
-        dims = [int(cfg["in_dim"]), *[int(h) for h in cfg["hidden_dims"]], int(cfg["out_dim"])]
+    if arch in ("specialist_mlp", "multi_head_mlp"):
+        base_in = int(cfg["in_dim"])
+        out_dim = int(cfg["out_dim"])
+        dims = [base_in, *[int(h) for h in cfg["hidden_dims"]], out_dim]
         use_ln = bool(cfg.get("layer_norm", True))
         num_layers = len(dims) - 1
         layer_params = []
@@ -971,14 +1056,41 @@ def reference_forward_batch(
             bt = w_slice(f"layers.{i}.ln_beta") if (use_ln and i < num_layers - 1) else None
             layer_params.append((dims[i], dims[i + 1], w, b_vec, g, bt))
 
+        head_dims = [int(h) for h in cfg["head_dims"]] if arch == "multi_head_mlp" else None
+        log_scales = w_slice("head_log_scales") if arch == "multi_head_mlp" else None
+        has_mask = bool(cfg.get("pre_mask_input", False)) if arch == "multi_head_mlp" else False
+
         for b_idx in range(b_count):
-            cur = flat_in[b_idx * in_stride : (b_idx + 1) * in_stride]
+            sample = flat_in[b_idx * in_stride : (b_idx + 1) * in_stride]
+            cur = sample[:base_in]
             for i, (d_in, d_out, w, b_vec, g, bt) in enumerate(layer_params):
                 cur = _linear_1d(cur, w, b_vec, d_out, d_in)
                 if i < num_layers - 1:
                     if g is not None and bt is not None:
                         cur = _layernorm_1d(cur, g, bt)
                     cur = [_apply_activation_scalar(x, act) for x in cur]
+            if arch == "multi_head_mlp":
+                assert head_dims is not None and log_scales is not None
+                mask_vec = sample[base_in : base_in + out_dim] if has_mask else None
+                probs_out = [0.0] * out_dim
+                off = 0
+                for h_idx, h_dim in enumerate(head_dims):
+                    s_val = max(-6.0, min(6.0, log_scales[h_idx]))
+                    inv_temp = math.exp(s_val)
+                    z_slice = [0.0] * h_dim
+                    max_z = -float("inf")
+                    for j in range(h_dim):
+                        m_off = max(-60.0, min(60.0, mask_vec[off + j])) if mask_vec is not None else 0.0
+                        zv = max(-1.0e100, min(1.0e100, (cur[off + j] + m_off) * inv_temp))
+                        z_slice[j] = zv
+                        if zv > max_z:
+                            max_z = zv
+                    exps = [math.exp(zv - max_z) for zv in z_slice]
+                    inv_sum = 1.0 / sum(exps)
+                    for j in range(h_dim):
+                        probs_out[off + j] = exps[j] * inv_sum
+                    off += h_dim
+                cur = probs_out
             results.append(cur)
         return results
 
@@ -1163,13 +1275,20 @@ int {prefix}_forward_batch(
 
     use_accel = 1 if resolved_backend == "accelerate_c11" else 0
 
-    if arch == "specialist_mlp":
-        dims = [int(cfg["in_dim"]), *[int(h) for h in cfg["hidden_dims"]], int(cfg["out_dim"])]
+    if arch in ("specialist_mlp", "multi_head_mlp"):
+        base_in = int(cfg["in_dim"])
+        out_dim = int(cfg["out_dim"])
+        dims = [base_in, *[int(h) for h in cfg["hidden_dims"]], out_dim]
         num_layers = len(dims) - 1
         use_ln = 1 if bool(cfg.get("layer_norm", True)) else 0
+        is_mh = 1 if arch == "multi_head_mlp" else 0
+        has_mask = 1 if (is_mh and bool(cfg.get("pre_mask_input", False))) else 0
+        head_dims = [int(h) for h in cfg["head_dims"]] if is_mh else [out_dim]
+        num_heads = len(head_dims)
+        log_scale_off = offsets_map.get("head_log_scales", 0)
         max_dim = max(dims)
-        # Per-sample scratch: ping buffer + pong buffer + temp vector
-        per_batch_doubles = max_dim * 3
+        # Per-sample scratch: ping buffer + pong buffer + temp vector + contiguous feat_in buffer
+        per_batch_doubles = max_dim * 4
         w_offs = [offsets_map[f"layers.{i}.weight"] for i in range(num_layers)]
         b_offs = [offsets_map[f"layers.{i}.bias"] for i in range(num_layers)]
         g_offs = [offsets_map.get(f"layers.{i}.ln_gamma", 0) for i in range(num_layers)]
@@ -1177,12 +1296,19 @@ int {prefix}_forward_batch(
 
         arch_c_body = f"""
 #define {upper}_NUM_LAYERS {num_layers}
+#define {upper}_BASE_IN_DIM {base_in}
+#define {upper}_OUT_DIM {out_dim}
 #define {upper}_USE_LN {use_ln}
+#define {upper}_IS_MULTI_HEAD {is_mh}
+#define {upper}_HAS_PRE_MASK {has_mask}
+#define {upper}_NUM_HEADS {num_heads}
+#define {upper}_LOG_SCALE_OFF {log_scale_off}ULL
 #define {upper}_ACT_ID {act_id}
 #define {upper}_MAX_DIM {max_dim}
 #define {upper}_SCRATCH_DOUBLES_PER_SAMPLE {per_batch_doubles}
 
 static const int {prefix}_DIMS[{num_layers + 1}] = {{ {", ".join(str(d) for d in dims)} }};
+static const int {prefix}_HEAD_DIMS[{num_heads}] = {{ {", ".join(str(h) for h in head_dims)} }};
 static const size_t {prefix}_W_OFF[{num_layers}] = {{ {", ".join(f"{o}ULL" for o in w_offs)} }};
 static const size_t {prefix}_B_OFF[{num_layers}] = {{ {", ".join(f"{o}ULL" for o in b_offs)} }};
 static const size_t {prefix}_G_OFF[{num_layers}] = {{ {", ".join(f"{o}ULL" for o in g_offs)} }};
@@ -1196,11 +1322,23 @@ static void {prefix}_run_core(
     int B
 ) {{
     const size_t stride_max = (size_t)B * (size_t){upper}_MAX_DIM;
-    double* buf_a = scratch_buf;
-    double* buf_b = scratch_buf + stride_max;
-    double* vtmp  = scratch_buf + (2ULL * stride_max);
+    double* buf_a   = scratch_buf;
+    double* buf_b   = scratch_buf + stride_max;
+    double* vtmp    = scratch_buf + (2ULL * stride_max);
+    double* feat_in = scratch_buf + (3ULL * stride_max);
 
     const double* cur_in = input;
+    if ({upper}_HAS_PRE_MASK) {{
+        for (int b = 0; b < B; ++b) {{
+            memcpy(
+                feat_in + ((size_t)b * (size_t){upper}_BASE_IN_DIM),
+                input + ((size_t)b * (size_t){upper}_INPUT_STRIDE),
+                (size_t){upper}_BASE_IN_DIM * sizeof(double)
+            );
+        }}
+        cur_in = feat_in;
+    }}
+
     for (int l = 0; l < {upper}_NUM_LAYERS; ++l) {{
         const int d_in = {prefix}_DIMS[l];
         const int d_out = {prefix}_DIMS[l + 1];
@@ -1221,6 +1359,42 @@ static void {prefix}_run_core(
             }}
             sw_activate_inplace(cur_out, vtmp, (size_t)B * (size_t)d_out, {upper}_ACT_ID);
             cur_in = cur_out;
+        }}
+    }}
+
+    if ({upper}_IS_MULTI_HEAD) {{
+        const double* log_scales = w_arena + {upper}_LOG_SCALE_OFF;
+        for (int b = 0; b < B; ++b) {{
+            double* out_b = output + ((size_t)b * (size_t){upper}_OUT_DIM);
+            const double* mask_b = {upper}_HAS_PRE_MASK
+                ? (input + ((size_t)b * (size_t){upper}_INPUT_STRIDE) + {upper}_BASE_IN_DIM)
+                : NULL;
+            int off = 0;
+            for (int h = 0; h < {upper}_NUM_HEADS; ++h) {{
+                const int hd = {prefix}_HEAD_DIMS[h];
+                double s_val = log_scales[h];
+                if (s_val < -6.0) s_val = -6.0;
+                if (s_val > 6.0) s_val = 6.0;
+                const double inv_temp = exp(s_val);
+                double max_z = -HUGE_VAL;
+                for (int j = 0; j < hd; ++j) {{
+                    double m_off = 0.0;
+                    if (mask_b != NULL) {{
+                        m_off = mask_b[off + j];
+                        if (m_off < -60.0) m_off = -60.0;
+                        if (m_off > 60.0) m_off = 60.0;
+                    }}
+                    double zv = (out_b[off + j] + m_off) * inv_temp;
+                    if (zv < -1.0e100) zv = -1.0e100;
+                    if (zv > 1.0e100) zv = 1.0e100;
+                    out_b[off + j] = zv;
+                    if (zv > max_z) {{
+                        max_z = zv;
+                    }}
+                }}
+                sw_softmax_row_inplace(out_b + off, vtmp, hd, max_z);
+                off += hd;
+            }}
         }}
     }}
 }}
@@ -1311,28 +1485,6 @@ static inline void sw_pool_accum(double* SW_RESTRICT pool_b, const double* SW_RE
         if (use_mean_max && tok_i[d] > pool_b[D + d]) {{
             pool_b[D + d] = tok_i[d];
         }}
-    }}
-}}
-
-static inline void sw_softmax_row_inplace(double* SW_RESTRICT row, double* SW_RESTRICT tmp, int N, double max_s) {{
-    for (int j = 0; j < N; ++j) {{
-        tmp[j] = row[j] - max_s;
-    }}
-#if SW_USE_ACCELERATE
-    int cnt = N;
-    vvexp(row, tmp, &cnt);
-#else
-    for (int j = 0; j < N; ++j) {{
-        row[j] = exp(tmp[j]);
-    }}
-#endif
-    double sum = 0.0;
-    for (int j = 0; j < N; ++j) {{
-        sum += row[j];
-    }}
-    const double inv_sum = 1.0 / sum;
-    for (int j = 0; j < N; ++j) {{
-        row[j] *= inv_sum;
     }}
 }}
 
@@ -1745,6 +1897,28 @@ static inline void sw_activate_inplace(double* SW_RESTRICT x, double* SW_RESTRIC
         x[i] = x[i] / (1.0 + exp(-x[i]));
     }}
 #endif
+}}
+
+static inline void sw_softmax_row_inplace(double* SW_RESTRICT row, double* SW_RESTRICT tmp, int N, double max_s) {{
+    for (int j = 0; j < N; ++j) {{
+        tmp[j] = row[j] - max_s;
+    }}
+#if SW_USE_ACCELERATE
+    int cnt = N;
+    vvexp(row, tmp, &cnt);
+#else
+    for (int j = 0; j < N; ++j) {{
+        row[j] = exp(tmp[j]);
+    }}
+#endif
+    double sum = 0.0;
+    for (int j = 0; j < N; ++j) {{
+        sum += row[j];
+    }}
+    const double inv_sum = 1.0 / sum;
+    for (int j = 0; j < N; ++j) {{
+        row[j] *= inv_sum;
+    }}
 }}
 
 {arch_c_body}

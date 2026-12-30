@@ -825,10 +825,10 @@ def test_public_exports_and_mcp_loopback_without_site_packages():
         "assert 'numpy' not in sys.modules and 'workshop.fast_hist_gbdt' not in sys.modules"
     )
     subprocess.run([sys.executable, "-B", "-S", "-c", code], check=True, cwd=_ROOT, timeout=30)
-    assert "14-tool" in _cli("mcp", "--help").stdout
+    assert "17-tool" in _cli("mcp", "--help").stdout
     receipt = json.loads(_cli("mcp", "--self-test").stdout)
-    assert receipt["passed"] and receipt["response_frame_count"] == 17
-    assert tuple(receipt["tools"]) == ALL_MCP_TOOL_NAMES and len(set(ALL_MCP_TOOL_NAMES)) == 14
+    assert receipt["passed"] and receipt["response_frame_count"] == 20
+    assert tuple(receipt["tools"]) == ALL_MCP_TOOL_NAMES and len(set(ALL_MCP_TOOL_NAMES)) == 17
     assert tuple(spec["name"] for spec in MCP_TOOLS_SPEC) == ALL_MCP_TOOL_NAMES
     assert all(len(spec["description"].split()) <= 25 for spec in MCP_TOOLS_SPEC)
 

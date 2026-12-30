@@ -32,6 +32,63 @@ python3 -B -S -m workshop advise preflight --dataset rows.jsonl --scope syntheti
 
 Use `synthetic_lab`, `product_replay`, `live_shadow` or `holdout_eval`. Holdout evaluation stays locked. On a file with explicit splits, preflight measures training rows only. Use a stable `case_id` on observations and scored rows so the ratchet can check their identity and labels. A file fingerprint alone cannot establish that predictions came from that file.
 
+## Check verifier evidence and paired rollouts
+
+Before retraining a parcel sorter, find out how well the checks catch mistakes, which shipments a repair would actually complete, and whether a free proposal can beat the available routes. Each command below runs with the Python 3.9+ standard library. Use `--demo` for synthetic observations or `--input file.jsonl` for your own. Use `--out report.json` to save the same JSON printed to the terminal.
+
+| Command after `python3 -B -S -m workshop` | MCP tool | First field to inspect |
+|---|---|---|
+| `advise planted-faults` | `workshop_planted_faults` | `block_codes` shows all reasons the gate blocked. |
+| `advise abstain-audit` | `workshop_abstain_audit` | `top_unlock_lever` names the single repair that would complete the most operations. |
+| `posttrain menu-vs-free` | `workshop_menu_vs_free` | `paired_decisions` shows the loss or verified discovery for each decision. |
+
+In MCP, send `{"demo":true}`, a `records` array or a `records_path`. JSON input also accepts an object with `records` and optional thresholds. Command-line or MCP thresholds override those in the file.
+
+### Measure planted faults and clean controls
+
+Use one Boolean observation per case or integer counts for a batch of independent trials. Declare `measurement_mode` for every fault family. An integer batch of 0/0 leaves the family unmeasured. Mark clean cases with `planted: false`. For these, `caught: true` means a false stop. Attach the responsible `stop_rule` when known. Each supplied `case_id` must be unique.
+
+```jsonl
+{"family":"wrong_zone","planted":9,"caught":9,"measurement_mode":"real_path"}
+{"family":"missed_scan","planted":60,"caught":60,"measurement_mode":"stand_in"}
+{"family":"late_transfer","measurement_mode":"unmeasured"}
+{"planted":false,"caught":false}
+{"planted":false,"caught":true,"stop_rule":"weight_rounding"}
+```
+
+The gate checks each family separately. A stand-in or unmeasured declaration quarantines that family. Only real-path trials contribute to its point recall and lower confidence bound. With `--target-recall 0.95 --alpha 0.05`, 9/9 needs 50 more perfect trials. With one miss, 92/93 is the first passing result. These are fixed-sample Clopper–Pearson bounds for independent trials. Plan the sample size beforehand. The bounds do not cover repeated stopping decisions or simultaneous claims across families.
+
+The default `--max-false-stop-rate` is 0.02. The projection assumes removing every stop attributed to the top rule leaves all other decisions unchanged. Unattributed stops remain in the denominator for the rule's share. With no controls, the rate is null and the verdict addresses recall only. Add `--enforce` for exit 2 on a blocked verdict.
+
+### Count completed operations
+
+Give each item a unique `(operation_id, item_id)` and supply evidence for its outcome. A confirmed `verifier_false_stop` means the check rejected an independently adjudicated good item.
+
+```jsonl
+{"operation_id":"a","item_id":1,"verified_pass":true}
+{"operation_id":"a","item_id":2,"handed_off":true,"handoff_to":"oversize"}
+{"operation_id":"b","item_id":1,"plan_produced":true,"substage_verified":false}
+{"operation_id":"b","item_id":2,"verifier_false_stop":true}
+```
+
+The local stage handled both items in operation a correctly. Only item 1 has a verified pass. A named transfer stays pending until `downstream_verified_pass` is true. Operation b needs both repairs. The current end-to-end pass rate is 0/2 and the projection is 1/2 if both checks clear.
+
+Each total equals the sum of six exclusive buckets. A hard violation (`unsafe: true`) takes precedence, followed by oracle-confirmed infeasibility (`oracle_feasible: false`), a coverage gap (`oracle_feasible: true` with `plan_produced: false`), blocked verification, a pending handoff and a verified pass. An explicit handoff can transfer an item the current stage cannot process. A missing check and a false stop both block certification. Their separate `blocker_counts` can overlap. Check `operations.*.blockers` before crediting a fix. A null top lever means no single repair completes an operation.
+
+### Compare menu and free proposals
+
+Pair the arms on `group_id` and `decision_id`. Keep the candidate list and verification rule fixed. For example, the free proposal below picks a known route whose loss is 0.8 above the best available route.
+
+```jsonl
+{"group_id":"g","decision_id":"d","menu":{"candidate_ids":["a","b"],"candidate_losses":[0.1,0.9],"selected_id":"a"},"free":{"proposal_id":"b"}}
+```
+
+For separate files, put the two IDs on each row alongside the contents of its arm. Run `python3 -B -S -m workshop posttrain menu-vs-free --menu menu.jsonl --free free.jsonl` or supply MCP arrays `menu` and `free` or paths `menu_path` and `free_path`. A single file may instead use two rows tagged `arm` per decision. Duplicate keys, unpaired decisions and groups crossing splits are errors. Holdout rows are excluded before scoring.
+
+The menu needs candidate IDs, losses and an explicit pick by ID or zero-based `selected_index`. Candidate objects with `id` and `loss` or `valid` also work. Loss at most `--solve-threshold` (default 0.5) passes. Supply the free `proposal_id`, `parsed: false` for an unreadable answer, or raw `text` containing a JSON object with `proposal_id`. An off-menu answer requires an explicit `verifier_ok` result.
+
+All rates use every paired decision. Verified off-menu discoveries take priority and suggest expanding the generator. If unreadable answers are the largest or tied largest loss, fix the parser contract. Otherwise focus on menu ranking. Prefer the current ranker when it at least matches the free pass rate. If free selection wins using only options already on the menu, keep the stronger free policy as the baseline and test it as a ranker before switching. A tied best pick can still fail when every option is invalid.
+
 ## Decide whether to train or merge in v2.5
 
 Before training a query planner, check that it receives valid choices and can recognize them. Then compare five policies on the same cases and keep only verified repairs. Before merging changes, count both new solutions and newly introduced errors.
@@ -43,7 +100,7 @@ Before training a query planner, check that it receives valid choices and can re
 | `python3 -B -S -m workshop posttrain trace-ledger --demo` | `workshop_trace_ledger` | Inspect a repair, an impossible case, a quarantined regression and the interval for 17 wins in 20 cases. |
 | `python3 -B -S -m workshop advise integration-gate --demo` | `workshop_integration_gate` | At the default costs, 2 × 1 − 13 × 10 gives utility −128. Check the missing fixture and bisect the stack. Exit 2. |
 
-Run `python3 -B -S -m workshop mcp --self-test` to exercise all 14 tools. Replace `--demo` with `--input trial.json` or `--input trial.jsonl`. Use `--out report.json` to save a report. In MCP, send `{"demo":true}`, a `records` array or a `records_path`. Supply thresholds alongside the input.
+Run `python3 -B -S -m workshop mcp --self-test` to exercise all 17 tools. Replace `--demo` with `--input trial.json` or `--input trial.jsonl`. Use `--out report.json` to save a report. In MCP, send `{"demo":true}`, a `records` array or a `records_path`. Supply thresholds alongside the input.
 
 **Readiness.** Pass the three required rates directly or inside `metrics` or `intake`. Only the last two rates may be omitted and default to zero. This example meets all five limits.
 

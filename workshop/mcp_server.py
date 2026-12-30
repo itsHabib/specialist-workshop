@@ -59,6 +59,9 @@ TOOL_FIVE_WAY_BAKEOFF = "workshop_five_way_bakeoff"
 TOOL_TRACE_LEDGER = "workshop_trace_ledger"
 TOOL_INTEGRATION_GATE = "workshop_integration_gate"
 TOOL_GUIDE_ME = "workshop_guide_me"
+TOOL_PLANTED_FAULTS = "workshop_planted_faults"
+TOOL_ABSTAIN_AUDIT = "workshop_abstain_audit"
+TOOL_MENU_VS_FREE = "workshop_menu_vs_free"
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_GENERALIZE_PROBLEM,
@@ -75,6 +78,9 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_TRACE_LEDGER,
     TOOL_INTEGRATION_GATE,
     TOOL_GUIDE_ME,
+    TOOL_PLANTED_FAULTS,
+    TOOL_ABSTAIN_AUDIT,
+    TOOL_MENU_VS_FREE,
 )
 
 _ROWS = {"type": "array", "items": {"type": "object"}}
@@ -86,6 +92,8 @@ _RECORD_INPUT = {
 }
 
 _RATE = {"type": "number", "minimum": 0, "maximum": 1}
+_OPEN_RATE = {"type": "number", "exclusiveMinimum": 0, "exclusiveMaximum": 1}
+_FAULT_OPTIONS = {"target_recall": _OPEN_RATE, "alpha": _OPEN_RATE, "max_false_stop_rate": _RATE}
 _NONNEGATIVE = {"type": "number", "minimum": 0}
 _COUNT = {"type": "integer", "minimum": 0}
 _CLAIM_FIELDS = {
@@ -359,6 +367,31 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": TOOL_PLANTED_FAULTS,
+        "description": "Bound recall by family from planted and caught counts with measurement_mode. "
+                       "Attribute false stops on clean controls (planted=false) by stop_rule.",
+        "inputSchema": {"type": "object", "properties": {**_RECORD_INPUT, **_FAULT_OPTIONS}},
+    },
+    {
+        "name": TOOL_ABSTAIN_AUDIT,
+        "description": "Audit operation_id and item_id rows with verified passes, named handoffs, "
+                       "missing checks, false stops, oracle feasibility and hard violations.",
+        "inputSchema": {"type": "object", "properties": _RECORD_INPUT},
+    },
+    {
+        "name": TOOL_MENU_VS_FREE,
+        "description": "Pair menu and free proposals by group_id and decision_id. Supply nested records, "
+                       "two arrays or two paths. Off-menu proposals need verifier_ok.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT, "menu": _ROWS, "free": _ROWS,
+                "menu_path": {"type": "string"}, "free_path": {"type": "string"},
+                "solve_threshold": _NONNEGATIVE,
+            },
+        },
+    },
 )
 
 
@@ -443,7 +476,7 @@ def _power_and_abstain(args: dict[str, Any]) -> dict[str, Any]:
     return sink.evaluate(evaluation).to_dict()
 
 
-def _diagnostic_input(args: dict[str, Any], demo: Any) -> dict[str, Any]:
+def _diagnostic_input(args: dict[str, Any], demo: Any, *, row_keys: tuple[str, ...] = ()) -> dict[str, Any]:
     """Read a document or rows once. Explicit thresholds override file settings."""
     use_demo = args.pop("demo", False)
     if type(use_demo) is not bool:
@@ -467,7 +500,7 @@ def _diagnostic_input(args: dict[str, Any], demo: Any) -> dict[str, Any]:
         data = {"records": data}
     elif not isinstance(data, dict):
         raise ValueError("Expected a JSON object or array of records")
-    elif ("group_id" in data or "menu_has_valid_candidate" in data) and "records" not in data:
+    elif data.keys() & {"group_id", "menu_has_valid_candidate", *row_keys} and "records" not in data:
         data = {"records": [data]}
     evidence = {*_METRICS, *_ALIASES, "pr_stack", "case_deltas", "newly_solved", "new_high_cost_errors", "before", "after"}
     if data.keys() & args.keys() & evidence:
@@ -516,6 +549,47 @@ def _ledger_result(args: dict[str, Any], out_dir: str | None) -> dict[str, Any]:
 
 def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = None) -> dict[str, Any]:
     """Share the CLI and MCP input formats. Only the CLI supplies an output directory."""
+    if tool == TOOL_PLANTED_FAULTS:
+        from workshop.planted_fault_gate import build_demo_planted_fault_records, evaluate_planted_fault_gate
+
+        data = _diagnostic_input(args, build_demo_planted_fault_records, row_keys=("family", "planted"))
+        if "records" not in data or data.keys() - {"records", *_FAULT_OPTIONS}:
+            raise ValueError("Provide fault records and optional recall, alpha and false-stop thresholds")
+        return evaluate_planted_fault_gate(**data).to_dict()
+
+    if tool == TOOL_ABSTAIN_AUDIT:
+        from workshop.abstain_taxonomy import audit_abstain_taxonomy, build_demo_abstain_records
+
+        data = _diagnostic_input(args, build_demo_abstain_records, row_keys=("operation_id",))
+        if data.keys() != {"records"}:
+            raise ValueError("Provide item records, records_path or demo")
+        return audit_abstain_taxonomy(data["records"]).to_dict()
+
+    if tool == TOOL_MENU_VS_FREE:
+        from workshop.menu_vs_free import build_demo_menu_vs_free_records, compare_menu_vs_free, split_paired_records
+
+        if "menu_path" in args or "free_path" in args:
+            if any(not isinstance(args.get(key), str) or not args[key].strip() for key in ("menu_path", "free_path")):
+                raise ValueError("Provide both menu_path (--menu) and free_path (--free)")
+            if args.pop("demo", False) is not False or args.keys() - {"menu_path", "free_path", "solve_threshold"}:
+                raise ValueError("Provide two distinct paths without other observations")
+            if Path(args["menu_path"]).samefile(args["free_path"]):
+                raise ValueError("Menu and free inputs must be different files")
+            data = {key: _record_rows(load_records_or_json_path(args[key + "_path"])) for key in ("menu", "free")}
+            data["solve_threshold"] = args.get("solve_threshold", 0.5)
+        else:
+            if args.keys() & {"menu", "free"} and ("records_path" in args or "records" in args):
+                raise ValueError("Choose paired records or separate menu and free arrays")
+            data = _diagnostic_input(args, build_demo_menu_vs_free_records)
+        threshold = data.pop("solve_threshold", 0.5)
+        if data.keys() == {"records"}:
+            menu, free = split_paired_records(data["records"])
+        elif data.keys() == {"menu", "free"}:
+            menu, free = data["menu"], data["free"]
+        else:
+            raise ValueError("Provide paired records or separate menu and free arrays")
+        return compare_menu_vs_free(menu, free, solve_threshold=threshold).to_dict()
+
     if tool == TOOL_READINESS_PREFLIGHT:
         from workshop.readiness_preflight import build_demo_readiness_preflight_intake, readiness_receipt
 
@@ -752,7 +826,10 @@ class WorkshopMCPServer:
                 max_witnesses=args.get("max_witnesses", 5),
             ).to_dict()
 
-        if tool_name in (TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE):
+        if tool_name in (
+            TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
+            TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE,
+        ):
             return _run_diagnostic(tool_name, args)
 
         raise KeyError(f"Unknown tool: {tool_name!r}")
@@ -1089,13 +1166,14 @@ def run_mcp_self_test() -> dict[str, Any]:
         for request_id, tool in enumerate((
             TOOL_UTILITY_GATE, TOOL_CONFORMAL_POWER_AND_ABSTAIN, TOOL_BALANCE_SFT_MIX, TOOL_VERIFIER_GAP,
             TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
+            TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE,
         ), start=9):
             requests.append({
                 "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                 "params": {"name": tool, "arguments": {"demo": True}},
             })
         requests.append({
-            "jsonrpc": "2.0", "id": 17, "method": "tools/call",
+            "jsonrpc": "2.0", "id": 20, "method": "tools/call",
             "params": {"name": TOOL_GUIDE_ME, "arguments": {
                 "goal": "Route parcels with costly false alerts", "state": str(tmp_dir / "playbook.json"),
             }},
@@ -1119,9 +1197,10 @@ def run_mcp_self_test() -> dict[str, Any]:
 
         utility, abstain, mix, gap = [by_id[i]["result"]["structuredContent"] for i in range(9, 13)]
         readiness, bakeoff, ledger, integration = [by_id[i]["result"]["structuredContent"] for i in range(13, 17)]
-        guide = by_id[17]["result"]["structuredContent"]
+        faults, handoffs, paired = [by_id[i]["result"]["structuredContent"] for i in range(17, 20)]
+        guide = by_id[20]["result"]["structuredContent"]
         passed = (
-            len(lines) == 17  # notification emitted zero response frames
+            len(lines) == 20  # notification emitted zero response frames
             and tuple(tools_listed) == ALL_MCP_TOOL_NAMES
             and guide.get("archetype") == "ASYMMETRIC_BINARY_DECISION"
             and "workshop guide" in guide.get("next_command", "")
@@ -1147,6 +1226,14 @@ def run_mcp_self_test() -> dict[str, Any]:
             and ledger.get("claim_audit", {}).get("verdict") == "UNDERPOWERED_EVAL_SLICE"
             and integration.get("verdict") == "BLOCK_MERGE_AND_BISECT_PR_STACK"
             and integration.get("net_utility") == -128 and bool(integration.get("unverified_prs"))
+            and faults.get("verdict") == "UNMEASURED_BLINDSPOT"
+            and faults["families"]["wrong_zone"]["additional_trials_needed"] == 50
+            and faults.get("dominant_false_stop_share") == 0.8
+            and handoffs.get("top_unlock_lever") == "UNVERIFIED_SUBSTAGE_BLOCK"
+            and handoffs["item_level"]["buckets"]["VALID_STAGE_HANDOFF"] == 1
+            and handoffs["operation_level"]["projected_additional_passes"] == 2
+            and paired.get("recommendation") == "EXPAND_MENU_GENERATOR"
+            and paired.get("novel_valid_off_menu_win_rate") == 0.2
         )
         return {
             "passed": passed,
@@ -1168,6 +1255,9 @@ def run_mcp_self_test() -> dict[str, Any]:
             "bakeoff_verdict": bakeoff.get("verdict"),
             "repair_claim_verdict": ledger.get("claim_audit", {}).get("verdict"),
             "integration_verdict": integration.get("verdict"),
+            "planted_faults_verdict": faults.get("verdict"),
+            "abstain_top_unlock_lever": handoffs.get("top_unlock_lever"),
+            "menu_vs_free_recommendation": paired.get("recommendation"),
         }
 
 

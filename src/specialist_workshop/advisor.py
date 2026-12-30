@@ -11,6 +11,25 @@ if _REPO_ROOT not in sys.path:
 
 from workshop.dataset_scope import DatasetScope, ScopeMismatchError
 from workshop.guide import guide_me
+from workshop.planted_fault_gate import (
+    PlantedFaultGateReport,
+    clopper_pearson_lower_bound,
+    clopper_pearson_interval,
+    min_trials_for_recall_bound,
+    evaluate_planted_fault_gate,
+    build_demo_planted_fault_records,
+)
+from workshop.abstain_taxonomy import (
+    AbstainAuditReport,
+    audit_abstain_taxonomy,
+    build_demo_abstain_records,
+)
+from workshop.menu_vs_free import (
+    MenuVsFreeReport,
+    compare_menu_vs_free,
+    split_paired_records,
+    build_demo_menu_vs_free_records,
+)
 from workshop.readiness_preflight import (
     ReadinessBlock,
     ReadinessPreflightReport,
@@ -86,6 +105,9 @@ from workshop.verifier_alignment import (
     build_demo_verifier_alignment_records,
 )
 from workshop.mcp_server import (
+    TOOL_PLANTED_FAULTS,
+    TOOL_ABSTAIN_AUDIT,
+    TOOL_MENU_VS_FREE,
     TOOL_GUIDE_ME,
     TOOL_READINESS_PREFLIGHT,
     TOOL_FIVE_WAY_BAKEOFF,
@@ -177,6 +199,22 @@ __all__ = [
     "DatasetScope",
     "ScopeMismatchError",
     "guide_me",
+    "PlantedFaultGateReport",
+    "clopper_pearson_lower_bound",
+    "clopper_pearson_interval",
+    "min_trials_for_recall_bound",
+    "evaluate_planted_fault_gate",
+    "build_demo_planted_fault_records",
+    "AbstainAuditReport",
+    "audit_abstain_taxonomy",
+    "build_demo_abstain_records",
+    "MenuVsFreeReport",
+    "compare_menu_vs_free",
+    "split_paired_records",
+    "build_demo_menu_vs_free_records",
+    "TOOL_PLANTED_FAULTS",
+    "TOOL_ABSTAIN_AUDIT",
+    "TOOL_MENU_VS_FREE",
     "TOOL_GUIDE_ME",
     "TOOL_READINESS_PREFLIGHT",
     "TOOL_FIVE_WAY_BAKEOFF",

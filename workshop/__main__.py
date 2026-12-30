@@ -259,7 +259,7 @@ def _load_rows(path: str) -> list[dict[str, Any]]:
 def _cmd_diagnostic(args: argparse.Namespace) -> int:
     from workshop.mcp_server import _run_diagnostic
 
-    controls = {"func", "subcmd", "advise_cmd", "posttrain_cmd", "out", "out_dir", "require_arm5_approval"}
+    controls = {"func", "subcmd", "advise_cmd", "posttrain_cmd", "out", "out_dir", "require_arm5_approval", "enforce"}
     options = {k: v for k, v in vars(args).items() if k not in controls and v is not None}
     action = getattr(args, "advise_cmd", None) or args.posttrain_cmd
     tool = "workshop_readiness_preflight" if action == "preflight" else "workshop_" + action.replace("-", "_")
@@ -273,6 +273,8 @@ def _cmd_diagnostic(args: argparse.Namespace) -> int:
         return 2
 
     if action == "preflight" and not report["go_for_training"]:
+        return 2
+    if action == "planted-faults" and args.enforce and report["verdict"] != "PASS_GATE":
         return 2
     if action == "integration-gate" and not report["allow_merge"]:
         return 2
@@ -1042,7 +1044,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
     )
-    p_mcp.add_argument("--self-test", action="store_true", help="Run full 14-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 17-tool JSON-RPC 2.0 stdio loopback self-test")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_adv = sub.add_parser(
@@ -1150,12 +1152,24 @@ def build_parser() -> argparse.ArgumentParser:
     bakeoff = sub_adv.add_parser("five-way-bakeoff", help="Compare five policies under one verification budget")
     integration = sub_adv.add_parser("integration-gate", help="Check utility and PR coverage before merging")
     ledger = sub_pt.add_parser("trace-ledger", help="Extract verified repairs and audit small-sample claims")
-    for command in (readiness, bakeoff, integration, ledger):
-        source = command.add_mutually_exclusive_group(required=command in (bakeoff, integration))
+    faults = sub_adv.add_parser("planted-faults", help="Check binomial recall bounds and attribute false stops")
+    abstain = sub_adv.add_parser("abstain-audit", help="Separate verified items, handoffs and operation blockers")
+    compare = sub_pt.add_parser("menu-vs-free", help="Pair menu and free proposals by group and decision")
+    for command in (readiness, bakeoff, integration, ledger, faults, abstain, compare):
+        source = command.add_mutually_exclusive_group(required=command not in (readiness, ledger))
         source.add_argument("--input", dest="records_path", metavar="PATH", help="JSON document or JSONL observations")
         source.add_argument("--demo", action="store_true", help="Run on synthetic data")
+        if command is compare:
+            source.add_argument("--menu", dest="menu_path", metavar="PATH", help="Menu JSONL paired with --free")
         command.add_argument("--out", help="Save the printed JSON report")
         command.set_defaults(func=_cmd_diagnostic)
+
+    faults.add_argument("--target-recall", type=float, help="Required per-family lower bound (default 0.95)")
+    faults.add_argument("--alpha", type=float, help="One-sided significance level (default 0.05)")
+    faults.add_argument("--max-false-stop-rate", type=float, help="Clean-control limit (default 0.02)")
+    faults.add_argument("--enforce", action="store_true", help="Exit 2 when the gate blocks")
+    compare.add_argument("--free", dest="free_path", metavar="PATH", help="Free proposals paired with --menu")
+    compare.add_argument("--solve-threshold", type=float, help="Largest passing candidate loss (default 0.5)")
 
     for command in (readiness, p_pt_man, p_adv_rat):
         command.add_argument("--scope", help="Named population, e.g. synthetic_lab or product_replay")
@@ -1201,7 +1215,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             if args.subcmd in {"advise", "posttrain"}:
                 keys = ("input", "records", "records_path", "dataset", "target_dataset", "validate",
-                        "ratchet", "before", "after", "after_probe")
+                        "ratchet", "before", "after", "after_probe", "menu_path", "free_path")
                 require_distinct_output(getattr(args, "out", None), *(vars(args).get(key) for key in keys))
             return int(args.func(args))
         except ScopeMismatchError as exc:

@@ -170,6 +170,10 @@ _V6_STRICT_FILES = (
     "workshop/dataset_scope.py",
     "workshop/_platform.py",
     "tests/test_v26_guide_and_scope.py",
+    "workshop/planted_fault_gate.py",
+    "workshop/abstain_taxonomy.py",
+    "workshop/menu_vs_free.py",
+    "tests/test_v27_verifier_and_abstain_gates.py",
 )
 
 _TEXT_SUFFIXES = {

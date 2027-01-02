@@ -696,8 +696,8 @@ def test_public_exports_resolve_to_the_same_implementations():
 
 def test_stdio_self_test_and_v24_calls(tmp_path):
     receipt = _cli("mcp", "--self-test")
-    assert receipt["passed"] and receipt["response_frame_count"] == 21
-    assert tuple(receipt["tools"]) == ALL_MCP_TOOL_NAMES and len(set(receipt["tools"])) == 18
+    assert receipt["passed"] and receipt["response_frame_count"] == 22
+    assert tuple(receipt["tools"]) == ALL_MCP_TOOL_NAMES and len(set(receipt["tools"])) == 19
     calibration, evaluation = build_demo_abstain_sink_dataset()
     path = _write_rows(tmp_path / "utility.jsonl", build_demo_utility_gate_records())
     calls = [

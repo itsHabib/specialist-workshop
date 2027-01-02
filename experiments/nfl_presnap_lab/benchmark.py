@@ -32,14 +32,21 @@ from typing import Any, Mapping, Sequence
 from workshop import decision_cost, observation_value
 from workshop.guide import guide_me
 from workshop.multi_head_diagnostics import (
+    ActionGuardRule,
     CrossHeadRule,
     HeadSpec,
+    InterventionSpec,
     StatePreMaskRule,
+    evaluate_intervention_policy,
     evaluate_multi_head_bakeoff,
+    evaluate_multi_head_conformal,
     export_multi_head_posttrain_bundle,
+    fit_multi_head_conformal_calibrator,
     fit_multi_head_posttrain_calibrator,
+    predict_multi_head_conformal_sets,
     price_observation_bundles,
     project_coherent_multi_head,
+    rank_counterfactual_interventions,
 )
 from workshop.native_kernel_foundry import (
     audit_ffi_bounds_safety,
@@ -188,6 +195,206 @@ ZONE_COORDS_YD: dict[str, tuple[float, float]] = {
     "right_numbers": (18.0, 9.0),
     "deep_thirds": (4.0, 22.0),
     "backfield_flat": (-10.0, 1.0),
+}
+
+COUNTERFACTUAL_AUDIBLES: tuple[InterventionSpec, ...] = (
+    InterventionSpec(
+        name="base_call_noop",
+        label="Keep Original Huddle Call (No-Op)",
+        is_noop=True,
+        action_cost=0.0,
+    ),
+    InterventionSpec(
+        name="max_protect_chip",
+        label="Max Protect + Edge Chip (7-Man Pro)",
+        feature_overrides=(("personnel_heavy", 1.0),),
+        head_logit_deltas=(
+            ("play_family", (("pass", 0.55), ("play_action", 0.35), ("screen_draw", -1.20))),
+            ("receiver_route_concept", (("dig_dagger_intermediate", 0.70), ("go_fade_vertical", 0.55), ("screen_flat", -1.30))),
+        ),
+        action_cost=0.04,
+    ),
+    InterventionSpec(
+        name="slide_left",
+        label="Half-Slide Line Protection Left",
+        head_logit_deltas=(
+            ("receiver_route_concept", (("dig_dagger_intermediate", 0.35), ("mesh_shallow_cross", 0.35))),
+            ("target_zone", (("middle_hooks", 0.40), ("right_numbers", 0.35))),
+        ),
+        action_cost=0.02,
+    ),
+    InterventionSpec(
+        name="slide_right",
+        label="Half-Slide Line Protection Right",
+        head_logit_deltas=(
+            ("receiver_route_concept", (("flood_sail_boot", 0.45), ("quick_slant_stick", 0.30))),
+            ("target_zone", (("left_numbers", 0.35), ("right_numbers", 0.30))),
+        ),
+        action_cost=0.02,
+    ),
+    InterventionSpec(
+        name="motion_orbit_man_check",
+        label="Orbit Motion Man/Zone Disguise Check",
+        feature_overrides=(("motion_flip", 1.0),),
+        head_logit_deltas=(
+            ("receiver_route_concept", (("flood_sail_boot", 0.75), ("mesh_shallow_cross", 0.60))),
+            ("target_zone", (("right_numbers", 0.45), ("middle_hooks", 0.35))),
+        ),
+        action_cost=0.03,
+    ),
+    InterventionSpec(
+        name="hot_slant_flat",
+        label="Hot Slant-Flat Quick Release Audible",
+        head_logit_deltas=(
+            ("play_family", (("pass", 0.80), ("run", -1.60), ("play_action", -1.20))),
+            ("receiver_route_concept", (("quick_slant_stick", 1.45), ("go_fade_vertical", -1.40))),
+            ("target_zone", (("left_numbers", 0.55), ("right_numbers", 0.45), ("deep_thirds", -1.30))),
+        ),
+        action_cost=0.02,
+    ),
+    InterventionSpec(
+        name="audible_inside_zone",
+        label="Kill to Inside Zone Light-Box Run",
+        head_logit_deltas=(
+            ("play_family", (("run", 2.10), ("pass", -1.50), ("play_action", -1.10))),
+            ("receiver_route_concept", (("screen_flat", 0.80), ("go_fade_vertical", -1.80))),
+            ("target_zone", (("backfield_flat", 1.35), ("deep_thirds", -1.80))),
+        ),
+        action_cost=0.02,
+        forbidden_when=(
+            ActionGuardRule("late_clock_urgency", ">=", 0.5, "TWO_MIN_HURRY_BLOCKS_INSIDE_RUN"),
+            ActionGuardRule("ytg_norm", ">=", 0.55, "LONG_YARDAGE_BLOCKS_INSIDE_RUN"),
+        ),
+    ),
+)
+
+AUDIBLE_EPA_UTILITY_MATRIX: dict[str, dict[str, dict[str, float]]] = {
+    "default": {
+        "play_family": {"pass": 0.16, "run": 0.08, "screen_draw": 0.10, "play_action": 0.19},
+        "blitz_pressure": {
+            "blitz_5plus": -1.28,
+            "simulated_creeper_4": -0.88,
+            "standard_4man": 0.34,
+            "drop_8_coverage": -0.18,
+        },
+        "receiver_route_concept": {
+            "quick_slant_stick": 0.14,
+            "mesh_shallow_cross": 0.16,
+            "dig_dagger_intermediate": 0.20,
+            "go_fade_vertical": 0.22,
+            "flood_sail_boot": 0.19,
+            "screen_flat": 0.10,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.12,
+            "two_high_c2_c4": 0.12,
+            "zero_blitz_man": -0.36,
+            "disguised_late_rotation": -0.26,
+        },
+        "target_zone": {
+            "left_numbers": 0.06,
+            "middle_hooks": 0.08,
+            "right_numbers": 0.06,
+            "deep_thirds": 0.14,
+            "backfield_flat": 0.03,
+        },
+    },
+    "base_call_noop": {},
+    "max_protect_chip": {
+        "blitz_pressure": {
+            "blitz_5plus": 0.16,
+            "simulated_creeper_4": 0.08,
+            "standard_4man": 0.06,
+            "drop_8_coverage": -0.52,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.10,
+            "two_high_c2_c4": -0.06,
+            "zero_blitz_man": 0.24,
+            "disguised_late_rotation": -0.10,
+        },
+    },
+    "slide_left": {
+        "blitz_pressure": {
+            "blitz_5plus": -0.18,
+            "simulated_creeper_4": 0.30,
+            "standard_4man": 0.12,
+            "drop_8_coverage": -0.24,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.08,
+            "two_high_c2_c4": 0.04,
+            "zero_blitz_man": -0.08,
+            "disguised_late_rotation": 0.16,
+        },
+    },
+    "slide_right": {
+        "blitz_pressure": {
+            "blitz_5plus": -0.20,
+            "simulated_creeper_4": 0.26,
+            "standard_4man": 0.12,
+            "drop_8_coverage": -0.22,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.08,
+            "two_high_c2_c4": 0.04,
+            "zero_blitz_man": -0.10,
+            "disguised_late_rotation": 0.14,
+        },
+    },
+    "motion_orbit_man_check": {
+        "blitz_pressure": {
+            "blitz_5plus": -0.45,
+            "simulated_creeper_4": 0.14,
+            "standard_4man": 0.14,
+            "drop_8_coverage": 0.36,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.10,
+            "two_high_c2_c4": 0.08,
+            "zero_blitz_man": -0.08,
+            "disguised_late_rotation": 0.32,
+        },
+    },
+    "hot_slant_flat": {
+        "blitz_pressure": {
+            "blitz_5plus": 0.40,
+            "simulated_creeper_4": 0.12,
+            "standard_4man": 0.08,
+            "drop_8_coverage": -0.92,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.12,
+            "two_high_c2_c4": -0.02,
+            "zero_blitz_man": 0.40,
+            "disguised_late_rotation": -0.32,
+        },
+    },
+    "audible_inside_zone": {
+        "play_family": {"pass": 0.04, "run": 0.28, "screen_draw": 0.10, "play_action": 0.08},
+        "blitz_pressure": {
+            "blitz_5plus": -0.78,
+            "simulated_creeper_4": -0.32,
+            "standard_4man": 0.10,
+            "drop_8_coverage": 0.54,
+        },
+        "coverage_shell_rotation": {
+            "single_high_c1_c3": 0.00,
+            "two_high_c2_c4": 0.20,
+            "zero_blitz_man": -0.55,
+            "disguised_late_rotation": 0.22,
+        },
+    },
+}
+
+SACK_HAZARD_BY_ACTION: dict[str, dict[str, float]] = {
+    "base_call_noop": {"blitz_5plus": 0.22, "simulated_creeper_4": 0.17, "standard_4man": 0.055, "drop_8_coverage": 0.030},
+    "max_protect_chip": {"blitz_5plus": 0.065, "simulated_creeper_4": 0.055, "standard_4man": 0.035, "drop_8_coverage": 0.045},
+    "slide_left": {"blitz_5plus": 0.105, "simulated_creeper_4": 0.060, "standard_4man": 0.042, "drop_8_coverage": 0.035},
+    "slide_right": {"blitz_5plus": 0.108, "simulated_creeper_4": 0.062, "standard_4man": 0.042, "drop_8_coverage": 0.035},
+    "motion_orbit_man_check": {"blitz_5plus": 0.135, "simulated_creeper_4": 0.082, "standard_4man": 0.048, "drop_8_coverage": 0.028},
+    "hot_slant_flat": {"blitz_5plus": 0.048, "simulated_creeper_4": 0.052, "standard_4man": 0.032, "drop_8_coverage": 0.038},
+    "audible_inside_zone": {"blitz_5plus": 0.020, "simulated_creeper_4": 0.015, "standard_4man": 0.010, "drop_8_coverage": 0.008},
 }
 
 
@@ -1227,6 +1434,92 @@ def run_benchmark(*, out_dir: Path | str | None = None) -> dict[str, Any]:
         )
         manifest_audit = validate_gpu_posttrain_manifest(manifest)
 
+        # 6. Dogfood Specialist Workshop v2.9: Group-Split 90% Multi-Head Conformal Sets & 6 Counterfactual Audibles
+        conformal_cal = fit_multi_head_conformal_calibrator(
+            open_rows,
+            HEAD_SPECS,
+            source_tier="tier3_posttrained_cascade",
+            alpha=0.10,
+            score_method="lac",
+            state_premasks=STATE_PREMASKS,
+            cross_head_rules=CROSS_HEAD_RULES,
+            cluster_correction=True,
+        )
+        conformal_eval = evaluate_multi_head_conformal(
+            rows,
+            conformal_cal,
+            HEAD_SPECS,
+            tier_key="tier3_posttrained_cascade",
+            uncalibrated_tier="tier2_base_mlp",
+        )
+
+        audible_policy_eval = evaluate_intervention_policy(
+            rows,
+            HEAD_SPECS,
+            COUNTERFACTUAL_AUDIBLES,
+            AUDIBLE_EPA_UTILITY_MATRIX,
+            source_tier="tier3_posttrained_cascade",
+            baseline_action="base_call_noop",
+            switching_margin=0.05,
+            cvar_alpha=0.10,
+            cvar_weight=0.25,
+            state_premasks=STATE_PREMASKS,
+            cross_head_rules=CROSS_HEAD_RULES,
+            bootstrap_rounds=1000,
+            seed=29,
+        )
+
+        # Measure realized out-of-sample sack exposure reduction on the 12 sealed holdout test games
+        base_sack_exposures: list[float] = []
+        policy_sack_exposures: list[float] = []
+        sample_audible_rankings: dict[str, Any] = {}
+        for r in test_rows:
+            rk = rank_counterfactual_interventions(
+                HEAD_SPECS,
+                COUNTERFACTUAL_AUDIBLES,
+                AUDIBLE_EPA_UTILITY_MATRIX,
+                state_features=r["features"],
+                base_probs=r["tiers"]["tier3_posttrained_cascade"],
+                baseline_action="base_call_noop",
+                switching_margin=0.05,
+                cvar_alpha=0.10,
+                cvar_weight=0.25,
+                state_premasks=STATE_PREMASKS,
+                cross_head_rules=CROSS_HEAD_RULES,
+            )
+            true_bp = r["targets"]["blitz_pressure"]
+            base_sack_exposures.append(SACK_HAZARD_BY_ACTION["base_call_noop"][true_bp])
+            policy_sack_exposures.append(SACK_HAZARD_BY_ACTION[rk.recommended_action][true_bp])
+            dk = r["disguise_kind"]
+            if dk in ("sugar_mug_drop8", "two_high_creeper") and dk not in sample_audible_rankings:
+                c_sets = predict_multi_head_conformal_sets(
+                    r["tiers"]["tier3_posttrained_cascade"],
+                    conformal_cal,
+                    HEAD_SPECS,
+                    state_features=r["features"],
+                )
+                sample_audible_rankings[dk] = {
+                    "case_id": r["case_id"],
+                    "true_blitz_pressure": true_bp,
+                    "conformal_90_sets": {
+                        h_k: h_v["prediction_set"] for h_k, h_v in c_sets["heads"].items()
+                    },
+                    "recommended_audible": rk.recommended_action,
+                    "delta_utility_epa": round(rk.recommended_delta_utility, 4),
+                    "top3_audibles": [
+                        {
+                            "action": item["action"],
+                            "delta_expected_epa": item["delta_expected_utility"],
+                            "worst_decile_cvar": item["worst_decile_cvar"],
+                            "recommended": item["recommended"],
+                        }
+                        for item in rk.ranked_interventions[:3]
+                    ],
+                }
+
+        mean_base_sack = math.fsum(base_sack_exposures) / len(base_sack_exposures)
+        mean_pol_sack = math.fsum(policy_sack_exposures) / len(policy_sack_exposures)
+
         summary = {
             "dataset": {
                 "total_snaps": len(rows),
@@ -1239,6 +1532,20 @@ def run_benchmark(*, out_dir: Path | str | None = None) -> dict[str, Any]:
                 "disguised_test_snaps": sum(1 for r in test_rows if r["is_disguised"]),
             },
             "bakeoff": bakeoff.to_dict(),
+            "conformal_90_sets": {
+                "calibrator": conformal_cal.to_dict(),
+                "holdout_audit": conformal_eval.to_dict(),
+            },
+            "counterfactual_audible_policy": {
+                "holdout_policy_eval": audible_policy_eval.to_dict(),
+                "baseline_realized_sack_rate": round(mean_base_sack, 6),
+                "policy_realized_sack_rate": round(mean_pol_sack, 6),
+                "relative_sack_reduction_pct": round(
+                    100.0 * (mean_base_sack - mean_pol_sack) / max(1e-9, mean_base_sack),
+                    2,
+                ),
+                "disguise_exemplars": sample_audible_rankings,
+            },
             "observation_bundle_pricing": obs_pricing.to_dict(),
             "spatial_2d_observation_value": {
                 "all_grouped_learning_gain_yd": round(obs_2d_report["all"]["grouped"]["learning"]["gain"], 4),

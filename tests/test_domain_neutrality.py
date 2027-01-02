@@ -176,6 +176,7 @@ _V6_STRICT_FILES = (
     "tests/test_v27_verifier_and_abstain_gates.py",
     "workshop/multi_head_diagnostics.py",
     "tests/test_v28_multi_head_and_native_kernel.py",
+    "tests/test_v29_conformal_and_action_ranking.py",
 )
 
 _TEXT_SUFFIXES = {

@@ -79,7 +79,7 @@ python3 -B -S -m workshop advise integration-gate --demo
 
 Run these separately. The first and last intentionally exit 2. In the routing trial, compare the lower confidence bounds for arm 5 against blind search and specialist-guided search. The advantage over the specialist is too uncertain to justify the larger model.
 
-The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 18 tools locally.
+The [agent guide](docs/AGENT-ADOPTION.md#decide-whether-to-train-or-merge-in-v25) covers `workshop_readiness_preflight`, `workshop_five_way_bakeoff`, `workshop_trace_ledger` and `workshop_integration_gate`. Run `python3 -B -S -m workshop mcp --self-test` to check all 19 tools locally.
 
 ### Check verifier evidence in v2.7
 

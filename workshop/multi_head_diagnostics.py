@@ -1,4 +1,4 @@
-"""Multi-head coupled decision diagnostics, disguise hard-negative mining, and incremental observation pricing.
+"""Multi-head coupled decision diagnostics, conformal prediction sets, counterfactual action ranking, and observation pricing.
 
 Audits multi-head probability forecasts produced from one shared causal state:
   1. Per-head and macro group-split Brier, Log-Loss, 10-bin ECE, Top-1/Top-2 accuracy,
@@ -10,12 +10,18 @@ Audits multi-head probability forecasts produced from one shared causal state:
      export to ``posttrain_foundry`` rollouts, repair pairs, and replay-mix probes.
   4. Incremental observation-bundle pricing across ordered feature stages with
      whole-group cluster-bootstrap 95% confidence intervals.
+  5. Group-split multi-head conformal prediction sets (LAC / APS) calibrated strictly on
+     out-of-train ``val`` groups with zero group overlap, singleton confidence flags, and
+     marginal + disguised-slice coverage & set-size efficiency audits.
+  6. Coupled multi-head counterfactual intervention / action-delta ranking with worst-decile
+     downside ``CVaR_alpha`` tail risk, primary neutralized hazard attribution, and no-op
+     dominance + invariant guards.
 """
 
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import math
 import random
@@ -28,12 +34,24 @@ __all__ = [
     "MultiHeadBakeoffReport",
     "ObservationBundleReport",
     "MultiHeadPostTrainCalibrator",
+    "MultiHeadConformalCalibrator",
+    "MultiHeadConformalEvalReport",
+    "ActionGuardRule",
+    "InterventionSpec",
+    "InterventionRankingReport",
+    "InterventionPolicyEvalReport",
     "project_coherent_multi_head",
     "evaluate_multi_head_bakeoff",
     "price_observation_bundles",
     "fit_multi_head_posttrain_calibrator",
     "export_multi_head_posttrain_bundle",
+    "fit_multi_head_conformal_calibrator",
+    "predict_multi_head_conformal_sets",
+    "evaluate_multi_head_conformal",
+    "rank_counterfactual_interventions",
+    "evaluate_intervention_policy",
     "build_demo_multi_head_payload",
+    "build_demo_conformal_action_payload",
 ]
 
 _TRAIN_SPLITS = frozenset({"train", "training", "fit"})
@@ -231,14 +249,14 @@ class HeadSpec:
     def from_obj(cls, raw: "HeadSpec | Mapping[str, Any]") -> "HeadSpec":
         if isinstance(raw, cls):
             return raw
-        if not isinstance(raw, Mapping):
-            raise ValueError("HeadSpec must be an object")
+        if not isinstance(raw, Mapping) or "name" not in raw or "labels" not in raw:
+            raise ValueError("HeadSpec must be an object containing 'name' and 'labels'")
         return cls(
             name=str(raw["name"]),
             labels=tuple(raw["labels"]),
             positive_labels=tuple(raw.get("positive_labels", ()) or ()),
-            fp_cost=float(raw.get("fp_cost", 1.0)),
-            fn_cost=float(raw.get("fn_cost", 1.0)),
+            fp_cost=raw.get("fp_cost", 1.0),
+            fn_cost=raw.get("fn_cost", 1.0),
             conditional_head=raw.get("conditional_head"),
             conditional_labels=tuple(raw.get("conditional_labels", ()) or ()),
         )
@@ -407,10 +425,15 @@ def project_coherent_multi_head(
     floor: float = 1e-6,
 ) -> tuple[dict[str, dict[str, float]], tuple[str, ...], tuple[str, ...]]:
     """Apply deterministic state pre-masks and resolve cross-head contradictions in log-space."""
-    specs = tuple(HeadSpec.from_obj(s) for s in head_specs)
+    specs = _parse_unique_head_specs(head_specs)
     premasks = tuple(StatePreMaskRule.from_obj(r) for r in state_premasks)
     cross_rules = tuple(CrossHeadRule.from_obj(r) for r in cross_head_rules)
     spec_by_name = {s.name: s for s in specs}
+    if not isinstance(raw_probs, Mapping):
+        raise ValueError("raw_probs must be a mapping of head_name -> label probabilities")
+    for s in specs:
+        if s.name not in raw_probs:
+            raise ValueError(f"Missing probability forecast for head {s.name!r}")
 
     probs: dict[str, dict[str, float]] = {
         s.name: _normalize_head_probs(raw_probs[s.name], s.labels, floor=floor)
@@ -500,14 +523,68 @@ def _ece_10bin(conf_hit_pairs: Sequence[tuple[float, float]], bins: int = 10) ->
     return float(ece)
 
 
-def _head_is_active(spec: HeadSpec, targets: Mapping[str, Any]) -> bool:
+def _condition_is_satisfied(
+    spec: HeadSpec,
+    targets: Mapping[str, Any],
+    by_name: Mapping[str, HeadSpec] | None = None,
+) -> bool:
+    seen: set[str] = set()
+    cur: HeadSpec | None = spec
+    while cur is not None and cur.conditional_head is not None:
+        if cur.name in seen:
+            raise ValueError(f"Cyclic conditional_head dependency involving {cur.name!r}")
+        seen.add(cur.name)
+        p_name = cur.conditional_head
+        parent_val = targets.get(p_name)
+        if parent_val is None or str(parent_val) not in cur.conditional_labels:
+            return False
+        cur = by_name.get(p_name) if by_name is not None else None
+    return True
+
+
+def _head_is_active(
+    spec: HeadSpec,
+    targets: Mapping[str, Any],
+    by_name: Mapping[str, HeadSpec] | None = None,
+) -> bool:
     if spec.name not in targets or targets[spec.name] is None:
         return False
-    if spec.conditional_head is not None:
-        parent_val = targets.get(spec.conditional_head)
-        if parent_val not in spec.conditional_labels:
-            return False
-    return True
+    return _condition_is_satisfied(spec, targets, by_name)
+
+
+def _transitive_active_prob(
+    spec: HeadSpec,
+    probs_map: Mapping[str, Mapping[str, float]],
+    by_name: Mapping[str, HeadSpec],
+) -> float:
+    p_act = 1.0
+    cur: HeadSpec | None = spec
+    seen: set[str] = set()
+    while cur is not None and cur.conditional_head is not None:
+        if cur.name in seen:
+            break
+        seen.add(cur.name)
+        p_name = cur.conditional_head
+        if p_name not in probs_map:
+            break
+        parent_d = probs_map[p_name]
+        p_act *= math.fsum(parent_d.get(cl, 0.0) for cl in cur.conditional_labels)
+        cur = by_name.get(p_name)
+    return p_act
+
+
+def _parse_unique_head_specs(head_specs: Sequence[HeadSpec | Mapping[str, Any]]) -> tuple[HeadSpec, ...]:
+    if not isinstance(head_specs, Sequence) or isinstance(head_specs, (str, bytes)):
+        raise ValueError("head_specs must be a sequence of HeadSpec objects")
+    specs = tuple(HeadSpec.from_obj(s) for s in head_specs)
+    if not specs:
+        raise ValueError("head_specs must be non-empty")
+    seen: set[str] = set()
+    for sp in specs:
+        if sp.name in seen:
+            raise ValueError(f"Duplicate HeadSpec name {sp.name!r}")
+        seen.add(sp.name)
+    return specs
 
 
 def _validate_cross_rules_specs(
@@ -515,7 +592,31 @@ def _validate_cross_rules_specs(
     premasks: Sequence[StatePreMaskRule],
     cross_rules: Sequence[CrossHeadRule],
 ) -> None:
-    by_name = {s.name: s for s in specs}
+    by_name: dict[str, HeadSpec] = {}
+    for sp in specs:
+        if sp.name in by_name:
+            raise ValueError(f"Duplicate HeadSpec name {sp.name!r}")
+        by_name[sp.name] = sp
+    for sp in specs:
+        if sp.conditional_head is not None:
+            if sp.conditional_head not in by_name:
+                raise ValueError(
+                    f"HeadSpec {sp.name!r} references unknown conditional_head {sp.conditional_head!r}"
+                )
+            parent_sp = by_name[sp.conditional_head]
+            bad_cl = [cl for cl in sp.conditional_labels if cl not in parent_sp.labels]
+            if bad_cl:
+                raise ValueError(
+                    f"HeadSpec {sp.name!r} conditional_labels {bad_cl!r} not in {parent_sp.name!r} labels"
+                )
+    for sp in specs:
+        seen_c: set[str] = set()
+        cur_c: HeadSpec | None = sp
+        while cur_c is not None and cur_c.conditional_head is not None:
+            if cur_c.name in seen_c:
+                raise ValueError(f"Cyclic conditional_head dependency involving {cur_c.name!r}")
+            seen_c.add(cur_c.name)
+            cur_c = by_name.get(cur_c.conditional_head)
     for pm in premasks:
         if pm.head not in by_name or pm.label not in by_name[pm.head].labels:
             raise ValueError(f"StatePreMaskRule references unknown ({pm.head!r}, {pm.label!r})")
@@ -553,6 +654,7 @@ def _score_single_tier(
     group_macro_brier: dict[str, list[float]] = defaultdict(list)
     group_total_bayes_cost: dict[str, list[float]] = defaultdict(list)
 
+    spec_by_name = {s.name: s for s in specs}
     for idx, row in enumerate(eval_rows):
         tiers_map = row.get("tiers")
         raw_pred = (
@@ -583,7 +685,7 @@ def _score_single_tier(
             top1_lbl = ranked[0]
             top1_by_head[spec.name] = top1_lbl
 
-            if not _head_is_active(spec, targets):
+            if not _head_is_active(spec, targets, spec_by_name):
                 continue
             truth = str(targets[spec.name])
             if truth not in spec.labels:
@@ -1089,6 +1191,7 @@ def fit_multi_head_posttrain_calibrator(
         src = tiers[source_tier] if isinstance(tiers, Mapping) and source_tier in tiers else row[source_tier]
         return _normalize_head_probs(src[h_spec.name], h_spec.labels)
 
+    spec_by_name = {s.name: s for s in specs}
     weights_by_head: dict[str, dict[str, tuple[float, ...]]] = {}
     biases_by_head: dict[str, dict[str, float]] = {}
     temps_by_head: dict[str, float] = {}
@@ -1102,7 +1205,7 @@ def fit_multi_head_posttrain_calibrator(
         active_train: list[tuple[list[float], dict[str, float], str, float]] = []
         for row in train_rows:
             targets = row.get("targets")
-            if not isinstance(targets, Mapping) or not _head_is_active(spec, targets):
+            if not isinstance(targets, Mapping) or not _head_is_active(spec, targets, spec_by_name):
                 continue
             truth = str(targets[spec.name])
             base_dist = _get_tier_probs(row, spec)
@@ -1149,7 +1252,7 @@ def fit_multi_head_posttrain_calibrator(
         val_logits_truth: list[tuple[dict[str, float], str]] = []
         for row in val_rows:
             targets = row.get("targets")
-            if not isinstance(targets, Mapping) or not _head_is_active(spec, targets):
+            if not isinstance(targets, Mapping) or not _head_is_active(spec, targets, spec_by_name):
                 continue
             truth = str(targets[spec.name])
             base_dist = _get_tier_probs(row, spec)
@@ -1204,6 +1307,7 @@ def export_multi_head_posttrain_bundle(
 ) -> dict[str, list[dict[str, Any]]]:
     """Convert multi-head tier records into canonical ``posttrain_foundry`` JSONL tables."""
     specs = tuple(HeadSpec.from_obj(s) for s in head_specs)
+    spec_by_name = {s.name: s for s in specs}
     cand_tiers = tuple(_require_str(t, "candidate_tier") for t in candidate_tiers)
     if len(cand_tiers) < 2:
         raise ValueError("Provide >= 2 candidate_tiers to export Pass@K rollouts")
@@ -1223,7 +1327,7 @@ def export_multi_head_posttrain_bundle(
         for spec in specs:
             dist = _normalize_head_probs(pred[spec.name], spec.labels)
             top1s[spec.name] = max(spec.labels, key=lambda k: dist[k])
-            if not _head_is_active(spec, targets):
+            if not _head_is_active(spec, targets, spec_by_name):
                 continue
             truth = str(targets[spec.name])
             brier = math.fsum((dist[k] - (1.0 if k == truth else 0.0)) ** 2 for k in spec.labels)
@@ -1294,7 +1398,7 @@ def export_multi_head_posttrain_bundle(
                     "verified_target": row["targets"].get(s.name),
                 }
                 for s in specs
-                if _head_is_active(s, row["targets"])
+                if _head_is_active(s, row["targets"], spec_by_name)
                 and bef_top1[s.name] != sel_top1[s.name]
                 and sel_top1[s.name] == row["targets"].get(s.name)
             ]
@@ -1613,4 +1717,2192 @@ def build_demo_multi_head_payload(seed: int = 17) -> dict[str, Any]:
         "cross_head_rules": [r.to_dict() for r in cross_rules],
         "ordered_stages": ["stage0_base", "stage1_plus_surface", "stage2_plus_relief_and_motion"],
         "records": records,
+    }
+
+
+_CONFORMAL_SCORE_METHODS = ("lac", "aps")
+
+
+def _extract_row_tier_probs(
+    row: Mapping[str, Any],
+    source_tier: str | None,
+    idx: int | str,
+) -> Mapping[str, Any]:
+    if source_tier is not None:
+        _require_str(source_tier, "source_tier")
+        tiers = row.get("tiers")
+        if isinstance(tiers, Mapping) and source_tier in tiers and isinstance(tiers[source_tier], Mapping):
+            return tiers[source_tier]
+        direct = row.get(source_tier)
+        if isinstance(direct, Mapping):
+            return direct
+        raise ValueError(f"record {idx} missing predictions for tier {source_tier!r}")
+    for key in ("probs", "predictions"):
+        cand = row.get(key)
+        if isinstance(cand, Mapping):
+            return cand
+    tiers = row.get("tiers")
+    if isinstance(tiers, Mapping) and len(tiers) == 1:
+        only_val = next(iter(tiers.values()))
+        if isinstance(only_val, Mapping):
+            return only_val
+    raise ValueError(f"record {idx} requires source_tier or a 'probs' mapping")
+
+
+def _head_nonconformity_by_label(
+    dist: Mapping[str, float],
+    labels: tuple[str, ...],
+    score_method: str,
+) -> tuple[tuple[str, ...], dict[str, float]]:
+    ranked = tuple(sorted(labels, key=lambda k: (-dist[k], k)))
+    if score_method == "lac":
+        scores = {lbl: max(0.0, min(1.0, 1.0 - dist[lbl])) for lbl in ranked}
+        return ranked, scores
+    if score_method == "aps":
+        scores = {}
+        cum_before = 0.0
+        for lbl in ranked:
+            scores[lbl] = max(0.0, min(1.0, cum_before))
+            cum_before += dist[lbl]
+        return ranked, scores
+    raise ValueError(f"Unsupported score_method {score_method!r}; expected one of {_CONFORMAL_SCORE_METHODS}")
+
+
+def _estimate_intracluster_icc(
+    group_scores: Mapping[str, Sequence[float]],
+) -> float:
+    """One-way random-effects ANOVA intracluster correlation (ICC) clamped to [0, 0.95]."""
+    groups = [vals for vals in group_scores.values() if len(vals) >= 1]
+    g_count = len(groups)
+    n_tot = sum(len(v) for v in groups)
+    if g_count < 2 or n_tot <= g_count:
+        return 0.0
+    grand_mean = math.fsum(x for vals in groups for x in vals) / n_tot
+    ss_between = math.fsum(len(vals) * ((_mean(vals) - grand_mean) ** 2) for vals in groups)
+    ss_within = math.fsum(
+        math.fsum((x - _mean(vals)) ** 2 for x in vals)
+        for vals in groups
+    )
+    ms_b = ss_between / (g_count - 1)
+    ms_w = ss_within / (n_tot - g_count)
+    sum_n2 = math.fsum(len(vals) ** 2 for vals in groups)
+    n_0 = (n_tot - (sum_n2 / n_tot)) / (g_count - 1)
+    if n_0 <= 1.0:
+        return 0.0
+    denom = ms_b + (n_0 - 1.0) * ms_w
+    if denom <= 1e-12:
+        # Zero within- and between-cluster variance across repeated cluster draws (0/0 indeterminate):
+        # treat each constant cluster conservatively as 1 cluster-level observation rather than n_tot i.i.d. draws.
+        return 0.95
+    return max(0.0, min(0.95, (ms_b - ms_w) / denom))
+
+
+@dataclass(frozen=True)
+class MultiHeadConformalCalibrator:
+    """Group-disjoint finite-sample split conformal calibrator across coupled decision heads."""
+
+    alpha: float
+    target_coverage: float
+    score_method: str
+    head_names: tuple[str, ...]
+    q_hat_by_head: dict[str, float]
+    calibration_counts_by_head: dict[str, int]
+    conservative_full_set_by_head: dict[str, bool]
+    calibration_groups: tuple[str, ...]
+    train_group_count: int
+    train_groups: tuple[str, ...] = ()
+    source_tier: str | None = None
+    project_coherence: bool = True
+    cluster_correction: bool = False
+    effective_n_by_head: dict[str, float] | None = None
+    state_premasks: tuple[StatePreMaskRule, ...] = ()
+    cross_head_rules: tuple[CrossHeadRule, ...] = ()
+
+    def to_dict(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            "alpha": round(self.alpha, 6),
+            "target_coverage": round(self.target_coverage, 6),
+            "score_method": self.score_method,
+            "source_tier": self.source_tier,
+            "project_coherence": self.project_coherence,
+            "cluster_correction": self.cluster_correction,
+            "head_names": list(self.head_names),
+            "q_hat_by_head": {k: round(v, 6) for k, v in self.q_hat_by_head.items()},
+            "calibration_counts_by_head": dict(self.calibration_counts_by_head),
+            "conservative_full_set_by_head": dict(self.conservative_full_set_by_head),
+            "calibration_group_count": len(self.calibration_groups),
+            "calibration_groups": list(self.calibration_groups),
+            "train_group_count": self.train_group_count,
+            "train_groups": list(self.train_groups),
+        }
+        if self.effective_n_by_head is not None:
+            out["effective_n_by_head"] = {k: round(v, 3) for k, v in self.effective_n_by_head.items()}
+        return out
+
+
+def fit_multi_head_conformal_calibrator(
+    records: Sequence[Mapping[str, Any]],
+    head_specs: Sequence[HeadSpec | Mapping[str, Any]],
+    *,
+    source_tier: str | None = None,
+    alpha: float = 0.10,
+    score_method: str = "lac",
+    state_premasks: Sequence[StatePreMaskRule | Mapping[str, Any]] = (),
+    cross_head_rules: Sequence[CrossHeadRule | Mapping[str, Any]] = (),
+    project_coherence: bool = True,
+    cluster_correction: bool = False,
+) -> MultiHeadConformalCalibrator:
+    """Calibrate per-head finite-sample split conformal thresholds strictly on out-of-train val groups."""
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes)) or not records:
+        raise ValueError("records must be a non-empty sequence")
+    alpha_val = _require_finite(alpha, "alpha")
+    if not (0.0 < alpha_val < 1.0):
+        raise ValueError(f"alpha must be in (0, 1), got {alpha!r}")
+    if score_method not in _CONFORMAL_SCORE_METHODS:
+        raise ValueError(f"score_method must be one of {_CONFORMAL_SCORE_METHODS}, got {score_method!r}")
+
+    specs = tuple(HeadSpec.from_obj(s) for s in head_specs)
+    if not specs:
+        raise ValueError("head_specs must be non-empty")
+    premasks = tuple(StatePreMaskRule.from_obj(r) for r in state_premasks)
+    cross_rules = tuple(CrossHeadRule.from_obj(r) for r in cross_head_rules)
+    _validate_cross_rules_specs(specs, premasks, cross_rules)
+
+    has_explicit_splits = _has_any_split_field(records)
+    if not has_explicit_splits:
+        raise ValueError(
+            "fit_multi_head_conformal_calibrator requires explicit 'split' tags with out-of-train 'val' calibration rows"
+        )
+    train_groups: set[str] = set()
+    val_groups: set[str] = set()
+    val_rows: list[Mapping[str, Any]] = []
+
+    for idx, row in enumerate(records):
+        if not isinstance(row, Mapping):
+            raise ValueError(f"record {idx} must be a mapping")
+        gid = _require_group_id(row, idx)
+        bucket = _normalize_split_bucket(row.get("split"), idx, has_explicit_splits=True)
+        if bucket == "test":
+            raise ValueError("Holdout/test rows cannot be passed into fit_multi_head_conformal_calibrator")
+        if bucket == "val":
+            val_groups.add(gid)
+            val_rows.append(row)
+        else:
+            train_groups.add(gid)
+
+    overlap = sorted(train_groups & val_groups)
+    if overlap:
+        raise ValueError(f"Group split leakage between train and val for group_id(s): {overlap[:5]}")
+    if not val_rows:
+        raise ValueError(
+            "fit_multi_head_conformal_calibrator requires non-empty out-of-train 'val' calibration rows"
+        )
+
+    spec_by_name = {s.name: s for s in specs}
+    scores_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    group_scores_by_head: dict[str, dict[str, list[float]]] = {
+        s.name: defaultdict(list) for s in specs
+    }
+    for idx, row in enumerate(val_rows):
+        gid = _require_group_id(row, idx)
+        targets = row.get("targets")
+        if not isinstance(targets, Mapping):
+            raise ValueError(f"calibration record {idx} missing 'targets' mapping")
+        raw_pred = _extract_row_tier_probs(row, source_tier, idx)
+        feats = row.get("features") if isinstance(row.get("features"), Mapping) else None
+        if project_coherence:
+            probs, _, _ = project_coherent_multi_head(
+                raw_pred,
+                specs,
+                state_features=feats,
+                state_premasks=premasks,
+                cross_head_rules=cross_rules,
+            )
+        else:
+            probs = {s.name: _normalize_head_probs(raw_pred[s.name], s.labels, floor=0.0) for s in specs}
+
+        for spec in specs:
+            if not _head_is_active(spec, targets, spec_by_name):
+                continue
+            truth = str(targets[spec.name])
+            if truth not in spec.labels:
+                raise ValueError(
+                    f"calibration record {idx} head {spec.name!r} target {truth!r} not in {spec.labels}"
+                )
+            _, nonconf = _head_nonconformity_by_label(probs[spec.name], spec.labels, score_method)
+            sc_val = nonconf[truth]
+            scores_by_head[spec.name].append(sc_val)
+            group_scores_by_head[spec.name][gid].append(sc_val)
+
+    q_hat_by_head: dict[str, float] = {}
+    counts_by_head: dict[str, int] = {}
+    full_set_by_head: dict[str, bool] = {}
+    eff_n_by_head: dict[str, float] = {}
+
+    for spec in specs:
+        s_sorted = sorted(scores_by_head[spec.name])
+        n = len(s_sorted)
+        if n == 0:
+            raise ValueError(f"Head {spec.name!r} has zero active calibration observations in val cohort")
+        counts_by_head[spec.name] = n
+        rank = math.ceil((n + 1) * (1.0 - alpha_val))
+        if cluster_correction:
+            g_map = group_scores_by_head[spec.name]
+            if len(g_map) < 2:
+                # Only 1 calibration cluster -> 1 effective independent cluster observation -> conservative full set.
+                eff_n_by_head[spec.name] = float(max(1, len(g_map)))
+                rank = n + 1
+            else:
+                icc = _estimate_intracluster_icc(g_map)
+                sum_m2 = math.fsum(len(v) ** 2 for v in g_map.values())
+                m_star = sum_m2 / n
+                deff = 1.0 + max(0.0, m_star - 1.0) * icc
+                min_cluster_eff = min(float(len(g_map)), (n * n) / max(1.0, sum_m2))
+                n_eff = max(min_cluster_eff, n / deff)
+                eff_n_by_head[spec.name] = n_eff
+                # Inflate quantile rank using Kish effective sample size + finite-cluster binomial SE pad.
+                se_pad = 0.65 * math.sqrt(alpha_val * (1.0 - alpha_val) / max(1.0, n_eff))
+                tau_eff = ((n_eff + 1.0) * (1.0 - alpha_val) / n_eff) + se_pad
+                if tau_eff > 1.0:
+                    rank = n + 1
+                else:
+                    rank = max(rank, math.ceil(n * tau_eff))
+        else:
+            eff_n_by_head[spec.name] = float(n)
+
+        if rank > n:
+            q_hat_by_head[spec.name] = 1.0
+            full_set_by_head[spec.name] = True
+        else:
+            idx_q = max(0, min(n - 1, rank - 1))
+            q_hat_by_head[spec.name] = max(0.0, min(1.0, float(s_sorted[idx_q])))
+            full_set_by_head[spec.name] = False
+
+    return MultiHeadConformalCalibrator(
+        alpha=alpha_val,
+        target_coverage=1.0 - alpha_val,
+        score_method=score_method,
+        head_names=tuple(s.name for s in specs),
+        q_hat_by_head=q_hat_by_head,
+        calibration_counts_by_head=counts_by_head,
+        conservative_full_set_by_head=full_set_by_head,
+        calibration_groups=tuple(sorted(val_groups)),
+        train_group_count=len(train_groups),
+        train_groups=tuple(sorted(train_groups)),
+        source_tier=source_tier,
+        project_coherence=bool(project_coherence),
+        cluster_correction=bool(cluster_correction),
+        effective_n_by_head=eff_n_by_head,
+        state_premasks=premasks if project_coherence else (),
+        cross_head_rules=cross_rules if project_coherence else (),
+    )
+
+
+def predict_multi_head_conformal_sets(
+    raw_probs: Mapping[str, Mapping[str, Any]],
+    calibrator: MultiHeadConformalCalibrator,
+    head_specs: Sequence[HeadSpec | Mapping[str, Any]],
+    *,
+    state_features: Mapping[str, Any] | None = None,
+    state_premasks: Sequence[StatePreMaskRule | Mapping[str, Any]] | None = None,
+    cross_head_rules: Sequence[CrossHeadRule | Mapping[str, Any]] | None = None,
+    project_coherence: bool | None = None,
+    nonempty: bool = True,
+) -> dict[str, Any]:
+    """Emit guaranteed finite-sample (1 - alpha) prediction sets and singleton confidence flags per head."""
+    specs = _parse_unique_head_specs(head_specs)
+    if not isinstance(raw_probs, Mapping):
+        raise ValueError("raw_probs must be a mapping of head_name -> label probabilities")
+    for s in specs:
+        if s.name not in raw_probs:
+            raise ValueError(f"Missing probability forecast for head {s.name!r}")
+    use_coherence = calibrator.project_coherence if project_coherence is None else bool(project_coherence)
+    premasks = (
+        calibrator.state_premasks
+        if state_premasks is None
+        else tuple(StatePreMaskRule.from_obj(r) for r in state_premasks)
+    )
+    cross_rules = (
+        calibrator.cross_head_rules
+        if cross_head_rules is None
+        else tuple(CrossHeadRule.from_obj(r) for r in cross_head_rules)
+    )
+
+    if use_coherence:
+        coherent, pm_fired, cr_fired = project_coherent_multi_head(
+            raw_probs,
+            specs,
+            state_features=state_features,
+            state_premasks=premasks,
+            cross_head_rules=cross_rules,
+        )
+    else:
+        coherent = {s.name: _normalize_head_probs(raw_probs[s.name], s.labels, floor=0.0) for s in specs}
+        pm_fired = ()
+        cr_fired = ()
+
+    spec_by_name = {s.name: s for s in specs}
+    vetoed_by_head: dict[str, set[str]] = defaultdict(set)
+    if use_coherence:
+        for rule in premasks:
+            if rule.head in spec_by_name and rule.label in spec_by_name[rule.head].labels:
+                if rule.matches(state_features):
+                    if len(vetoed_by_head[rule.head]) + 1 < len(spec_by_name[rule.head].labels):
+                        vetoed_by_head[rule.head].add(rule.label)
+
+    heads_out: dict[str, dict[str, Any]] = {}
+    sizes: list[int] = []
+    all_singleton = True
+
+    for spec in specs:
+        if spec.name not in calibrator.q_hat_by_head:
+            raise ValueError(f"Calibrator missing quantile q_hat for head {spec.name!r}")
+        dist = coherent[spec.name]
+        q_hat = calibrator.q_hat_by_head[spec.name]
+        is_full = calibrator.conservative_full_set_by_head.get(spec.name, False)
+        ranked, nonconf = _head_nonconformity_by_label(dist, spec.labels, calibrator.score_method)
+        vetoed = vetoed_by_head[spec.name]
+        eligible = [lbl for lbl in ranked if lbl not in vetoed]
+        if not eligible:
+            eligible = list(ranked)
+
+        if is_full:
+            pred_set = list(eligible)
+        else:
+            pred_set = [lbl for lbl in eligible if nonconf[lbl] <= q_hat + 1e-12]
+        if not pred_set and nonempty:
+            pred_set = [eligible[0]]
+
+        singleton = len(pred_set) == 1
+        all_singleton = all_singleton and singleton
+        sizes.append(len(pred_set))
+        heads_out[spec.name] = {
+            "prediction_set": pred_set,
+            "set_size": len(pred_set),
+            "singleton_confident": singleton,
+            "top1_label": eligible[0],
+            "top1_prob": round(dist[eligible[0]], 6),
+            "covered_mass": round(math.fsum(dist[lbl] for lbl in pred_set), 6),
+            "q_hat": round(q_hat, 6),
+            "conservative_full_set": is_full,
+            "nonconformity_scores": {lbl: round(nonconf[lbl], 6) for lbl in spec.labels},
+        }
+
+    return {
+        "alpha": round(calibrator.alpha, 6),
+        "target_coverage": round(calibrator.target_coverage, 6),
+        "score_method": calibrator.score_method,
+        "coherent_probs": {
+            h: {lbl: round(val, 6) for lbl, val in dist.items()} for h, dist in coherent.items()
+        },
+        "premasks_fired": list(pm_fired),
+        "cross_rules_fired": list(cr_fired),
+        "heads": heads_out,
+        "all_heads_singleton": all_singleton,
+        "mean_set_size": round(_mean([float(x) for x in sizes]), 6),
+    }
+
+
+@dataclass(frozen=True)
+class MultiHeadConformalEvalReport:
+    """Empirical marginal & disguised-slice coverage and set-size efficiency audit on sealed groups."""
+
+    verdict: str
+    eval_cohort_source: str
+    eval_cases: int
+    eval_groups: int
+    calibration_groups: int
+    zero_group_leakage: bool
+    alpha: float
+    target_coverage: float
+    score_method: str
+    tier_key: str
+    macro_empirical_coverage: float
+    macro_disguised_coverage: float | None
+    macro_standard_coverage: float | None
+    macro_mean_set_size: float
+    macro_singleton_rate: float
+    macro_singleton_accuracy: float | None
+    uncalibrated_tier: str | None
+    uncalibrated_macro_coverage: float | None
+    uncalibrated_macro_mean_set_size: float | None
+    mean_set_size_reduction_vs_uncalibrated: float | None
+    relative_set_size_reduction_pct: float | None
+    per_head: dict[str, dict[str, Any]]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "eval_cohort_source": self.eval_cohort_source,
+            "eval_cases": self.eval_cases,
+            "eval_groups": self.eval_groups,
+            "calibration_groups": self.calibration_groups,
+            "zero_group_leakage": self.zero_group_leakage,
+            "alpha": round(self.alpha, 6),
+            "target_coverage": round(self.target_coverage, 6),
+            "score_method": self.score_method,
+            "tier_key": self.tier_key,
+            "macro_empirical_coverage": round(self.macro_empirical_coverage, 6),
+            "macro_disguised_coverage": (
+                round(self.macro_disguised_coverage, 6)
+                if self.macro_disguised_coverage is not None
+                else None
+            ),
+            "macro_standard_coverage": (
+                round(self.macro_standard_coverage, 6)
+                if self.macro_standard_coverage is not None
+                else None
+            ),
+            "macro_mean_set_size": round(self.macro_mean_set_size, 6),
+            "macro_singleton_rate": round(self.macro_singleton_rate, 6),
+            "macro_singleton_accuracy": (
+                round(self.macro_singleton_accuracy, 6)
+                if self.macro_singleton_accuracy is not None
+                else None
+            ),
+            "uncalibrated_tier": self.uncalibrated_tier,
+            "uncalibrated_macro_coverage": (
+                round(self.uncalibrated_macro_coverage, 6)
+                if self.uncalibrated_macro_coverage is not None
+                else None
+            ),
+            "uncalibrated_macro_mean_set_size": (
+                round(self.uncalibrated_macro_mean_set_size, 6)
+                if self.uncalibrated_macro_mean_set_size is not None
+                else None
+            ),
+            "mean_set_size_reduction_vs_uncalibrated": (
+                round(self.mean_set_size_reduction_vs_uncalibrated, 6)
+                if self.mean_set_size_reduction_vs_uncalibrated is not None
+                else None
+            ),
+            "relative_set_size_reduction_pct": (
+                round(self.relative_set_size_reduction_pct, 4)
+                if self.relative_set_size_reduction_pct is not None
+                else None
+            ),
+            "per_head": self.per_head,
+        }
+
+
+def evaluate_multi_head_conformal(
+    records: Sequence[Mapping[str, Any]],
+    calibrator: MultiHeadConformalCalibrator,
+    head_specs: Sequence[HeadSpec | Mapping[str, Any]],
+    *,
+    tier_key: str | None = None,
+    uncalibrated_tier: str | None = None,
+    uncalibrated_calibrator: MultiHeadConformalCalibrator | None = None,
+    disguise_slice: str = "disguised_look",
+    coverage_slack: float = 0.03,
+) -> MultiHeadConformalEvalReport:
+    """Audit out-of-sample conformal coverage (marginal & disguised slice) and set-size efficiency."""
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes)) or not records:
+        raise ValueError("records must be a non-empty sequence")
+    specs = _parse_unique_head_specs(head_specs)
+    resolved_tier = tier_key if tier_key is not None else calibrator.source_tier
+    if resolved_tier is not None:
+        _require_str(resolved_tier, "tier_key")
+
+    eval_rows, eval_groups, _, cohort_source = _select_eval_cohort(records)
+    cal_group_set = set(calibrator.calibration_groups)
+    train_group_set = set(calibrator.train_groups)
+    if cohort_source != "train_exploratory" and (eval_groups & train_group_set):
+        overlap = sorted(eval_groups & train_group_set)
+        raise ValueError(
+            f"Group split leakage between train and conformal evaluation: {overlap[:5]}"
+        )
+    if cohort_source == "test" and (eval_groups & cal_group_set):
+        overlap = sorted(eval_groups & cal_group_set)
+        raise ValueError(
+            f"Group split leakage between conformal calibration and test evaluation: {overlap[:5]}"
+        )
+
+    ref_uncal = uncalibrated_calibrator
+    if uncalibrated_tier is not None and ref_uncal is None:
+        _require_str(uncalibrated_tier, "uncalibrated_tier")
+        has_splits = _has_any_split_field(records)
+        if has_splits:
+            open_rows = [
+                r
+                for i, r in enumerate(records)
+                if _normalize_split_bucket(r.get("split"), i, has_explicit_splits=True) in ("train", "val")
+            ]
+            if any(
+                _normalize_split_bucket(r.get("split"), i, has_explicit_splits=True) == "val"
+                for i, r in enumerate(open_rows)
+            ):
+                ref_uncal = fit_multi_head_conformal_calibrator(
+                    open_rows,
+                    specs,
+                    source_tier=uncalibrated_tier,
+                    alpha=calibrator.alpha,
+                    score_method=calibrator.score_method,
+                    project_coherence=False,
+                    cluster_correction=calibrator.cluster_correction,
+                )
+        if ref_uncal is None:
+            raise ValueError(
+                "uncalibrated_tier requires either out-of-train 'val' calibration rows in records "
+                "or an explicit uncalibrated_calibrator"
+            )
+
+    cov_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    disg_cov_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    std_cov_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    size_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    disg_size_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    singleton_flags: dict[str, list[float]] = {s.name: [] for s in specs}
+    singleton_hits: dict[str, list[float]] = {s.name: [] for s in specs}
+
+    uncal_cov_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+    uncal_size_by_head: dict[str, list[float]] = {s.name: [] for s in specs}
+
+    spec_by_name = {s.name: s for s in specs}
+    for idx, row in enumerate(eval_rows):
+        targets = row.get("targets")
+        if not isinstance(targets, Mapping):
+            raise ValueError(f"eval record {idx} missing 'targets' mapping")
+        feats = row.get("features") if isinstance(row.get("features"), Mapping) else None
+        slices = {str(x) for x in (row.get("slices", ()) or ())}
+        is_disg = bool(row.get("is_disguised")) or (disguise_slice in slices)
+
+        raw_pred = _extract_row_tier_probs(row, resolved_tier, idx)
+        pred_sets = predict_multi_head_conformal_sets(
+            raw_pred,
+            calibrator,
+            specs,
+            state_features=feats,
+        )
+        uncal_sets = None
+        if uncalibrated_tier is not None and ref_uncal is not None:
+            raw_uncal = _extract_row_tier_probs(row, uncalibrated_tier, idx)
+            uncal_sets = predict_multi_head_conformal_sets(
+                raw_uncal,
+                ref_uncal,
+                specs,
+                state_features=feats,
+                project_coherence=False,
+            )
+
+        for spec in specs:
+            if not _head_is_active(spec, targets, spec_by_name):
+                continue
+            truth = str(targets[spec.name])
+            if truth not in spec.labels:
+                raise ValueError(f"eval record {idx} head {spec.name!r} unknown target {truth!r}")
+            h_res = pred_sets["heads"][spec.name]
+            c_set = h_res["prediction_set"]
+            hit = 1.0 if truth in c_set else 0.0
+            sz = float(h_res["set_size"])
+            is_sing = bool(h_res["singleton_confident"])
+
+            cov_by_head[spec.name].append(hit)
+            size_by_head[spec.name].append(sz)
+            singleton_flags[spec.name].append(1.0 if is_sing else 0.0)
+            if is_sing:
+                singleton_hits[spec.name].append(hit)
+            if is_disg:
+                disg_cov_by_head[spec.name].append(hit)
+                disg_size_by_head[spec.name].append(sz)
+            else:
+                std_cov_by_head[spec.name].append(hit)
+
+            if uncal_sets is not None:
+                u_res = uncal_sets["heads"][spec.name]
+                uncal_cov_by_head[spec.name].append(1.0 if truth in u_res["prediction_set"] else 0.0)
+                uncal_size_by_head[spec.name].append(float(u_res["set_size"]))
+
+    per_head_out: dict[str, dict[str, Any]] = {}
+    head_cov_means: list[float] = []
+    head_size_means: list[float] = []
+    head_sing_rates: list[float] = []
+    uncal_cov_means: list[float] = []
+    uncal_size_means: list[float] = []
+
+    for spec in specs:
+        h = spec.name
+        if not cov_by_head[h]:
+            per_head_out[h] = {
+                "scored_count": 0,
+                "q_hat": round(calibrator.q_hat_by_head[h], 6),
+                "empirical_coverage": None,
+                "disguised_coverage": None,
+                "standard_coverage": None,
+                "mean_set_size": None,
+                "disguised_mean_set_size": None,
+                "singleton_rate": None,
+                "singleton_accuracy": None,
+                "coverage_ok": None,
+            }
+            continue
+        h_cov = _mean(cov_by_head[h])
+        h_sz = _mean(size_by_head[h])
+        h_sr = _mean(singleton_flags[h])
+        h_sa = _mean(singleton_hits[h]) if singleton_hits[h] else None
+        d_cov = _mean(disg_cov_by_head[h]) if disg_cov_by_head[h] else None
+        s_cov = _mean(std_cov_by_head[h]) if std_cov_by_head[h] else None
+        d_sz = _mean(disg_size_by_head[h]) if disg_size_by_head[h] else None
+        head_cov_means.append(h_cov)
+        head_size_means.append(h_sz)
+        head_sing_rates.append(h_sr)
+
+        entry: dict[str, Any] = {
+            "scored_count": len(cov_by_head[h]),
+            "q_hat": round(calibrator.q_hat_by_head[h], 6),
+            "empirical_coverage": round(h_cov, 6),
+            "disguised_coverage": round(d_cov, 6) if d_cov is not None else None,
+            "standard_coverage": round(s_cov, 6) if s_cov is not None else None,
+            "mean_set_size": round(h_sz, 6),
+            "disguised_mean_set_size": round(d_sz, 6) if d_sz is not None else None,
+            "singleton_rate": round(h_sr, 6),
+            "singleton_accuracy": round(h_sa, 6) if h_sa is not None else None,
+            "coverage_ok": h_cov + coverage_slack >= calibrator.target_coverage - 1e-9,
+        }
+        if uncal_size_by_head[h]:
+            u_cov = _mean(uncal_cov_by_head[h])
+            u_sz = _mean(uncal_size_by_head[h])
+            uncal_cov_means.append(u_cov)
+            uncal_size_means.append(u_sz)
+            entry["uncalibrated_empirical_coverage"] = round(u_cov, 6)
+            entry["uncalibrated_mean_set_size"] = round(u_sz, 6)
+            entry["set_size_reduction"] = round(u_sz - h_sz, 6)
+        per_head_out[h] = entry
+
+    if not head_cov_means:
+        raise ValueError("Zero active target observations in conformal evaluation cohort")
+
+    all_disg = [v for vals in disg_cov_by_head.values() for v in vals]
+    all_std = [v for vals in std_cov_by_head.values() for v in vals]
+    all_sing_hits = [v for vals in singleton_hits.values() for v in vals]
+    macro_cov = _mean(head_cov_means)
+    macro_disg_cov = _mean(all_disg) if all_disg else None
+    macro_std_cov = _mean(all_std) if all_std else None
+    macro_size = _mean(head_size_means)
+    macro_sing_rate = _mean(head_sing_rates)
+    macro_sing_acc = _mean(all_sing_hits) if all_sing_hits else None
+
+    uncal_macro_cov = _mean(uncal_cov_means) if uncal_cov_means else None
+    uncal_macro_sz = _mean(uncal_size_means) if uncal_size_means else None
+    sz_red = (uncal_macro_sz - macro_size) if uncal_macro_sz is not None else None
+    rel_red_pct = (
+        (100.0 * (uncal_macro_sz - macro_size) / max(1e-9, uncal_macro_sz))
+        if uncal_macro_sz is not None
+        else None
+    )
+
+    if cohort_source == "train_exploratory":
+        verdict = "EXPLORATORY_NO_HOLDOUT_SPLIT"
+    elif cohort_source == "val_fallback":
+        verdict = "EXPLORATORY_IN_CALIBRATION_COHORT"
+    elif (
+        macro_cov + coverage_slack < calibrator.target_coverage - 1e-9
+        or any(entry["coverage_ok"] is False for entry in per_head_out.values())
+    ):
+        verdict = "CONFORMAL_UNDERCALIBRATED"
+    elif macro_disg_cov is not None and macro_disg_cov + max(0.05, coverage_slack * 2.0) < calibrator.target_coverage:
+        verdict = "MARGINAL_COVERED_DISGUISED_SLICE_UNDERCOVERED"
+    else:
+        verdict = "CERTIFIED_MULTI_HEAD_CONFORMAL_COVERAGE"
+
+    return MultiHeadConformalEvalReport(
+        verdict=verdict,
+        eval_cohort_source=cohort_source,
+        eval_cases=len(eval_rows),
+        eval_groups=len(eval_groups),
+        calibration_groups=len(calibrator.calibration_groups),
+        zero_group_leakage=(
+            cohort_source == "test" and not bool(eval_groups & (cal_group_set | train_group_set))
+        ),
+        alpha=calibrator.alpha,
+        target_coverage=calibrator.target_coverage,
+        score_method=calibrator.score_method,
+        tier_key=str(resolved_tier or "direct_probs"),
+        macro_empirical_coverage=macro_cov,
+        macro_disguised_coverage=macro_disg_cov,
+        macro_standard_coverage=macro_std_cov,
+        macro_mean_set_size=macro_size,
+        macro_singleton_rate=macro_sing_rate,
+        macro_singleton_accuracy=macro_sing_acc,
+        uncalibrated_tier=uncalibrated_tier if ref_uncal is not None else None,
+        uncalibrated_macro_coverage=uncal_macro_cov,
+        uncalibrated_macro_mean_set_size=uncal_macro_sz,
+        mean_set_size_reduction_vs_uncalibrated=sz_red,
+        relative_set_size_reduction_pct=rel_red_pct,
+        per_head=per_head_out,
+    )
+
+
+@dataclass(frozen=True)
+class ActionGuardRule:
+    """Deterministic causal state guard blocking an intervention when a state bound triggers."""
+
+    feature: str
+    op: str
+    threshold: float
+    code: str = "ACTION_INVARIANT_VETO"
+
+    def __post_init__(self) -> None:
+        _require_str(self.feature, "guard.feature")
+        _require_str(self.code, "guard.code")
+        if self.op not in ("<=", "<", ">=", ">", "=="):
+            raise ValueError(f"Unsupported ActionGuardRule op {self.op!r}")
+        object.__setattr__(self, "threshold", _require_finite(self.threshold, "guard.threshold"))
+
+    def matches(self, features: Mapping[str, Any] | None) -> bool:
+        if not isinstance(features, Mapping) or self.feature not in features:
+            return False
+        raw = features[self.feature]
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            return False
+        val = float(raw)
+        if not math.isfinite(val):
+            return False
+        if self.op == "<=":
+            return val <= self.threshold
+        if self.op == "<":
+            return val < self.threshold
+        if self.op == ">=":
+            return val >= self.threshold
+        if self.op == ">":
+            return val > self.threshold
+        return val == self.threshold
+
+    @classmethod
+    def from_obj(cls, raw: "ActionGuardRule | Mapping[str, Any]") -> "ActionGuardRule":
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, Mapping):
+            raise ValueError("ActionGuardRule must be an object")
+        return cls(
+            feature=_require_str(raw.get("feature"), "guard.feature"),
+            op=_require_str(raw.get("op"), "guard.op"),
+            threshold=raw.get("threshold"),
+            code=_require_str(raw.get("code", "ACTION_INVARIANT_VETO"), "guard.code"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "feature": self.feature,
+            "op": self.op,
+            "threshold": round(self.threshold, 6),
+            "code": self.code,
+        }
+
+
+@dataclass(frozen=True)
+class InterventionSpec:
+    """Declarative counterfactual action / feature-delta operator over a multi-head decision state."""
+
+    name: str
+    label: str = ""
+    is_noop: bool = False
+    feature_deltas: tuple[tuple[str, float], ...] = ()
+    feature_overrides: tuple[tuple[str, float], ...] = ()
+    feature_bounds: tuple[tuple[str, tuple[float, float]], ...] = ()
+    head_logit_deltas: tuple[tuple[str, tuple[tuple[str, float], ...]], ...] = ()
+    action_cost: float = 0.0
+    forbidden_when: tuple[ActionGuardRule, ...] = ()
+    worst_case_cvar_floor: float | None = None
+    transform_fn: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None
+
+    def __post_init__(self) -> None:
+        _require_str(self.name, "intervention.name")
+        lbl = self.label.strip() if isinstance(self.label, str) and self.label.strip() else self.name
+        object.__setattr__(self, "label", lbl)
+        if not isinstance(self.is_noop, bool):
+            raise ValueError(f"intervention {self.name!r}: is_noop must be a boolean")
+        cost_val = _require_finite(self.action_cost, f"{self.name}.action_cost")
+        if cost_val < 0.0:
+            raise ValueError(f"intervention {self.name!r}: action_cost must be >= 0, got {cost_val}")
+        object.__setattr__(self, "action_cost", cost_val)
+        if self.worst_case_cvar_floor is not None:
+            object.__setattr__(
+                self,
+                "worst_case_cvar_floor",
+                _require_finite(self.worst_case_cvar_floor, f"{self.name}.worst_case_cvar_floor"),
+            )
+
+        clean_deltas_list: list[tuple[str, float]] = []
+        seen_fd: set[str] = set()
+        for k, v in self.feature_deltas:
+            fk = _require_str(str(k), f"{self.name}.feature_delta_key")
+            if fk in seen_fd:
+                raise ValueError(f"intervention {self.name!r}: duplicate feature_deltas key {fk!r}")
+            seen_fd.add(fk)
+            clean_deltas_list.append((fk, _require_finite(v, f"{self.name}.delta[{k}]")))
+        object.__setattr__(self, "feature_deltas", tuple(clean_deltas_list))
+
+        clean_ov_list: list[tuple[str, float]] = []
+        seen_fo: set[str] = set()
+        for k, v in self.feature_overrides:
+            fk = _require_str(str(k), f"{self.name}.feature_override_key")
+            if fk in seen_fo:
+                raise ValueError(f"intervention {self.name!r}: duplicate feature_overrides key {fk!r}")
+            seen_fo.add(fk)
+            clean_ov_list.append((fk, _require_finite(v, f"{self.name}.override[{k}]")))
+        object.__setattr__(self, "feature_overrides", tuple(clean_ov_list))
+
+        clean_bounds: list[tuple[str, tuple[float, float]]] = []
+        seen_fb: set[str] = set()
+        for k, bnd in self.feature_bounds:
+            fk = _require_str(str(k), f"{self.name}.feature_bound_key")
+            if fk in seen_fb:
+                raise ValueError(f"intervention {self.name!r}: duplicate feature_bounds key {fk!r}")
+            seen_fb.add(fk)
+            if not isinstance(bnd, Sequence) or len(bnd) != 2:
+                raise ValueError(f"intervention {self.name!r}: bound for {fk!r} must be (lo, hi)")
+            lo = _require_finite(bnd[0], f"{self.name}.bound_lo[{fk}]")
+            hi = _require_finite(bnd[1], f"{self.name}.bound_hi[{fk}]")
+            if lo > hi:
+                raise ValueError(f"intervention {self.name!r}: bound lo > hi for {fk!r}")
+            clean_bounds.append((fk, (lo, hi)))
+        object.__setattr__(self, "feature_bounds", tuple(clean_bounds))
+
+        clean_hl: list[tuple[str, tuple[tuple[str, float], ...]]] = []
+        seen_hl_heads: set[str] = set()
+        for h_name, pairs in self.head_logit_deltas:
+            hk = _require_str(str(h_name), f"{self.name}.head_logit_key")
+            if hk in seen_hl_heads:
+                raise ValueError(f"intervention {self.name!r}: duplicate head_logit_deltas head {hk!r}")
+            seen_hl_heads.add(hk)
+            seen_hl_labels: set[str] = set()
+            inner_list: list[tuple[str, float]] = []
+            for lk, lv in pairs:
+                clean_lk = _require_str(str(lk), f"{self.name}.logit_label")
+                if clean_lk in seen_hl_labels:
+                    raise ValueError(
+                        f"intervention {self.name!r}: duplicate head_logit_deltas label {clean_lk!r} on head {hk!r}"
+                    )
+                seen_hl_labels.add(clean_lk)
+                inner_list.append((clean_lk, _require_finite(lv, f"{self.name}.logit[{hk}.{clean_lk}]")))
+            clean_hl.append((hk, tuple(inner_list)))
+        object.__setattr__(self, "head_logit_deltas", tuple(clean_hl))
+
+        clean_guards = tuple(ActionGuardRule.from_obj(g) for g in self.forbidden_when)
+        object.__setattr__(self, "forbidden_when", clean_guards)
+
+    def apply_to_features(self, state_features: Mapping[str, Any] | None) -> dict[str, Any]:
+        out: dict[str, Any] = dict(state_features or {})
+        if self.transform_fn is not None:
+            out = dict(self.transform_fn(out))
+        for k, delta in self.feature_deltas:
+            cur_raw = out.get(k, 0.0)
+            if cur_raw is None or isinstance(cur_raw, bool):
+                cur = 0.0
+            else:
+                cur = _require_finite(cur_raw, f"state_features[{k}]")
+            out[k] = cur + delta
+        for k, val in self.feature_overrides:
+            out[k] = val
+        for k, (lo, hi) in self.feature_bounds:
+            if k in out and out[k] is not None and not isinstance(out[k], bool):
+                val_f = _require_finite(out[k], f"state_features[{k}]")
+                out[k] = max(lo, min(hi, val_f))
+        return out
+
+    def apply_head_logit_shifts(
+        self,
+        probs: Mapping[str, Mapping[str, Any]],
+        specs: Sequence[HeadSpec],
+        *,
+        floor: float = 1e-6,
+    ) -> dict[str, dict[str, float]]:
+        spec_by_name = {s.name: s for s in specs}
+        shift_map: dict[str, dict[str, float]] = {}
+        for hk, pairs in self.head_logit_deltas:
+            if hk not in spec_by_name:
+                raise ValueError(
+                    f"intervention {self.name!r}: head_logit_deltas references unknown head {hk!r}"
+                )
+            valid_lbls = spec_by_name[hk].labels
+            h_dict: dict[str, float] = {}
+            for lk, lv in pairs:
+                if lk not in valid_lbls:
+                    raise ValueError(
+                        f"intervention {self.name!r}: head_logit_deltas[{hk!r}] unknown label {lk!r}"
+                    )
+                h_dict[lk] = lv
+            shift_map[hk] = h_dict
+        out: dict[str, dict[str, float]] = {}
+        for spec in specs:
+            base_dist = _normalize_head_probs(probs[spec.name], spec.labels, floor=floor)
+            h_shifts = shift_map.get(spec.name)
+            if not h_shifts:
+                out[spec.name] = base_dist
+            else:
+                logits = {
+                    lbl: math.log(max(floor, base_dist[lbl])) + float(h_shifts.get(lbl, 0.0))
+                    for lbl in spec.labels
+                }
+                out[spec.name] = _softmax_dict(logits, spec.labels)
+        return out
+
+    @classmethod
+    def from_obj(cls, raw: "InterventionSpec | Mapping[str, Any]") -> "InterventionSpec":
+        if isinstance(raw, cls):
+            return raw
+        if not isinstance(raw, Mapping):
+            raise ValueError("InterventionSpec must be an object")
+        raw_fd = raw.get("feature_deltas") or {}
+        fd_items = tuple(raw_fd.items()) if isinstance(raw_fd, Mapping) else tuple(raw_fd)
+        raw_fo = raw.get("feature_overrides") or {}
+        fo_items = tuple(raw_fo.items()) if isinstance(raw_fo, Mapping) else tuple(raw_fo)
+        raw_fb = raw.get("feature_bounds") or {}
+        fb_items = (
+            tuple((k, tuple(v)) for k, v in raw_fb.items())
+            if isinstance(raw_fb, Mapping)
+            else tuple((k, tuple(v)) for k, v in raw_fb)
+        )
+        raw_hl = raw.get("head_logit_deltas") or {}
+        if isinstance(raw_hl, Mapping):
+            hl_items = tuple(
+                (hk, tuple(hv.items()) if isinstance(hv, Mapping) else tuple(hv))
+                for hk, hv in raw_hl.items()
+            )
+        else:
+            hl_items = tuple(
+                (hk, tuple(hv.items()) if isinstance(hv, Mapping) else tuple(hv))
+                for hk, hv in raw_hl
+            )
+        raw_name = _require_str(raw.get("name"), "intervention.name")
+        raw_lbl = raw.get("label")
+        if raw_lbl is not None and not isinstance(raw_lbl, str):
+            raise ValueError(f"intervention {raw_name!r}: label must be a string")
+        return cls(
+            name=raw_name,
+            label=raw_lbl if isinstance(raw_lbl, str) and raw_lbl.strip() else raw_name,
+            is_noop=raw.get("is_noop", False),
+            feature_deltas=fd_items,
+            feature_overrides=fo_items,
+            feature_bounds=fb_items,
+            head_logit_deltas=hl_items,
+            action_cost=raw.get("action_cost", 0.0),
+            forbidden_when=tuple(ActionGuardRule.from_obj(g) for g in (raw.get("forbidden_when") or ())),
+            worst_case_cvar_floor=raw.get("worst_case_cvar_floor"),
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "name": self.name,
+            "label": self.label,
+            "is_noop": self.is_noop,
+            "feature_deltas": {k: round(v, 6) for k, v in self.feature_deltas},
+            "feature_overrides": {k: round(v, 6) for k, v in self.feature_overrides},
+            "feature_bounds": {k: [round(lo, 6), round(hi, 6)] for k, (lo, hi) in self.feature_bounds},
+            "head_logit_deltas": {
+                hk: {lk: round(lv, 6) for lk, lv in pairs} for hk, pairs in self.head_logit_deltas
+            },
+            "action_cost": round(self.action_cost, 6),
+            "forbidden_when": [g.to_dict() for g in self.forbidden_when],
+            "worst_case_cvar_floor": (
+                round(self.worst_case_cvar_floor, 6) if self.worst_case_cvar_floor is not None else None
+            ),
+        }
+
+
+def _resolve_action_head_utilities(
+    action_name: str,
+    specs: Sequence[HeadSpec],
+    utility_matrix: Mapping[str, Any],
+) -> dict[str, dict[str, float]]:
+    if not isinstance(utility_matrix, Mapping) or not utility_matrix:
+        raise ValueError("utility_matrix must be a non-empty mapping of action -> head -> label -> utility")
+    default_block = utility_matrix.get("default")
+    act_block = utility_matrix.get(action_name)
+    if act_block is None and default_block is None:
+        raise ValueError(
+            f"utility_matrix missing entry for action {action_name!r} and has no 'default' fallback"
+        )
+    if act_block is not None and not isinstance(act_block, Mapping):
+        raise ValueError(f"utility_matrix[{action_name!r}] must be a mapping")
+    if default_block is not None and not isinstance(default_block, Mapping):
+        raise ValueError("utility_matrix['default'] must be a mapping")
+
+    resolved: dict[str, dict[str, float]] = {}
+    for spec in specs:
+        h_def = default_block.get(spec.name, {}) if isinstance(default_block, Mapping) else {}
+        h_act = act_block.get(spec.name, {}) if isinstance(act_block, Mapping) else {}
+        if not isinstance(h_def, Mapping) or not isinstance(h_act, Mapping):
+            raise ValueError(f"utility_matrix head {spec.name!r} entry must be a mapping")
+        h_map: dict[str, float] = {}
+        for lbl in spec.labels:
+            if lbl in h_act:
+                raw_u = h_act[lbl]
+            elif lbl in h_def:
+                raw_u = h_def[lbl]
+            else:
+                raw_u = 0.0
+            h_map[lbl] = _require_finite(raw_u, f"utility[{action_name}.{spec.name}.{lbl}]")
+        resolved[spec.name] = h_map
+    return resolved
+
+
+def _sample_sorted_bucket_particles(
+    sig_v: tuple[tuple[int, int], ...],
+    s_items: list[tuple[float, float]],
+    s_mass: float,
+    k_sig: int,
+    seed_idx: int,
+) -> list[tuple[float, float, tuple[tuple[int, int], ...]]]:
+    """Draw k_sig >= 1 mass-exact stratified particles within a single signature bucket (sum(weights) == s_mass)."""
+    s_items.sort(key=lambda pair: pair[0])
+    if len(s_items) <= k_sig:
+        return [(u_v, p_v, sig_v) for u_v, p_v in s_items]
+    phi = 0.6180339887498949
+    if k_sig <= 1:
+        q_pos = (((seed_idx + 1) * phi) % 1.0) * s_mass
+        cum = 0.0
+        u_pick = s_items[-1][0]
+        for u_c, p_c in s_items:
+            cum += p_c
+            if q_pos <= cum:
+                u_pick = u_c
+                break
+        return [(u_pick, s_mass, sig_v)]
+
+    # Isolate exact worst atom when smaller than 1 sub-stratum, then sample k_rem Weyl-jittered sub-strata.
+    out_p: list[tuple[float, float, tuple[tuple[int, int], ...]]] = []
+    u0, p0 = s_items[0]
+    if p0 < (s_mass / k_sig) and len(s_items) > 1:
+        out_p.append((u0, p0, sig_v))
+        rem_items = s_items[1:]
+        rem_mass = s_mass - p0
+        k_rem = k_sig - 1
+    else:
+        rem_items = s_items
+        rem_mass = s_mass
+        k_rem = k_sig
+
+    if rem_mass <= 1e-15 or not rem_items:
+        return out_p
+
+    w_sub = rem_mass / k_rem
+    cur_i = 0
+    cur_u, cur_p = rem_items[0]
+    cum_end = cur_p
+    last_u = cur_u
+    run_c = 0
+    for j in range(k_rem):
+        phase_j = (((seed_idx * 131 + j + 1) * phi) % 1.0)
+        t_pos = (j + phase_j) * w_sub
+        while t_pos > cum_end and cur_i + 1 < len(rem_items):
+            cur_i += 1
+            cur_u, cur_p = rem_items[cur_i]
+            cum_end += cur_p
+        if run_c > 0 and cur_u == last_u:
+            run_c += 1
+        else:
+            if run_c > 0:
+                out_p.append((last_u, run_c * w_sub, sig_v))
+            last_u = cur_u
+            run_c = 1
+    if run_c > 0:
+        out_p.append((last_u, run_c * w_sub, sig_v))
+    return out_p
+
+
+def _stratified_resample_dp_states(
+    next_states: list[tuple[float, float, tuple[tuple[int, int], ...]]],
+    max_states: int,
+) -> list[tuple[float, float, tuple[tuple[int, int], ...]]]:
+    """Exact (u, sig) deduplication + per-signature & per-atomic-condition mass-exact stratified resampling.
+
+    Guarantees:
+      1. When active signature count <= max_states // 2, EVERY signature receives k_sig >= 1
+         particles whose weights sum to that signature's EXACT probability mass (zero Weyl gap extinction!).
+      2. When composite signature count > max_states // 2, EVERY rare atomic (head_idx, eid) condition
+         is explicitly protected with mass-exact stratified particles before bulk resampling (zero FIFO starvation!).
+    """
+    dedup: dict[tuple[int, tuple[tuple[int, int], ...]], list[float]] = {}
+    for u_v, p_v, sig_v in next_states:
+        key = (round(u_v * 1_000_000_000.0), sig_v)
+        acc = dedup.get(key)
+        if acc is None:
+            dedup[key] = [u_v * p_v, p_v]
+        else:
+            acc[0] += u_v * p_v
+            acc[1] += p_v
+
+    unique_states = [
+        (wp[0] / wp[1], wp[1], key[1])
+        for key, wp in dedup.items()
+        if wp[1] > 1e-15
+    ]
+    if len(unique_states) <= max_states:
+        return unique_states
+
+    tot_m = math.fsum(s[1] for s in unique_states)
+    if tot_m <= 1e-15:
+        return unique_states[:max_states]
+
+    m_particles = max(1024, max_states // 2)
+    by_sig: dict[tuple[tuple[int, int], ...], list[tuple[float, float]]] = defaultdict(list)
+    for u_v, p_v, sig_v in unique_states:
+        by_sig[sig_v].append((u_v, p_v))
+
+    # Case 1: Active signature count fits in particle budget -> allocate k_sig >= 1 mass-exact particles per signature!
+    if len(by_sig) <= m_particles:
+        min_per_sig = 4 if len(by_sig) <= (max_states // 8) else (2 if len(by_sig) <= (max_states // 4) else 1)
+        out_exact_sigs: list[tuple[float, float, tuple[tuple[int, int], ...]]] = []
+        for sig_idx, (sig_v, s_items) in enumerate(by_sig.items()):
+            s_mass = math.fsum(p_v for _, p_v in s_items)
+            if s_mass <= 1e-15:
+                continue
+            k_sig = max(min_per_sig, round(m_particles * (s_mass / tot_m)))
+            out_exact_sigs.extend(
+                _sample_sorted_bucket_particles(sig_v, s_items, s_mass, k_sig, sig_idx)
+            )
+        return out_exact_sigs
+
+    # Case 2: Ultra-high composite signature count (> m_particles) in a single connected component.
+    # First guarantee survival of every rare atomic (head_idx, eid) condition with exact marginal mass!
+    approx_step = tot_m / m_particles
+    atom_mass: dict[tuple[int, int], float] = defaultdict(float)
+    for _, p_v, sig_v in unique_states:
+        for pair in sig_v:
+            atom_mass[pair] += p_v
+
+    rare_atoms = {pair for pair, m_a in atom_mass.items() if m_a < 8.0 * approx_step}
+    preserved: list[tuple[float, float, tuple[tuple[int, int], ...]]] = []
+    bulk_states: list[tuple[float, float, tuple[tuple[int, int], ...]]] = []
+
+    if rare_atoms:
+        # Group states that carry any rare atomic condition by their primary (rarest) atomic condition
+        by_rare_atom: dict[tuple[int, int], list[tuple[float, float, tuple[tuple[int, int], ...]]]] = defaultdict(list)
+        for u_v, p_v, sig_v in unique_states:
+            hit_atoms = [pair for pair in sig_v if pair in rare_atoms]
+            if hit_atoms:
+                rarest = min(hit_atoms, key=lambda pr: atom_mass[pr])
+                by_rare_atom[rarest].append((u_v, p_v, sig_v))
+            else:
+                bulk_states.append((u_v, p_v, sig_v))
+
+        phi = 0.6180339887498949
+        for a_idx, (_, a_states) in enumerate(by_rare_atom.items()):
+            a_states.sort(key=lambda item: (item[0], item[2]))
+            a_mass = math.fsum(s[1] for s in a_states)
+            if len(a_states) <= 8:
+                preserved.extend(a_states)
+                continue
+            # Keep worst atom + 7 Weyl-stratified particles with exact total mass a_mass
+            u0, p0, s0 = a_states[0]
+            preserved.append((u0, p0, s0))
+            rem_a = a_mass - p0
+            if rem_a > 1e-15:
+                w_a = rem_a / 7.0
+                ci = 1
+                cu, cp, cs = a_states[1]
+                ce = cp
+                for j in range(7):
+                    tp = (j + (((a_idx * 37 + j + 1) * phi) % 1.0)) * w_a
+                    while tp > ce and ci + 1 < len(a_states):
+                        ci += 1
+                        cu, cp, cs = a_states[ci]
+                        ce += cp
+                    preserved.append((cu, w_a, cs))
+    else:
+        bulk_states = list(unique_states)
+
+    if not bulk_states:
+        return preserved
+
+    # Global extreme lower-tail preservation + Weyl golden-ratio stratified resampling on bulk_states
+    bulk_states.sort(key=lambda item: (item[0], item[2]))
+    bulk_tot = math.fsum(s[1] for s in bulk_states)
+    max_tail_keep = max(32, max_states // 16)
+    tail_mass_cap = 0.002 * bulk_tot
+    exact_tail_m = 0.0
+    idx_start = 0
+    if bulk_states[0][1] <= 0.05 * bulk_tot:
+        preserved.append(bulk_states[0])
+        exact_tail_m += bulk_states[0][1]
+        idx_start = 1
+    while (
+        idx_start < len(bulk_states)
+        and idx_start < max_tail_keep
+        and (exact_tail_m + bulk_states[idx_start][1]) <= tail_mass_cap
+    ):
+        preserved.append(bulk_states[idx_start])
+        exact_tail_m += bulk_states[idx_start][1]
+        idx_start += 1
+
+    rem_states = bulk_states[idx_start:]
+    rem_m = bulk_tot - exact_tail_m
+    if not rem_states or rem_m <= 1e-15:
+        return preserved
+
+    rem_states.sort(key=lambda item: (item[2], item[0]))
+    phi = 0.6180339887498949
+    w_unit = rem_m / m_particles
+    step_c = rem_m / m_particles
+    cur_idx = 0
+    cur_u, cur_p, cur_sig = rem_states[0]
+    cum_end = cur_p
+    last_u = cur_u
+    last_sig = cur_sig
+    run_count = 0
+
+    for k in range(m_particles):
+        t_pos = (k + (((k + 1) * phi) % 1.0)) * step_c
+        while t_pos > cum_end and cur_idx + 1 < len(rem_states):
+            cur_idx += 1
+            cur_u, cur_p, cur_sig = rem_states[cur_idx]
+            cum_end += cur_p
+        if run_count > 0 and cur_u == last_u and cur_sig == last_sig:
+            run_count += 1
+        else:
+            if run_count > 0:
+                preserved.append((last_u, run_count * w_unit, last_sig))
+            last_u = cur_u
+            last_sig = cur_sig
+            run_count = 1
+    if run_count > 0:
+        preserved.append((last_u, run_count * w_unit, last_sig))
+    return preserved
+
+
+def _convolve_1d_utility_distributions(
+    acc_dist: list[tuple[float, float]],
+    comp_dist: list[tuple[float, float]],
+    max_states: int,
+) -> list[tuple[float, float]]:
+    """Convolve two independent 1D discrete utility distributions with tail-preserving deduplication."""
+    if len(comp_dist) == 1 and abs(comp_dist[0][0]) <= 1e-15:
+        return acc_dist
+    dedup_1d: dict[int, list[float]] = {}
+    for u_a, p_a in acc_dist:
+        if p_a <= 1e-15:
+            continue
+        for u_b, p_b in comp_dist:
+            p_ab = p_a * p_b
+            if p_ab <= 1e-15:
+                continue
+            u_ab = u_a + u_b
+            k_u = round(u_ab * 1_000_000_000.0)
+            entry = dedup_1d.get(k_u)
+            if entry is None:
+                dedup_1d[k_u] = [u_ab * p_ab, p_ab]
+            else:
+                entry[0] += u_ab * p_ab
+                entry[1] += p_ab
+
+    merged = [(wp[0] / wp[1], wp[1]) for wp in dedup_1d.values() if wp[1] > 1e-15]
+    if len(merged) <= max_states:
+        return merged
+
+    merged.sort(key=lambda pair: pair[0])
+    tot = math.fsum(p for _, p in merged)
+    # Keep lowest 1,024 tail atoms exact, then sample remaining mass across m_1d equal strata
+    keep_n = min(len(merged) - 1, max(256, max_states // 8))
+    kept = list(merged[:keep_n])
+    kept_m = math.fsum(p for _, p in kept)
+    rem = merged[keep_n:]
+    rem_m = tot - kept_m
+    if not rem or rem_m <= 1e-15:
+        return kept
+    n_b = max(1024, max_states // 2)
+    step = rem_m / n_b
+    cur_w = 0.0
+    cur_p = 0.0
+    for u_v, p_v in rem:
+        if p_v >= step:
+            if cur_p > 1e-15:
+                kept.append((cur_w / cur_p, cur_p))
+                cur_w = 0.0
+                cur_p = 0.0
+            kept.append((u_v, p_v))
+            continue
+        if cur_p > 1e-15 and (cur_p + p_v > step):
+            kept.append((cur_w / cur_p, cur_p))
+            cur_w = 0.0
+            cur_p = 0.0
+        cur_w += u_v * p_v
+        cur_p += p_v
+    if cur_p > 1e-15:
+        kept.append((cur_w / cur_p, cur_p))
+    return kept
+
+
+def _solve_connected_component_dp(
+    comp_specs: Sequence[HeadSpec],
+    coherent_probs: Mapping[str, Mapping[str, float]],
+    action_utilities: Mapping[str, Mapping[str, float]],
+    comp_rules: Sequence[CrossHeadRule],
+    max_states: int,
+) -> list[tuple[float, float]] | None:
+    """Solve exact or signature-stratified joint utility distribution for one connected head component."""
+    comp_by_name = {s.name: s for s in comp_specs}
+    cond_children: dict[str, list[HeadSpec]] = defaultdict(list)
+    for sp in comp_specs:
+        if sp.conditional_head is not None and sp.conditional_head in comp_by_name:
+            cond_children[sp.conditional_head].append(sp)
+
+    ordered: list[HeadSpec] = []
+    visited: set[str] = set()
+    visiting: set[str] = set()
+
+    def _check_ancestors(sp: HeadSpec) -> None:
+        if sp.name in visited:
+            return
+        if sp.name in visiting:
+            raise ValueError(f"Cyclic conditional_head dependency involving {sp.name!r}")
+        visiting.add(sp.name)
+        if sp.conditional_head is not None and sp.conditional_head in comp_by_name:
+            _check_ancestors(comp_by_name[sp.conditional_head])
+        visiting.remove(sp.name)
+        visited.add(sp.name)
+
+    for sp in comp_specs:
+        _check_ancestors(sp)
+
+    emitted: set[str] = set()
+
+    def _emit_subtree(sp: HeadSpec) -> None:
+        if sp.name in emitted:
+            return
+        emitted.add(sp.name)
+        ordered.append(sp)
+        for child_sp in cond_children.get(sp.name, ()):
+            _emit_subtree(child_sp)
+
+    for sp in comp_specs:
+        if sp.conditional_head is None or sp.conditional_head not in comp_by_name:
+            _emit_subtree(sp)
+    dp_specs = tuple(ordered)
+
+    head_index = {s.name: idx for idx, s in enumerate(dp_specs)}
+    max_dependent_step: dict[int, int] = defaultdict(lambda: -1)
+    future_rule_effects: dict[int, dict[str, list[tuple[str, int, str, float]]]] = {
+        idx: defaultdict(list) for idx in range(len(dp_specs))
+    }
+    raw_rules_by_second: dict[int, list[tuple[int, str, str, float]]] = defaultdict(list)
+
+    for rule in comp_rules:
+        ia = head_index[rule.head_a]
+        ib = head_index[rule.head_b]
+        if ia < ib:
+            raw_rules_by_second[ib].append((ia, rule.label_a, rule.label_b, rule.penalty))
+            future_rule_effects[ia][rule.label_a].append(("R", ib, rule.label_b, rule.penalty))
+            max_dependent_step[ia] = max(max_dependent_step[ia], ib)
+        else:
+            raw_rules_by_second[ia].append((ib, rule.label_b, rule.label_a, rule.penalty))
+            future_rule_effects[ib][rule.label_b].append(("R", ia, rule.label_a, rule.penalty))
+            max_dependent_step[ib] = max(max_dependent_step[ib], ia)
+
+    for idx, sp in enumerate(dp_specs):
+        if sp.conditional_head is not None and sp.conditional_head in head_index:
+            p_idx = head_index[sp.conditional_head]
+            max_dependent_step[p_idx] = max(max_dependent_step[p_idx], idx)
+            for cl in sp.conditional_labels:
+                future_rule_effects[p_idx][cl].append(("C", idx, sp.name, 1.0))
+
+    effect_id_by_head_lbl: dict[int, dict[str, int]] = {}
+    for h_idx, sp in enumerate(dp_specs):
+        profile_to_id: dict[tuple[tuple[str, int, str, float], ...], int] = {}
+        lbl_to_eid: dict[str, int] = {}
+        for lbl in sp.labels:
+            prof = tuple(sorted(future_rule_effects[h_idx].get(lbl, ())))
+            if not prof:
+                continue
+            if prof not in profile_to_id:
+                profile_to_id[prof] = len(profile_to_id) + 1
+            lbl_to_eid[lbl] = profile_to_id[prof]
+        effect_id_by_head_lbl[h_idx] = lbl_to_eid
+
+    rules_by_second_head: dict[int, list[tuple[int, int, str, float]]] = defaultdict(list)
+    for ib, r_list in raw_rules_by_second.items():
+        seen_e_rules: set[tuple[int, int, str, float]] = set()
+        for ia, lbl_a, lbl_b, pen in r_list:
+            eid = effect_id_by_head_lbl[ia].get(lbl_a)
+            if eid is not None:
+                key_r = (ia, eid, lbl_b, pen)
+                if key_r not in seen_e_rules:
+                    seen_e_rules.add(key_r)
+                    rules_by_second_head[ib].append(key_r)
+
+    cond_eids_by_head: dict[int, tuple[int, frozenset[int]] | None] = {}
+    for idx, sp in enumerate(dp_specs):
+        if sp.conditional_head is not None and sp.conditional_head in head_index:
+            p_idx = head_index[sp.conditional_head]
+            eids = frozenset(
+                effect_id_by_head_lbl[p_idx][cl]
+                for cl in sp.conditional_labels
+                if cl in effect_id_by_head_lbl[p_idx]
+            )
+            cond_eids_by_head[idx] = (p_idx, eids)
+        else:
+            cond_eids_by_head[idx] = None
+
+    states: list[tuple[float, float, tuple[tuple[int, int], ...]]] = [(0.0, 1.0, ())]
+    for h_idx, spec in enumerate(dp_specs):
+        dist = coherent_probs[spec.name]
+        u_map = action_utilities[spec.name]
+        active_rules = rules_by_second_head.get(h_idx, ())
+        cond_info = cond_eids_by_head[h_idx]
+        keep_cur = max_dependent_step[h_idx] > h_idx
+        eid_map = effect_id_by_head_lbl[h_idx]
+
+        next_states: list[tuple[float, float, tuple[tuple[int, int], ...]]] = []
+        for u_acc, p_acc, sig in states:
+            if p_acc <= 1e-15:
+                continue
+            is_active = True
+            if cond_info is not None:
+                c_pidx, c_eids = cond_info
+                is_active = any(pi == c_pidx and pe in c_eids for pi, pe in sig)
+            pruned_sig = tuple(pair for pair in sig if max_dependent_step[pair[0]] > h_idx)
+            if not is_active:
+                next_states.append((u_acc, p_acc, pruned_sig))
+                continue
+
+            for lbl in spec.labels:
+                p_lbl = dist[lbl]
+                if p_lbl <= 1e-15:
+                    continue
+                p_new = p_acc * p_lbl
+                if active_rules and sig:
+                    blocked = False
+                    for prev_idx, prev_eid, cur_lbl, penalty in active_rules:
+                        if cur_lbl == lbl and (prev_idx, prev_eid) in sig:
+                            if penalty >= 8.0:
+                                blocked = True
+                                break
+                            p_new *= math.exp(-penalty)
+                    if blocked or p_new <= 1e-15:
+                        continue
+                eid_cur = eid_map.get(lbl) if keep_cur else None
+                new_sig = (*pruned_sig, (h_idx, eid_cur)) if eid_cur is not None else pruned_sig
+                next_states.append((u_acc + u_map[lbl], p_new, new_sig))
+
+        if len(next_states) > max_states:
+            states = _stratified_resample_dp_states(next_states, max_states)
+        else:
+            states = next_states
+
+    comp_mass = math.fsum(s[1] for s in states)
+    if comp_mass <= 1e-15:
+        return None
+    inv_c = 1.0 / comp_mass
+    return [(u_v, p_v * inv_c) for u_v, p_v, _ in states]
+
+
+def _coherent_joint_utility_stats(
+    coherent_probs: Mapping[str, Mapping[str, float]],
+    action_utilities: Mapping[str, Mapping[str, float]],
+    action_cost: float,
+    specs: Sequence[HeadSpec],
+    cross_rules: Sequence[CrossHeadRule],
+    cvar_alpha: float,
+    *,
+    max_states: int = 16384,
+) -> tuple[float, float, float]:
+    """Compute exact (expected_utility, cvar_alpha, worst_case_utility) over coherent joint posterior."""
+    spec_by_name = {s.name: s for s in specs}
+    adj: dict[str, set[str]] = {s.name: set() for s in specs}
+    valid_rules: list[CrossHeadRule] = []
+    for rule in cross_rules:
+        if rule.head_a in spec_by_name and rule.head_b in spec_by_name:
+            adj[rule.head_a].add(rule.head_b)
+            adj[rule.head_b].add(rule.head_a)
+            valid_rules.append(rule)
+    for sp in specs:
+        if sp.conditional_head is not None and sp.conditional_head in spec_by_name:
+            adj[sp.name].add(sp.conditional_head)
+            adj[sp.conditional_head].add(sp.name)
+
+    # Partition into independent connected components so disconnected sub-graphs never dilute each other's state budget!
+    seen_comp: set[str] = set()
+    components: list[list[HeadSpec]] = []
+    for sp in specs:
+        if sp.name in seen_comp:
+            continue
+        comp_names: list[str] = []
+        queue = [sp.name]
+        seen_comp.add(sp.name)
+        q_i = 0
+        while q_i < len(queue):
+            cur_n = queue[q_i]
+            q_i += 1
+            comp_names.append(cur_n)
+            for nb in adj[cur_n]:
+                if nb not in seen_comp:
+                    seen_comp.add(nb)
+                    queue.append(nb)
+        name_set = set(comp_names)
+        components.append([s for s in specs if s.name in name_set])
+
+    acc_1d: list[tuple[float, float]] = [(-action_cost, 1.0)]
+    for comp_specs in components:
+        c_names = {s.name for s in comp_specs}
+        if len(comp_specs) == 1 and comp_specs[0].conditional_head is None:
+            s0 = comp_specs[0]
+            c_dist: list[tuple[float, float]] | None = [
+                (action_utilities[s0.name][lbl], coherent_probs[s0.name][lbl])
+                for lbl in s0.labels
+                if coherent_probs[s0.name][lbl] > 1e-15
+            ]
+        else:
+            c_rules = [r for r in valid_rules if r.head_a in c_names and r.head_b in c_names]
+            c_dist = _solve_connected_component_dp(
+                comp_specs, coherent_probs, action_utilities, c_rules, max_states
+            )
+        if c_dist is None:
+            exp_u = -action_cost + math.fsum(
+                _transitive_active_prob(s, coherent_probs, spec_by_name)
+                * coherent_probs[s.name][lbl]
+                * action_utilities[s.name][lbl]
+                for s in specs
+                for lbl in s.labels
+            )
+            return (exp_u, exp_u, exp_u)
+        acc_1d = _convolve_1d_utility_distributions(acc_1d, c_dist, max_states)
+
+    total_mass = math.fsum(p_v for _, p_v in acc_1d)
+    inv_mass = 1.0 / max(1e-15, total_mass)
+    norm_outcomes = [(u_v, p_v * inv_mass) for u_v, p_v in acc_1d]
+    norm_outcomes.sort(key=lambda pair: pair[0])
+
+    exp_u = math.fsum(u_v * p_v for u_v, p_v in norm_outcomes)
+    rem = cvar_alpha
+    tail_weighted = 0.0
+    for u_v, p_v in norm_outcomes:
+        take = min(rem, p_v)
+        tail_weighted += take * u_v
+        rem -= take
+        if rem <= 1e-15:
+            break
+    cvar_val = tail_weighted / cvar_alpha
+
+    worst_u = norm_outcomes[0][0]
+    cum_worst_p = 0.0
+    for u_v, p_v in norm_outcomes:
+        cum_worst_p += p_v
+        if cum_worst_p >= 1e-4 - 1e-15:
+            worst_u = u_v
+            break
+    return (float(exp_u), float(cvar_val), float(worst_u))
+
+
+@dataclass(frozen=True)
+class InterventionRankingReport:
+    """Single-state counterfactual intervention ranking with CVaR downside risk and no-op dominance guard."""
+
+    recommended_action: str
+    recommended_label: str
+    baseline_action: str
+    noop_dominance_held: bool
+    switching_margin: float
+    cvar_alpha: float
+    cvar_weight: float
+    baseline_expected_utility: float
+    baseline_cvar_utility: float
+    baseline_risk_adjusted_utility: float
+    recommended_expected_utility: float
+    recommended_cvar_utility: float
+    recommended_delta_utility: float
+    ranked_interventions: tuple[dict[str, Any], ...]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "recommended_action": self.recommended_action,
+            "recommended_label": self.recommended_label,
+            "baseline_action": self.baseline_action,
+            "noop_dominance_held": self.noop_dominance_held,
+            "switching_margin": round(self.switching_margin, 6),
+            "cvar_alpha": round(self.cvar_alpha, 6),
+            "cvar_weight": round(self.cvar_weight, 6),
+            "baseline_expected_utility": round(self.baseline_expected_utility, 6),
+            "baseline_cvar_utility": round(self.baseline_cvar_utility, 6),
+            "baseline_risk_adjusted_utility": round(self.baseline_risk_adjusted_utility, 6),
+            "recommended_expected_utility": round(self.recommended_expected_utility, 6),
+            "recommended_cvar_utility": round(self.recommended_cvar_utility, 6),
+            "recommended_delta_utility": round(self.recommended_delta_utility, 6),
+            "ranked_interventions": list(self.ranked_interventions),
+        }
+
+
+def rank_counterfactual_interventions(
+    head_specs: Sequence[HeadSpec | Mapping[str, Any]],
+    interventions: Sequence[InterventionSpec | Mapping[str, Any]],
+    utility_matrix: Mapping[str, Mapping[str, Mapping[str, float]]],
+    *,
+    state_features: Mapping[str, Any] | None = None,
+    base_probs: Mapping[str, Mapping[str, Any]] | None = None,
+    action_probs: Mapping[str, Mapping[str, Mapping[str, Any]]] | None = None,
+    predictor_fn: Callable[[Mapping[str, Any]], Mapping[str, Mapping[str, Any]]] | None = None,
+    baseline_action: str | None = None,
+    switching_margin: float = 0.03,
+    cvar_alpha: float = 0.10,
+    cvar_weight: float = 0.25,
+    max_cvar_drop: float | None = None,
+    state_premasks: Sequence[StatePreMaskRule | Mapping[str, Any]] = (),
+    cross_head_rules: Sequence[CrossHeadRule | Mapping[str, Any]] = (),
+) -> InterventionRankingReport:
+    """Rank counterfactual interventions under coupled multi-head posterior utility and CVaR downside risk."""
+    specs = _parse_unique_head_specs(head_specs)
+    if not isinstance(interventions, Sequence) or isinstance(interventions, (str, bytes)) or not interventions:
+        raise ValueError("interventions must be a non-empty sequence")
+    iv_specs = [InterventionSpec.from_obj(iv) for iv in interventions]
+
+    margin_val = _require_finite(switching_margin, "switching_margin")
+    if margin_val < 0.0:
+        raise ValueError(f"switching_margin must be >= 0, got {switching_margin!r}")
+    ca_val = _require_finite(cvar_alpha, "cvar_alpha")
+    if not (0.0 < ca_val <= 1.0):
+        raise ValueError(f"cvar_alpha must be in (0, 1], got {cvar_alpha!r}")
+    cw_val = _require_finite(cvar_weight, "cvar_weight")
+    if not (0.0 <= cw_val <= 1.0):
+        raise ValueError(f"cvar_weight must be in [0, 1], got {cvar_weight!r}")
+    max_drop_val = (
+        _require_finite(max_cvar_drop, "max_cvar_drop") if max_cvar_drop is not None else None
+    )
+    if max_drop_val is not None and max_drop_val < 0.0:
+        raise ValueError(f"max_cvar_drop must be >= 0, got {max_cvar_drop!r}")
+
+    if predictor_fn is None and base_probs is None and action_probs is None:
+        raise ValueError("Provide at least one of predictor_fn, base_probs, or action_probs")
+
+    premasks = tuple(StatePreMaskRule.from_obj(r) for r in state_premasks)
+    cross_rules = tuple(CrossHeadRule.from_obj(r) for r in cross_head_rules)
+    _validate_cross_rules_specs(specs, premasks, cross_rules)
+
+    # Ensure unique intervention names and resolve baseline_action (inserting synthetic noop if absent).
+    seen_names: set[str] = set()
+    for iv in iv_specs:
+        if iv.name in seen_names:
+            raise ValueError(f"Duplicate InterventionSpec name {iv.name!r}")
+        seen_names.add(iv.name)
+
+    if baseline_action is not None:
+        base_name = _require_str(baseline_action, "baseline_action")
+        if base_name not in seen_names:
+            iv_specs.insert(0, InterventionSpec(name=base_name, label="Baseline (No-Op)", is_noop=True))
+            seen_names.add(base_name)
+    else:
+        noop_cands = [iv.name for iv in iv_specs if iv.is_noop]
+        if noop_cands:
+            base_name = noop_cands[0]
+        elif "noop" in seen_names:
+            base_name = "noop"
+        else:
+            base_name = "noop"
+            iv_specs.insert(0, InterventionSpec(name="noop", label="Baseline (No-Op)", is_noop=True))
+            seen_names.add("noop")
+
+    spec_by_name = {s.name: s for s in specs}
+    cached_unchanged_coherent: tuple[dict[str, dict[str, float]], tuple[str, ...], tuple[str, ...]] | None = None
+
+    def _eval_single(iv: InterventionSpec) -> dict[str, Any]:
+        nonlocal cached_unchanged_coherent
+        is_pure_utility = (
+            (action_probs is None or iv.name not in action_probs)
+            and predictor_fn is None
+            and base_probs is not None
+            and not iv.feature_deltas
+            and not iv.feature_overrides
+            and not iv.feature_bounds
+            and not iv.head_logit_deltas
+            and iv.transform_fn is None
+        )
+        if is_pure_utility:
+            x_iv = dict(state_features or {})
+            if cached_unchanged_coherent is None:
+                shifted_p = iv.apply_head_logit_shifts(base_probs, specs)
+                cached_unchanged_coherent = project_coherent_multi_head(
+                    shifted_p,
+                    specs,
+                    state_features=x_iv,
+                    state_premasks=premasks,
+                    cross_head_rules=cross_rules,
+                )
+            coherent, pm_fired, cr_fired = cached_unchanged_coherent
+        else:
+            x_iv = iv.apply_to_features(state_features)
+            if action_probs is not None and iv.name in action_probs:
+                raw_p = action_probs[iv.name]
+            elif predictor_fn is not None:
+                raw_p = predictor_fn(x_iv)
+            elif base_probs is not None:
+                raw_p = base_probs
+            else:
+                raise ValueError(f"Missing probability forecast for intervention {iv.name!r}")
+
+            shifted_p = iv.apply_head_logit_shifts(raw_p, specs)
+            coherent, pm_fired, cr_fired = project_coherent_multi_head(
+                shifted_p,
+                specs,
+                state_features=x_iv,
+                state_premasks=premasks,
+                cross_head_rules=cross_rules,
+            )
+        u_table = _resolve_action_head_utilities(iv.name, specs, utility_matrix)
+        exp_u, cvar_u, worst_u = _coherent_joint_utility_stats(
+            coherent,
+            u_table,
+            iv.action_cost,
+            specs,
+            cross_rules,
+            ca_val,
+        )
+        risk_adj_u = (1.0 - cw_val) * exp_u + cw_val * cvar_u
+        violations = [g.code for g in iv.forbidden_when if g.matches(state_features)]
+        if iv.worst_case_cvar_floor is not None and cvar_u < iv.worst_case_cvar_floor - 1e-12:
+            violations.append("WORST_DECILE_CVAR_FLOOR")
+        return {
+            "spec": iv,
+            "features": x_iv,
+            "coherent_probs": coherent,
+            "u_table": u_table,
+            "expected_utility": exp_u,
+            "cvar_utility": cvar_u,
+            "worst_case_utility": worst_u,
+            "risk_adjusted_utility": risk_adj_u,
+            "violations": violations,
+            "premasks_fired": pm_fired,
+            "cross_rules_fired": cr_fired,
+        }
+
+    eval_by_name = {iv.name: _eval_single(iv) for iv in iv_specs}
+    base_ev = eval_by_name[base_name]
+    base_exp = base_ev["expected_utility"]
+    base_cvar = base_ev["cvar_utility"]
+    base_risk_adj = base_ev["risk_adjusted_utility"]
+    base_probs_coh = base_ev["coherent_probs"]
+    base_u_table = base_ev["u_table"]
+
+    candidates_out: list[dict[str, Any]] = []
+    for iv in iv_specs:
+        ev = eval_by_name[iv.name]
+        violations = list(ev["violations"])
+        if (
+            iv.name != base_name
+            and max_drop_val is not None
+            and (base_cvar - ev["cvar_utility"]) > max_drop_val + 1e-12
+        ):
+            violations.append("EXCESS_DOWNSIDE_TAIL_REGRESSION")
+        guard_ok = len(violations) == 0
+
+        delta_exp = ev["expected_utility"] - base_exp
+        delta_cvar = ev["cvar_utility"] - base_cvar
+        delta_risk_adj = ev["risk_adjusted_utility"] - base_risk_adj
+
+        # Attribute primary neutralized hazard head/label vs baseline.
+        hazard_gains: list[tuple[float, str, str, float, float]] = []
+        general_gains: list[tuple[float, str, str, float, float]] = []
+        for s in specs:
+            p0_act = _transitive_active_prob(s, base_probs_coh, spec_by_name)
+            pa_act = _transitive_active_prob(s, ev["coherent_probs"], spec_by_name)
+            for lbl in s.labels:
+                u0 = base_u_table[s.name][lbl]
+                p0 = p0_act * base_probs_coh[s.name][lbl]
+                ua = ev["u_table"][s.name][lbl]
+                pa = pa_act * ev["coherent_probs"][s.name][lbl]
+                contrib_gain = (pa * ua) - (p0 * u0)
+                item = (contrib_gain, s.name, lbl, p0, pa)
+                if u0 < -1e-9:
+                    hazard_gains.append(item)
+                general_gains.append(item)
+
+        best_hazard_obj: dict[str, Any] | None = None
+        pool = [x for x in hazard_gains if x[0] > 1e-6] or [x for x in general_gains if x[0] > 1e-6]
+        if iv.name != base_name and pool:
+            pool.sort(key=lambda tup: (-tup[0], tup[1], tup[2]))
+            gain_v, h_best, l_best, p0_best, pa_best = pool[0]
+            best_hazard_obj = {
+                "head": h_best,
+                "label": l_best,
+                "utility_gain": round(gain_v, 6),
+                "baseline_prob": round(p0_best, 6),
+                "post_intervention_prob": round(pa_best, 6),
+            }
+
+        top1_by_head = {
+            s.name: max(s.labels, key=lambda k: ev["coherent_probs"][s.name][k])
+            for s in specs
+        }
+        candidates_out.append(
+            {
+                "action": iv.name,
+                "label": iv.label,
+                "is_noop": iv.name == base_name or iv.is_noop,
+                "guard_ok": guard_ok,
+                "guard_violations": violations,
+                "expected_utility": round(ev["expected_utility"], 6),
+                "worst_decile_cvar": round(ev["cvar_utility"], 6),
+                "worst_case_utility": round(ev["worst_case_utility"], 6),
+                "risk_adjusted_utility": round(ev["risk_adjusted_utility"], 6),
+                "delta_expected_utility": round(delta_exp, 6),
+                "delta_cvar": round(delta_cvar, 6),
+                "delta_utility": round(delta_risk_adj, 6),
+                "action_cost": round(iv.action_cost, 6),
+                "primary_neutralized_hazard": best_hazard_obj,
+                "post_intervention_top1": top1_by_head,
+                "_raw_risk_adj": ev["risk_adjusted_utility"],
+                "_raw_exp": ev["expected_utility"],
+                "_raw_delta_risk": delta_risk_adj,
+                "_raw_delta_exp": delta_exp,
+            }
+        )
+
+    candidates_out.sort(
+        key=lambda c: (
+            0 if c["guard_ok"] else 1,
+            -c["_raw_risk_adj"],
+            -c["_raw_exp"],
+            0 if c["action"] == base_name else 1,
+            c["action"],
+        )
+    )
+
+    base_guard_ok = len(base_ev["violations"]) == 0
+
+    def _beats_baseline(c: Mapping[str, Any]) -> bool:
+        if c["action"] == base_name or not c["guard_ok"]:
+            return False
+        if not base_guard_ok:
+            return True
+        return bool(c["_raw_delta_risk"] > margin_val + 1e-12)
+
+    chosen_name = base_name
+    noop_held = True
+    for cand in candidates_out:
+        if _beats_baseline(cand):
+            chosen_name = cand["action"]
+            noop_held = False
+            break
+
+    final_ranked: list[dict[str, Any]] = []
+    chosen_entry: dict[str, Any] | None = None
+    for rank_idx, cand in enumerate(candidates_out, start=1):
+        clean_c = {k: v for k, v in cand.items() if not k.startswith("_")}
+        clean_c["rank"] = rank_idx
+        clean_c["recommended"] = clean_c["action"] == chosen_name
+        clean_c["beats_switching_margin"] = _beats_baseline(cand)
+        if clean_c["action"] == chosen_name:
+            chosen_entry = clean_c
+        final_ranked.append(clean_c)
+
+    assert chosen_entry is not None
+    chosen_ev = eval_by_name[chosen_name]
+    return InterventionRankingReport(
+        recommended_action=chosen_name,
+        recommended_label=str(chosen_entry["label"]),
+        baseline_action=base_name,
+        noop_dominance_held=noop_held,
+        switching_margin=margin_val,
+        cvar_alpha=ca_val,
+        cvar_weight=cw_val,
+        baseline_expected_utility=base_exp,
+        baseline_cvar_utility=base_cvar,
+        baseline_risk_adjusted_utility=base_risk_adj,
+        recommended_expected_utility=chosen_ev["expected_utility"],
+        recommended_cvar_utility=chosen_ev["cvar_utility"],
+        recommended_delta_utility=chosen_ev["risk_adjusted_utility"] - base_risk_adj,
+        ranked_interventions=tuple(final_ranked),
+    )
+
+
+@dataclass(frozen=True)
+class InterventionPolicyEvalReport:
+    """Group-sealed evaluation of counterfactual intervention policy vs default no-op action."""
+
+    verdict: str
+    eval_cohort_source: str
+    eval_cases: int
+    eval_groups: int
+    baseline_action: str
+    switching_margin: float
+    cvar_alpha: float
+    switch_rate: float
+    noop_retention_rate: float
+    guard_blocked_candidates_total: int
+    baseline_expected_utility_mean: float
+    policy_expected_utility_mean: float
+    expected_utility_lift_ci95: tuple[float, float, float]
+    cvar_lift_ci95: tuple[float, float, float]
+    realized_utility_lift_ci95: tuple[float, float, float] | None
+    disguised_realized_utility_lift_mean: float | None
+    action_counts: dict[str, int]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "verdict": self.verdict,
+            "eval_cohort_source": self.eval_cohort_source,
+            "eval_cases": self.eval_cases,
+            "eval_groups": self.eval_groups,
+            "baseline_action": self.baseline_action,
+            "switching_margin": round(self.switching_margin, 6),
+            "cvar_alpha": round(self.cvar_alpha, 6),
+            "switch_rate": round(self.switch_rate, 6),
+            "noop_retention_rate": round(self.noop_retention_rate, 6),
+            "guard_blocked_candidates_total": self.guard_blocked_candidates_total,
+            "baseline_expected_utility_mean": round(self.baseline_expected_utility_mean, 6),
+            "policy_expected_utility_mean": round(self.policy_expected_utility_mean, 6),
+            "expected_utility_lift_ci95": list(self.expected_utility_lift_ci95),
+            "cvar_lift_ci95": list(self.cvar_lift_ci95),
+            "realized_utility_lift_ci95": (
+                list(self.realized_utility_lift_ci95)
+                if self.realized_utility_lift_ci95 is not None
+                else None
+            ),
+            "disguised_realized_utility_lift_mean": (
+                round(self.disguised_realized_utility_lift_mean, 6)
+                if self.disguised_realized_utility_lift_mean is not None
+                else None
+            ),
+            "action_counts": dict(self.action_counts),
+        }
+
+
+def evaluate_intervention_policy(
+    records: Sequence[Mapping[str, Any]],
+    head_specs: Sequence[HeadSpec | Mapping[str, Any]],
+    interventions: Sequence[InterventionSpec | Mapping[str, Any]],
+    utility_matrix: Mapping[str, Mapping[str, Mapping[str, float]]],
+    *,
+    source_tier: str | None = None,
+    predictor_fn: Callable[[Mapping[str, Any]], Mapping[str, Mapping[str, Any]]] | None = None,
+    baseline_action: str | None = None,
+    switching_margin: float = 0.03,
+    cvar_alpha: float = 0.10,
+    cvar_weight: float = 0.25,
+    max_cvar_drop: float | None = None,
+    state_premasks: Sequence[StatePreMaskRule | Mapping[str, Any]] = (),
+    cross_head_rules: Sequence[CrossHeadRule | Mapping[str, Any]] = (),
+    disguise_slice: str = "disguised_look",
+    bootstrap_rounds: int = 500,
+    seed: int = 29,
+) -> InterventionPolicyEvalReport:
+    """Evaluate counterfactual intervention ranking across sealed holdout groups."""
+    if not isinstance(records, Sequence) or isinstance(records, (str, bytes)) or not records:
+        raise ValueError("records must be a non-empty sequence")
+    if isinstance(bootstrap_rounds, bool) or not isinstance(bootstrap_rounds, int) or bootstrap_rounds < 2:
+        raise ValueError(f"bootstrap_rounds must be an integer >= 2, got {bootstrap_rounds!r}")
+    if isinstance(seed, bool) or not isinstance(seed, int):
+        raise ValueError(f"seed must be an integer, got {seed!r}")
+    specs = tuple(HeadSpec.from_obj(s) for s in head_specs)
+    iv_specs = [InterventionSpec.from_obj(iv) for iv in interventions]
+    iv_cost_map = {iv.name: iv.action_cost for iv in iv_specs}
+
+    eval_rows, eval_groups, _, cohort_source = _select_eval_cohort(records)
+
+    base_exp_vals: list[float] = []
+    pol_exp_vals: list[float] = []
+    exp_lift_by_group: dict[str, list[float]] = defaultdict(list)
+    cvar_lift_by_group: dict[str, list[float]] = defaultdict(list)
+    realized_lift_by_group: dict[str, list[float]] = defaultdict(list)
+    disg_realized_lifts: list[float] = []
+    action_counts: dict[str, int] = defaultdict(int)
+    switches = 0
+    guard_blocks = 0
+    resolved_base_action = baseline_action or "noop"
+
+    spec_by_name = {s.name: s for s in specs}
+    for idx, row in enumerate(eval_rows):
+        gid = _require_group_id(row, idx)
+        feats = row.get("features") if isinstance(row.get("features"), Mapping) else {}
+        act_probs = row.get("action_probs") if isinstance(row.get("action_probs"), Mapping) else None
+        has_usable_row_probs = (
+            source_tier is not None
+            or isinstance(row.get("probs"), Mapping)
+            or isinstance(row.get("predictions"), Mapping)
+            or (isinstance(row.get("tiers"), Mapping) and len(row["tiers"]) == 1)
+        )
+        if (predictor_fn is None or source_tier is not None) and has_usable_row_probs:
+            raw_p = _extract_row_tier_probs(row, source_tier, idx)
+        elif predictor_fn is None and act_probs is None:
+            raw_p = _extract_row_tier_probs(row, source_tier, idx)
+        else:
+            raw_p = None
+
+        ranking = rank_counterfactual_interventions(
+            specs,
+            iv_specs,
+            utility_matrix,
+            state_features=feats,
+            base_probs=raw_p if predictor_fn is None else None,
+            action_probs=act_probs,
+            predictor_fn=predictor_fn,
+            baseline_action=baseline_action,
+            switching_margin=switching_margin,
+            cvar_alpha=cvar_alpha,
+            cvar_weight=cvar_weight,
+            max_cvar_drop=max_cvar_drop,
+            state_premasks=state_premasks,
+            cross_head_rules=cross_head_rules,
+        )
+        resolved_base_action = ranking.baseline_action
+        chosen = ranking.recommended_action
+        action_counts[chosen] += 1
+        if not ranking.noop_dominance_held:
+            switches += 1
+        guard_blocks += sum(1 for item in ranking.ranked_interventions if not item["guard_ok"])
+
+        base_exp_vals.append(ranking.baseline_expected_utility)
+        pol_exp_vals.append(ranking.recommended_expected_utility)
+        exp_lift_by_group[gid].append(
+            ranking.recommended_expected_utility - ranking.baseline_expected_utility
+        )
+        cvar_lift_by_group[gid].append(
+            ranking.recommended_cvar_utility - ranking.baseline_cvar_utility
+        )
+
+        # Score realized utility against observed holdout targets when present.
+        targets = row.get("targets")
+        if targets is not None and not isinstance(targets, Mapping):
+            raise ValueError(f"eval record {idx} 'targets' must be a mapping when provided")
+        if isinstance(targets, Mapping) and any(v is not None for v in targets.values()):
+            required_specs = [s for s in specs if _condition_is_satisfied(s, targets, spec_by_name)]
+            if required_specs:
+                for s in required_specs:
+                    if s.name not in targets or targets[s.name] is None:
+                        raise ValueError(
+                            f"eval record {idx} active head {s.name!r} missing target label"
+                        )
+                    t_lbl = str(targets[s.name])
+                    if t_lbl not in s.labels:
+                        raise ValueError(
+                            f"eval record {idx} head {s.name!r} unknown target {t_lbl!r}; expected one of {s.labels}"
+                        )
+                u_base_tbl = _resolve_action_head_utilities(resolved_base_action, specs, utility_matrix)
+                u_pol_tbl = _resolve_action_head_utilities(chosen, specs, utility_matrix)
+                base_cost = iv_cost_map.get(resolved_base_action, 0.0)
+                pol_cost = iv_cost_map.get(chosen, 0.0)
+                u_real_base = -base_cost + math.fsum(
+                    u_base_tbl[s.name][str(targets[s.name])] for s in required_specs
+                )
+                u_real_pol = -pol_cost + math.fsum(
+                    u_pol_tbl[s.name][str(targets[s.name])] for s in required_specs
+                )
+                r_lift = u_real_pol - u_real_base
+                realized_lift_by_group[gid].append(r_lift)
+                slices = {str(x) for x in (row.get("slices", ()) or ())}
+                if bool(row.get("is_disguised")) or (disguise_slice in slices):
+                    disg_realized_lifts.append(r_lift)
+
+    exp_ci = _group_bootstrap_ci(exp_lift_by_group, rounds=bootstrap_rounds, seed=seed)
+    cvar_ci = _group_bootstrap_ci(cvar_lift_by_group, rounds=bootstrap_rounds, seed=seed + 31)
+    real_ci = (
+        _group_bootstrap_ci(realized_lift_by_group, rounds=bootstrap_rounds, seed=seed + 63)
+        if realized_lift_by_group
+        else None
+    )
+
+    if cohort_source == "train_exploratory":
+        verdict = "EXPLORATORY_NO_HOLDOUT_SPLIT"
+    elif cohort_source == "val_fallback":
+        verdict = "EXPLORATORY_VAL_SPLIT_ONLY"
+    elif switches == 0:
+        verdict = "KEEP_DEFAULT_NOOP_POLICY"
+    elif len(eval_groups) < 2:
+        verdict = "INSUFFICIENT_GROUPS_FOR_PROMOTION"
+    elif real_ci is not None:
+        if len(realized_lift_by_group) < 2:
+            verdict = "INSUFFICIENT_GROUPS_FOR_PROMOTION"
+        elif real_ci[0] > 0.0 and cvar_ci[0] >= -1e-6:
+            verdict = "PROMOTE_INTERVENTION_POLICY"
+        else:
+            verdict = "KEEP_DEFAULT_NOOP_POLICY"
+    elif exp_ci[0] > 0.0 and cvar_ci[0] >= -1e-6:
+        verdict = "PROMOTE_INTERVENTION_POLICY"
+    else:
+        verdict = "KEEP_DEFAULT_NOOP_POLICY"
+
+    n_eval = len(eval_rows)
+    return InterventionPolicyEvalReport(
+        verdict=verdict,
+        eval_cohort_source=cohort_source,
+        eval_cases=n_eval,
+        eval_groups=len(eval_groups),
+        baseline_action=resolved_base_action,
+        switching_margin=switching_margin,
+        cvar_alpha=cvar_alpha,
+        switch_rate=switches / max(1, n_eval),
+        noop_retention_rate=1.0 - (switches / max(1, n_eval)),
+        guard_blocked_candidates_total=guard_blocks,
+        baseline_expected_utility_mean=_mean(base_exp_vals),
+        policy_expected_utility_mean=_mean(pol_exp_vals),
+        expected_utility_lift_ci95=exp_ci,
+        cvar_lift_ci95=cvar_ci,
+        realized_utility_lift_ci95=real_ci,
+        disguised_realized_utility_lift_mean=_mean(disg_realized_lifts) if disg_realized_lifts else None,
+        action_counts=dict(sorted(action_counts.items())),
+    )
+
+
+def build_demo_conformal_action_payload(seed: int = 19) -> dict[str, Any]:
+    """Build a domain-neutral 3-head conformal & counterfactual action-ranking benchmark payload."""
+    base = build_demo_multi_head_payload(seed=seed)
+    interventions = [
+        InterventionSpec(
+            name="noop_default",
+            label="Default Unmodified Dispatch",
+            is_noop=True,
+            action_cost=0.0,
+        ),
+        InterventionSpec(
+            name="engage_surge_shield",
+            label="Engage Surge Shield & North Fast Reroute",
+            head_logit_deltas=(
+                ("mode_family", (("buffered", 0.9),)),
+                ("route_corridor", (("north_fast", 1.1), ("deep_express", -0.8))),
+            ),
+            action_cost=0.04,
+        ),
+        InterventionSpec(
+            name="staged_relief_reroute",
+            label="Staged Central Mesh Relief Routing",
+            head_logit_deltas=(
+                ("mode_family", (("staged", 1.2), ("buffered", -1.1))),
+                ("route_corridor", (("central_mesh", 1.2), ("deep_express", -0.9))),
+            ),
+            action_cost=0.03,
+        ),
+        InterventionSpec(
+            name="high_span_express_boost",
+            label="High-Span Express Corridor Boost",
+            head_logit_deltas=(("route_corridor", (("deep_express", 1.3),)),),
+            action_cost=0.02,
+            forbidden_when=(
+                ActionGuardRule("headroom_span", "<=", 5.0, "SPAN_CEILING_BLOCKS_EXPRESS"),
+            ),
+        ),
+    ]
+
+    utility_matrix: dict[str, dict[str, dict[str, float]]] = {
+        "default": {
+            "mode_family": {"direct": 0.44, "staged": 0.24, "buffered": 0.16},
+            "surge_alert": {"surge_active": -1.35, "standard_load": 0.50, "idle_drop": 0.12},
+            "route_corridor": {"north_fast": 0.38, "central_mesh": 0.30, "deep_express": 0.48},
+        },
+        "noop_default": {},
+        "engage_surge_shield": {
+            "mode_family": {"direct": 0.24, "staged": 0.20, "buffered": 0.34},
+            "surge_alert": {"surge_active": -0.18, "standard_load": 0.26, "idle_drop": -0.18},
+            "route_corridor": {"north_fast": 0.36, "central_mesh": 0.26, "deep_express": 0.18},
+        },
+        "staged_relief_reroute": {
+            "mode_family": {"direct": 0.22, "staged": 0.46, "buffered": 0.10},
+            "surge_alert": {"surge_active": -0.85, "standard_load": 0.32, "idle_drop": 0.64},
+            "route_corridor": {"north_fast": 0.26, "central_mesh": 0.46, "deep_express": 0.24},
+        },
+        "high_span_express_boost": {
+            "surge_alert": {"surge_active": -1.55, "standard_load": 0.54, "idle_drop": 0.20},
+            "route_corridor": {"north_fast": 0.20, "central_mesh": 0.26, "deep_express": 0.62},
+        },
+    }
+
+    return {
+        **base,
+        "source_tier": "tier3_coherent_posttrained",
+        "uncalibrated_tier": "tier2_surface_specialist",
+        "alpha": 0.10,
+        "score_method": "lac",
+        "baseline_action": "noop_default",
+        "switching_margin": 0.04,
+        "cvar_alpha": 0.10,
+        "cvar_weight": 0.25,
+        "interventions": [iv.to_dict() for iv in interventions],
+        "utility_matrix": utility_matrix,
     }

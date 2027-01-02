@@ -268,7 +268,7 @@ def _cmd_diagnostic(args: argparse.Namespace) -> int:
         _emit_report(report, args.out)
     except ScopeMismatchError:
         raise
-    except (ValueError, OSError) as exc:
+    except (ValueError, KeyError, TypeError, OSError) as exc:
         print(f"{action}: {exc}", file=sys.stderr)
         return 2
 
@@ -1051,7 +1051,7 @@ def build_parser() -> argparse.ArgumentParser:
         "mcp",
         help="Run the zero-dependency JSON-RPC 2.0 stdio Model Context Protocol (MCP) server for lower/coding models",
     )
-    p_mcp.add_argument("--self-test", action="store_true", help="Run full 18-tool JSON-RPC 2.0 stdio loopback self-test")
+    p_mcp.add_argument("--self-test", action="store_true", help="Run full 19-tool JSON-RPC 2.0 stdio loopback self-test")
     p_mcp.set_defaults(func=_cmd_mcp)
 
     p_adv = sub.add_parser(
@@ -1163,7 +1163,11 @@ def build_parser() -> argparse.ArgumentParser:
     abstain = sub_adv.add_parser("abstain-audit", help="Separate verified items, handoffs and operation blockers")
     compare = sub_pt.add_parser("menu-vs-free", help="Pair menu and free proposals by group and decision")
     multi_head = sub_adv.add_parser("multi-head-xray", help="Audit coupled multi-head costs, disguise traps and observation value")
-    for command in (readiness, bakeoff, integration, ledger, faults, abstain, compare, multi_head):
+    conf_act = sub_adv.add_parser(
+        "conformal-action-rank",
+        help="Calibrate group-split multi-head conformal sets and rank counterfactual interventions",
+    )
+    for command in (readiness, bakeoff, integration, ledger, faults, abstain, compare, multi_head, conf_act):
         source = command.add_mutually_exclusive_group(required=command not in (readiness, ledger))
         source.add_argument("--input", dest="records_path", metavar="PATH", help="JSON document or JSONL observations")
         source.add_argument("--demo", action="store_true", help="Run on synthetic data")
@@ -1182,6 +1186,19 @@ def build_parser() -> argparse.ArgumentParser:
     multi_head.add_argument("--disguise-slice", help="Slice tag for deceptive disguised states")
     multi_head.add_argument("--bootstrap-rounds", type=int, help="Group bootstrap draws (default 500)")
     multi_head.add_argument("--seed", type=int, help="Bootstrap RNG seed")
+    conf_act.add_argument("--source-tier", help="Tier key to calibrate and evaluate")
+    conf_act.add_argument("--uncalibrated-tier", help="Optional uncalibrated baseline tier for efficiency comparison")
+    conf_act.add_argument("--alpha", type=float, help="Conformal miscoverage rate in (0, 1) (default 0.10)")
+    conf_act.add_argument("--score-method", choices=("lac", "aps"), help="Nonconformity score method (default lac)")
+    conf_act.add_argument("--cluster-correction", action="store_true", default=None, help="Apply Kish intracluster design-effect adjustment")
+    conf_act.add_argument("--baseline-action", help="Default no-op intervention name")
+    conf_act.add_argument("--switching-margin", type=float, help="Required delta-utility margin over no-op (default 0.03)")
+    conf_act.add_argument("--cvar-alpha", type=float, help="Downside tail quantile for CVaR (default 0.10)")
+    conf_act.add_argument("--cvar-weight", type=float, help="Risk-aversion weight on CVaR in [0, 1] (default 0.25)")
+    conf_act.add_argument("--max-cvar-drop", type=float, help="Maximum allowed CVaR regression vs baseline")
+    conf_act.add_argument("--disguise-slice", help="Slice tag for deceptive disguised states")
+    conf_act.add_argument("--bootstrap-rounds", type=int, help="Group bootstrap draws (default 500)")
+    conf_act.add_argument("--seed", type=int, help="Bootstrap RNG seed")
 
     for command in (readiness, p_pt_man, p_adv_rat):
         command.add_argument("--scope", help="Named population, e.g. synthetic_lab or product_replay")

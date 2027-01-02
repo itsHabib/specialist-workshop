@@ -63,6 +63,7 @@ TOOL_PLANTED_FAULTS = "workshop_planted_faults"
 TOOL_ABSTAIN_AUDIT = "workshop_abstain_audit"
 TOOL_MENU_VS_FREE = "workshop_menu_vs_free"
 TOOL_MULTI_HEAD_XRAY = "workshop_multi_head_xray"
+TOOL_CONFORMAL_ACTION_RANK = "workshop_conformal_action_rank"
 
 ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_GENERALIZE_PROBLEM,
@@ -83,6 +84,7 @@ ALL_MCP_TOOL_NAMES: tuple[str, ...] = (
     TOOL_ABSTAIN_AUDIT,
     TOOL_MENU_VS_FREE,
     TOOL_MULTI_HEAD_XRAY,
+    TOOL_CONFORMAL_ACTION_RANK,
 )
 
 _ROWS = {"type": "array", "items": {"type": "object"}}
@@ -414,6 +416,36 @@ MCP_TOOLS_SPEC: tuple[dict[str, Any], ...] = (
             },
         },
     },
+    {
+        "name": TOOL_CONFORMAL_ACTION_RANK,
+        "description": "Calibrate group-split multi-head conformal prediction sets on out-of-train val rows "
+                       "and rank counterfactual interventions under coupled utility + worst-decile CVaR.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                **_RECORD_INPUT,
+                "head_specs": _ROWS,
+                "state_premasks": _ROWS,
+                "cross_head_rules": _ROWS,
+                "source_tier": {"type": "string"},
+                "uncalibrated_tier": {"type": "string"},
+                "alpha": _OPEN_RATE,
+                "score_method": {"type": "string", "enum": ["lac", "aps"]},
+                "cluster_correction": {"type": "boolean"},
+                "interventions": _ROWS,
+                "utility_matrix": {"type": "object"},
+                "baseline_action": {"type": "string"},
+                "switching_margin": _NONNEGATIVE,
+                "cvar_alpha": {"type": "number", "exclusiveMinimum": 0, "maximum": 1},
+                "cvar_weight": _RATE,
+                "max_cvar_drop": _NONNEGATIVE,
+                "query_state": {"type": "object"},
+                "disguise_slice": {"type": "string"},
+                "bootstrap_rounds": {"type": "integer", "minimum": 2},
+                "seed": {"type": "integer"},
+            },
+        },
+    },
 )
 
 
@@ -498,8 +530,9 @@ def _power_and_abstain(args: dict[str, Any]) -> dict[str, Any]:
     return sink.evaluate(evaluation).to_dict()
 
 
-def _diagnostic_input(args: dict[str, Any], demo: Any, *, row_keys: tuple[str, ...] = ()) -> dict[str, Any]:
-    """Read a document or rows once. Explicit thresholds override file settings."""
+def _diagnostic_input(args: Mapping[str, Any], demo: Any, *, row_keys: tuple[str, ...] = ()) -> dict[str, Any]:
+    """Read a document or rows once without mutating caller's dict. Explicit thresholds override file settings."""
+    args = dict(args)
     use_demo = args.pop("demo", False)
     if type(use_demo) is not bool:
         raise ValueError("demo must be a boolean")
@@ -690,6 +723,205 @@ def _run_diagnostic(tool: str, args: dict[str, Any], *, out_dir: str | None = No
                 seed=b_seed,
             ).to_dict()
         return bakeoff_rep
+
+    if tool == TOOL_CONFORMAL_ACTION_RANK:
+        from workshop.multi_head_diagnostics import (
+            _extract_row_tier_probs,
+            _has_any_split_field,
+            _normalize_split_bucket,
+            _require_finite,
+            _require_str,
+            _select_eval_cohort,
+            build_demo_conformal_action_payload,
+            evaluate_intervention_policy,
+            evaluate_multi_head_conformal,
+            fit_multi_head_conformal_calibrator,
+            predict_multi_head_conformal_sets,
+            rank_counterfactual_interventions,
+        )
+
+        def _strict_int(val: Any, name: str) -> int:
+            if isinstance(val, bool) or not isinstance(val, int):
+                raise ValueError(f"{name} must be an integer, got {val!r}")
+            return val
+
+        def _opt_str(val: Any, name: str, default: str | None = None) -> str | None:
+            if val is None:
+                return default
+            return _require_str(val, name)
+
+        data = _diagnostic_input(args, build_demo_conformal_action_payload)
+        records = data.get("records")
+        head_specs = data.get("head_specs")
+        if not records or not head_specs:
+            raise ValueError("Provide head_specs and records, records_path or demo")
+
+        # Validate zero group overlap across all splits first.
+        eval_rows, _, _, _ = _select_eval_cohort(records)
+        has_splits = _has_any_split_field(records)
+        if not has_splits:
+            raise ValueError(
+                "workshop_conformal_action_rank requires explicit 'split' tags with out-of-train 'val' calibration rows"
+            )
+        cal_pool = [
+            r
+            for idx, r in enumerate(records)
+            if _normalize_split_bucket(r.get("split"), idx, has_explicit_splits=True) in ("train", "val")
+        ]
+
+        source_tier = _opt_str(data.get("source_tier"), "source_tier", None)
+        if source_tier is None and isinstance(records[0], Mapping):
+            t_map = records[0].get("tiers")
+            if isinstance(t_map, Mapping) and t_map:
+                source_tier = list(t_map.keys())[-1]
+
+        alpha_val = _require_finite(data["alpha"], "alpha") if data.get("alpha") is not None else 0.10
+        score_method = _opt_str(data.get("score_method"), "score_method", "lac") or "lac"
+        premasks = data.get("state_premasks") or ()
+        cross_rules = data.get("cross_head_rules") or ()
+        disg_slice = _opt_str(data.get("disguise_slice"), "disguise_slice", "disguised_look") or "disguised_look"
+        b_rounds = (
+            _strict_int(data["bootstrap_rounds"], "bootstrap_rounds")
+            if data.get("bootstrap_rounds") is not None
+            else 500
+        )
+        b_seed = _strict_int(data["seed"], "seed") if data.get("seed") is not None else 19
+        cluster_corr = data.get("cluster_correction")
+        if cluster_corr is None:
+            cluster_corr = False
+        elif not isinstance(cluster_corr, bool):
+            raise ValueError(f"cluster_correction must be a boolean, got {cluster_corr!r}")
+
+        calibrator = fit_multi_head_conformal_calibrator(
+            cal_pool,
+            head_specs,
+            source_tier=source_tier,
+            alpha=alpha_val,
+            score_method=score_method,
+            state_premasks=premasks,
+            cross_head_rules=cross_rules,
+            cluster_correction=cluster_corr,
+        )
+        uncal_tier = _opt_str(data.get("uncalibrated_tier"), "uncalibrated_tier", None)
+        conf_audit = evaluate_multi_head_conformal(
+            records,
+            calibrator,
+            head_specs,
+            tier_key=source_tier,
+            uncalibrated_tier=uncal_tier,
+            disguise_slice=disg_slice,
+        )
+
+        out_payload: dict[str, Any] = {
+            "conformal_calibrator": calibrator.to_dict(),
+            "conformal_audit": conf_audit.to_dict(),
+        }
+
+        interventions = data.get("interventions")
+        utility_matrix = data.get("utility_matrix")
+        if bool(interventions) != bool(utility_matrix):
+            raise ValueError(
+                "Provide both 'interventions' and 'utility_matrix' together for counterfactual action ranking"
+            )
+        margin_val = (
+            _require_finite(data["switching_margin"], "switching_margin")
+            if data.get("switching_margin") is not None
+            else 0.03
+        )
+        cvar_alpha_val = (
+            _require_finite(data["cvar_alpha"], "cvar_alpha")
+            if data.get("cvar_alpha") is not None
+            else 0.10
+        )
+        cvar_weight_val = (
+            _require_finite(data["cvar_weight"], "cvar_weight")
+            if data.get("cvar_weight") is not None
+            else 0.25
+        )
+        max_cvar_drop_val = (
+            _require_finite(data["max_cvar_drop"], "max_cvar_drop")
+            if data.get("max_cvar_drop") is not None
+            else None
+        )
+        base_act = _opt_str(data.get("baseline_action"), "baseline_action", None)
+
+        if interventions and utility_matrix:
+            pol_rep = evaluate_intervention_policy(
+                records,
+                head_specs,
+                interventions,
+                utility_matrix,
+                source_tier=source_tier,
+                baseline_action=base_act,
+                switching_margin=margin_val,
+                cvar_alpha=cvar_alpha_val,
+                cvar_weight=cvar_weight_val,
+                max_cvar_drop=max_cvar_drop_val,
+                state_premasks=premasks,
+                cross_head_rules=cross_rules,
+                disguise_slice=disg_slice,
+                bootstrap_rounds=b_rounds,
+                seed=b_seed,
+            )
+            out_payload["intervention_policy"] = pol_rep.to_dict()
+
+        raw_q = data.get("query_state")
+        if raw_q is not None and not isinstance(raw_q, Mapping):
+            raise ValueError("query_state must be a mapping/object when provided")
+        query_row = (
+            raw_q
+            if isinstance(raw_q, Mapping)
+            else next((r for r in eval_rows if r.get("is_disguised")), eval_rows[0])
+        )
+        q_feats = query_row.get("features") if isinstance(query_row.get("features"), Mapping) else {}
+        q_tiers = query_row.get("tiers")
+        q_act_probs = query_row.get("action_probs") if isinstance(query_row.get("action_probs"), Mapping) else None
+        has_q_tier_match = source_tier is not None and (
+            (isinstance(q_tiers, Mapping) and source_tier in q_tiers)
+            or isinstance(query_row.get(source_tier), Mapping)
+        )
+        if has_q_tier_match:
+            q_probs = _extract_row_tier_probs(query_row, source_tier, "query_state")
+        elif any(isinstance(query_row.get(k), Mapping) for k in ("probs", "predictions")) or (
+            isinstance(q_tiers, Mapping) and len(q_tiers) == 1
+        ):
+            q_probs = _extract_row_tier_probs(query_row, None, "query_state")
+        else:
+            q_probs = None
+
+        if raw_q is not None and q_probs is None and q_act_probs is None:
+            raise ValueError("Explicit query_state missing valid probability forecast ('probs', 'predictions', 'tiers', or 'action_probs')")
+
+        if isinstance(q_probs, Mapping) or isinstance(q_act_probs, Mapping):
+            sample_dec: dict[str, Any] = {
+                "case_id": query_row.get("case_id", "query_state"),
+            }
+            if isinstance(q_probs, Mapping):
+                sample_dec["conformal_sets"] = predict_multi_head_conformal_sets(
+                    q_probs,
+                    calibrator,
+                    head_specs,
+                    state_features=q_feats,
+                )
+            if interventions and utility_matrix:
+                sample_dec["action_ranking"] = rank_counterfactual_interventions(
+                    head_specs,
+                    interventions,
+                    utility_matrix,
+                    state_features=q_feats,
+                    base_probs=q_probs,
+                    action_probs=q_act_probs,
+                    baseline_action=base_act,
+                    switching_margin=margin_val,
+                    cvar_alpha=cvar_alpha_val,
+                    cvar_weight=cvar_weight_val,
+                    max_cvar_drop=max_cvar_drop_val,
+                    state_premasks=premasks,
+                    cross_head_rules=cross_rules,
+                ).to_dict()
+            out_payload["sample_state_decision"] = sample_dec
+
+        return out_payload
 
     raise ValueError(f"Unknown diagnostic {tool!r}")
 
@@ -891,6 +1123,7 @@ class WorkshopMCPServer:
         if tool_name in (
             TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
             TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE, TOOL_MULTI_HEAD_XRAY,
+            TOOL_CONFORMAL_ACTION_RANK,
         ):
             return _run_diagnostic(tool_name, args)
 
@@ -1229,13 +1462,14 @@ def run_mcp_self_test() -> dict[str, Any]:
             TOOL_UTILITY_GATE, TOOL_CONFORMAL_POWER_AND_ABSTAIN, TOOL_BALANCE_SFT_MIX, TOOL_VERIFIER_GAP,
             TOOL_READINESS_PREFLIGHT, TOOL_FIVE_WAY_BAKEOFF, TOOL_TRACE_LEDGER, TOOL_INTEGRATION_GATE,
             TOOL_PLANTED_FAULTS, TOOL_ABSTAIN_AUDIT, TOOL_MENU_VS_FREE, TOOL_MULTI_HEAD_XRAY,
+            TOOL_CONFORMAL_ACTION_RANK,
         ), start=9):
             requests.append({
                 "jsonrpc": "2.0", "id": request_id, "method": "tools/call",
                 "params": {"name": tool, "arguments": {"demo": True}},
             })
         requests.append({
-            "jsonrpc": "2.0", "id": 21, "method": "tools/call",
+            "jsonrpc": "2.0", "id": 22, "method": "tools/call",
             "params": {"name": TOOL_GUIDE_ME, "arguments": {
                 "goal": "Route parcels with costly false alerts", "state": str(tmp_dir / "playbook.json"),
             }},
@@ -1259,10 +1493,10 @@ def run_mcp_self_test() -> dict[str, Any]:
 
         utility, abstain, mix, gap = [by_id[i]["result"]["structuredContent"] for i in range(9, 13)]
         readiness, bakeoff, ledger, integration = [by_id[i]["result"]["structuredContent"] for i in range(13, 17)]
-        faults, handoffs, paired, multi_head = [by_id[i]["result"]["structuredContent"] for i in range(17, 21)]
-        guide = by_id[21]["result"]["structuredContent"]
+        faults, handoffs, paired, multi_head, conf_act = [by_id[i]["result"]["structuredContent"] for i in range(17, 22)]
+        guide = by_id[22]["result"]["structuredContent"]
         passed = (
-            len(lines) == 21  # notification emitted zero response frames
+            len(lines) == 22  # notification emitted zero response frames
             and tuple(tools_listed) == ALL_MCP_TOOL_NAMES
             and guide.get("archetype") == "ASYMMETRIC_BINARY_DECISION"
             and "workshop guide" in guide.get("next_command", "")
@@ -1298,6 +1532,8 @@ def run_mcp_self_test() -> dict[str, Any]:
             and paired.get("novel_valid_off_menu_win_rate") == 0.2
             and multi_head.get("verdict") == "PROMOTE_COHERENT_MULTI_HEAD_SPECIALIST"
             and multi_head.get("recommended_tier") == "tier3_coherent_posttrained"
+            and conf_act.get("conformal_audit", {}).get("verdict") == "CERTIFIED_MULTI_HEAD_CONFORMAL_COVERAGE"
+            and conf_act.get("intervention_policy", {}).get("verdict") == "PROMOTE_INTERVENTION_POLICY"
         )
         return {
             "passed": passed,
@@ -1323,6 +1559,7 @@ def run_mcp_self_test() -> dict[str, Any]:
             "abstain_top_unlock_lever": handoffs.get("top_unlock_lever"),
             "menu_vs_free_recommendation": paired.get("recommendation"),
             "multi_head_verdict": multi_head.get("verdict"),
+            "conformal_action_verdict": conf_act.get("intervention_policy", {}).get("verdict"),
         }
 
 

@@ -1,6 +1,6 @@
 # 5-Head Pre-Snap Tactical Formation Benchmark (`experiments/nfl_presnap_lab`)
 
-Reproducible end-to-end dogfood benchmark exercising **Specialist Workshop v2.8** on coupled 5-head pre-snap tactical prediction, deceptive disguise post-training, incremental observation-value pricing, and native C11/Accelerate kernel compilation.
+Reproducible end-to-end dogfood benchmark exercising **Specialist Workshop v2.9** on coupled 5-head pre-snap tactical prediction, deceptive disguise post-training, incremental observation-value pricing, group-split `90%` multi-head conformal prediction sets, counterfactual audible ranking, and native C11/Accelerate kernel compilation.
 
 ## Reproduce in One Command (Zero External Dependencies, Python 3.12+)
 
@@ -72,3 +72,18 @@ Seed-coupled incremental pricing across `12` held-out games (`288` snaps):
      - **Numerical Parity (`B = 1, 2, 8, 16` + 6-worker `ThreadPoolExecutor`):** `max_abs_diff = 3.33e-16` (`<= 1e-12` gate, bit-near-exact IEEE-754 float64).
      - **FFI & Sanitizer Hardening:** `20/20` adversarial FFI boundary checks + `19/19` `-fsanitize=address,undefined` C harness checks passed.
      - **CPU Inference Latency:** **`p50 = 9.21 µs` (`p95 = 9.54 µs`) at `B = 1`** (`34.4x` faster than pure Python `316.63 µs`; **> 21x faster** than the `200 µs` real-time budget) and **`p50 = 53.17 µs` at `B = 8`** (`~6.6 µs` per snap).
+
+---
+
+## 4. Specialist Workshop `v2.9`: Group-Split `90%` Conformal Sets & 6-Audible Counterfactual Ranker
+
+1. **Group-Split `90%` Multi-Head Conformal Prediction Sets (`fit_multi_head_conformal_calibrator` & `evaluate_multi_head_conformal`, `alpha = 0.10`):**
+   - Calibrated strictly on the `8` out-of-train `val` games (`192` snaps) with Kish intracluster design-effect adjustment (`cluster_correction = True`, `0` group overlap with `train` or `test`) and evaluated on the `12` sealed holdout `test` games (`288` snaps):
+     - **Macro Holdout Coverage:** **`92.08%`** (`target = 90.00%`), **Disguised-Slice Coverage:** **`92.86%`**.
+     - **Per-Head Holdout Coverage & Efficiency:** `blitz_pressure = 93.40%` (mean set size `2.81` vs `3.48` uncalibrated base MLP, **`-19.2%` tighter**), `coverage_shell_rotation = 93.06%` (`2.75` vs `3.15`), `receiver_route_concept = 95.14%` (`4.89` vs `5.00`), `target_zone = 90.28%` (`3.35` vs `3.36`), `play_family = 88.54%` (`2.73` vs `3.08`; overall **`-8.50%` macro set-size reduction**).
+2. **Counterfactual Intervention / Audible Ranker (`rank_counterfactual_interventions` & `evaluate_intervention_policy`):**
+   - Evaluated `6` offensive adjustments (`max_protect_chip`, `slide_left`, `slide_right`, `motion_orbit_man_check`, `hot_slant_flat`, `audible_inside_zone`) against `base_call_noop` under coupled 5-head EPA utility + worst-decile `CVaR_0.10` (`cvar_weight = 0.25`, `switching_margin = 0.05`):
+     - **Expected EPA Lift (`12` Sealed Holdout Games):** **`+0.9455` EPA** (`95%` group-bootstrap CI `[+0.9042, +0.9886]`).
+     - **Realized Out-of-Sample EPA Lift (vs. Ground-Truth Holdout Outcomes):** **`+0.8148` EPA** (`95%` group-bootstrap CI `[+0.6879, +0.9387]`; **`+1.1749` EPA** on disguised traps).
+     - **Worst-Decile Tail Risk (`CVaR_0.10`) Improvement:** **`+1.2806` EPA** (`95%` CI `[+1.2701, +1.2913]`).
+     - **Realized Sack Exposure Reduction:** **`11.78% -> 5.13%`** (**`-56.49%` relative sack reduction**), with `154` illegal hurry-up / 3rd-and-long inside-run checks vetoed by deterministic `ActionGuardRule` invariants (`PROMOTE_INTERVENTION_POLICY`).
